@@ -153,4 +153,123 @@ class SpeechTextTest {
         assertEquals("ttsFoldAllCaps", SpeechText.FOLD_ALL_CAPS_KEY)
         assertTrue(SpeechText.FOLD_ALL_CAPS_DEFAULT)
     }
+
+    /* THE DEFECT. A health pair written "8000 over 8000" — the slash rule
+       `([\d,.]+)/([\d,.]+)` → "$1 over $2", commas stripped or not — was
+       read "eight thousand over eight oh oh oh". The number after "over"
+       has to reach the engine in words. */
+    @Test
+    fun `8000 over 8000 is spoken as eight thousand both times`() {
+        assertEquals(
+            "Health: eight thousand over eight thousand",
+            SpeechText.apply(emptyList(), "Health: 8000 over 8000"),
+        )
+        assertEquals(
+            "Health: eight thousand over eight thousand",
+            SpeechText.apply(emptyList(), "Health: 8,000 over 8,000"),
+        )
+        assertEquals(
+            "Health: eight thousand over eight thousand.",
+            SpeechText.apply(emptyList(), "Health: 8,000 over 8,000."),
+        )
+        val slash = Regex("""([\d,.]+)/([\d,.]+)""") to "$1 over $2"
+        assertEquals(
+            "Health: eight thousand over eight thousand",
+            SpeechText.apply(listOf(slash), "Health: 8,000/8,000"),
+        )
+        /* Another edit strips the thousands commas before this runs. */
+        val stripCommas = Regex(",") to ""
+        assertEquals(
+            "Health: eight thousand over eight thousand",
+            SpeechText.apply(listOf(slash, stripCommas), "Health: 8,000/8,000"),
+        )
+        assertEquals(
+            "Health: eight thousand over eight thousand",
+            SpeechText.apply(listOf(stripCommas, slash), "Health: 8,000/8,000"),
+        )
+        /* The reader runs the user's rule, then the built-in edits. */
+        val withDefaults = listOf(slash) + SpeechEdits.defaults.mapNotNull { it.compiled() }
+        assertEquals(
+            "Doctor Watson had eight thousand over eight thousand left.",
+            SpeechText.apply(withDefaults, "Dr. Watson had 8,000/8,000 left."),
+        )
+    }
+
+    @Test
+    fun `a round thousand on one side of over is spoken`() {
+        assertEquals(
+            "8432 over nine thousand",
+            SpeechText.apply(emptyList(), "8432 over 9,000"),
+        )
+        assertEquals(
+            "eight million over eighty thousand",
+            SpeechText.apply(emptyList(), "8,000,000 over 80,000"),
+        )
+        assertEquals(
+            "twenty one thousand over 500",
+            SpeechText.apply(emptyList(), "21,000 over 500"),
+        )
+        assertEquals(
+            "one million over two million",
+            SpeechText.apply(emptyList(), "1,000,000 over 2,000,000"),
+        )
+        assertEquals(
+            "one hundred one thousand over ten thousand",
+            SpeechText.apply(emptyList(), "101,000 over 10,000"),
+        )
+        assertEquals(
+            "two million five hundred thousand over one thousand",
+            SpeechText.apply(emptyList(), "2,500,000 over 1000"),
+        )
+        assertEquals(
+            "eight thousand Over eight thousand",
+            SpeechText.apply(emptyList(), "8000 Over 8000"),
+        )
+        assertEquals(
+            "eight thousand over eight thousand and nine thousand over nine thousand",
+            SpeechText.apply(emptyList(), "8000 over 8000 and 9000 over 9000"),
+        )
+    }
+
+    @Test
+    fun `a number that is not a round thousand stays digits`() {
+        assertEquals("3 over 4", SpeechText.apply(emptyList(), "3 over 4"))
+        assertEquals("50 over 40", SpeechText.apply(emptyList(), "50 over 40"))
+        assertEquals("8432 over 9001", SpeechText.apply(emptyList(), "8432 over 9001"))
+        assertEquals("1,100 over 100", SpeechText.apply(emptyList(), "1,100 over 100"))
+        assertEquals("3.5 over 8", SpeechText.apply(emptyList(), "3.5 over 8"))
+        assertEquals(
+            "3.5 over eight thousand",
+            SpeechText.apply(emptyList(), "3.5 over 8,000"),
+        )
+    }
+
+    @Test
+    fun `a round thousand that is not around over stays digits`() {
+        assertEquals("dealt 8000 damage", SpeechText.apply(emptyList(), "dealt 8000 damage"))
+        assertEquals("in the year 2000", SpeechText.apply(emptyList(), "in the year 2000"))
+        assertEquals("over 8000 miles", SpeechText.apply(emptyList(), "over 8000 miles"))
+        assertEquals("the 8000th", SpeechText.apply(emptyList(), "the 8000th"))
+        assertEquals("moreover 8000 stayed", SpeechText.apply(emptyList(), "moreover 8000 stayed"))
+    }
+
+    @Test
+    fun `number spelling can be turned off`() {
+        assertEquals(
+            "Health: 8000 over 8000",
+            SpeechText.apply(emptyList(), "Health: 8000 over 8000", sayNumbers = false),
+        )
+        assertEquals(
+            "8000 over 8000",
+            SpeechText.apply(emptyList(), "8000 OVER 8000", sayNumbers = false),
+        )
+    }
+
+    @Test
+    fun `an all-caps over pair is folded and then spoken`() {
+        assertEquals(
+            "health: eight thousand over eight thousand",
+            SpeechText.apply(emptyList(), "HEALTH: 8,000 OVER 8,000"),
+        )
+    }
 }
