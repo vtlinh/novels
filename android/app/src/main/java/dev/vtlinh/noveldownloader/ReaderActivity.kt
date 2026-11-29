@@ -1901,10 +1901,17 @@ class ReaderActivity : AppCompatActivity() {
         val rules = if (lang == "en") userSpeechRules + defaultSpeechRules else userSpeechRules
         val fold = prefs.getBoolean(SpeechText.FOLD_ALL_CAPS_KEY, SpeechText.FOLD_ALL_CAPS_DEFAULT)
         /* Folding has to happen even with no rules — Google still shouts
-           an all-caps sentence, and a timeout must not put the shout back. */
-        if (rules.isEmpty()) return if (fold) SpeechText.foldAllCaps(sentence) else sentence
+           an all-caps sentence, and a timeout must not put the shout back.
+           English also says "8000 over 8000" as words; a Vietnamese
+           chapter keeps the digits. */
+        val say = lang == "en"
+        fun plain(): String {
+            val s = if (fold) SpeechText.foldAllCaps(sentence) else sentence
+            return if (say) SpeechText.sayRoundOver(s) else s
+        }
+        if (rules.isEmpty()) return plain()
         val out = SpeechEdits.within(RULE_BUDGET_MS) {
-            SpeechText.apply(rules, sentence, fold)
+            SpeechText.apply(rules, sentence, fold, sayNumbers = say)
         }
         if (out == null) {
             rulesTooSlow = true
@@ -1913,7 +1920,7 @@ class ReaderActivity : AppCompatActivity() {
             android.widget.Toast.makeText(
                 this, "A speech-edit rule is too slow — rules turned off for now", android.widget.Toast.LENGTH_LONG,
             ).show()
-            return if (fold) SpeechText.foldAllCaps(sentence) else sentence
+            return plain()
         }
         return out
     }
