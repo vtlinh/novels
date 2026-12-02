@@ -77,9 +77,9 @@ object SpeechText {
     /* The same rewrite the reader hands to the engine: all-caps folded
        when the Reading setting is on, trailing space so end-anchored
        rules fire, one bad rule skipped, whitespace collapsed. When
-       sayNumbers is on, a round thousand on either side of "over" is
-       then said in words — see sayRoundOver. The reader turns that off
-       for a Vietnamese chapter. */
+       sayNumbers is on, a whole number Google would read as "oh oh oh"
+       is then said in words — see sayCardinals. The reader turns that
+       off for a Vietnamese chapter. */
     fun apply(
         rules: List<Pair<Regex, String>>,
         text: String,
@@ -91,20 +91,17 @@ object SpeechText {
             s = try { re.replace(s, rep) } catch (e: Exception) { s }
         }
         val spoken = WS.replace(s, " ").trim()
-        return if (sayNumbers) sayRoundOver(spoken) else spoken
+        return if (sayNumbers) sayCardinals(spoken) else spoken
     }
 
-    /* Google reads the second 8000 in "8000 over 8000" as "eight oh oh
-       oh" — the first number as a count, the one after "over" as digits,
-       with each 0 said "oh". The same number written in words is "eight
-       thousand" both times. Only a whole multiple of a thousand on either
-       side of "over" is rewritten; "3 over 4", a year, and "over 8000
-       miles" stay as they are. A decimal stays too ("3.5 over 8000"
-       keeps the 3.5). */
-    private val NUM_TOKEN = """(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"""
-    private val OVER_PAIR = Regex(
-        """(?<![\p{L}\d.])($NUM_TOKEN)\s+(over)\s+($NUM_TOKEN)(?![\p{L}\d])""",
-        RegexOption.IGNORE_CASE,
+    /* Google reads 300000 as "three oh oh oh oh oh", and 8000 the same
+       way once it is not the first number in the line: a round hundred,
+       or any number of five digits or more, is taken as digits and each
+       0 is said "oh". Written in words it is "three hundred thousand".
+       A short number TTS already says as a count stays digits (30, 3.5,
+       1998), and so does anything stuck to a letter (8000th). */
+    private val CARDINAL = Regex(
+        """(?<![\p{L}\d.])(\d{1,3}(?:,\d{3})+|\d+)(?![\p{L}\d]|,\d|\.\d)"""
     )
     private val SMALL = arrayOf(
         "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
@@ -118,23 +115,19 @@ object SpeechText {
         "", "thousand", "million", "billion", "trillion", "quadrillion", "quintillion",
     )
 
-    fun sayRoundOver(text: String): String =
-        OVER_PAIR.replace(text) { m ->
-            val left = spellThousands(m.groupValues[1])
-            val right = spellThousands(m.groupValues[3])
-            if (left == null && right == null) m.value
-            else "${left ?: m.groupValues[1]} ${m.groupValues[2]} ${right ?: m.groupValues[3]}"
-        }
+    fun sayCardinals(text: String): String =
+        CARDINAL.replace(text) { m -> spellMisread(m.groupValues[1]) ?: m.value }
 
-    /* null keeps the token. Not a whole multiple of 1,000, a decimal, a
-       leading zero, or a number that does not fit in a Long. */
-    private fun spellThousands(token: String): String? {
-        if ('.' in token) return null
+    /* null keeps the token: under 100, a 2-to-4-digit number that is not
+       a round hundred, a leading zero, or a value that does not fit in a
+       Long. Five digits or more are always spoken, round or not. */
+    private fun spellMisread(token: String): String? {
         val digits = token.replace(",", "")
         if (digits.isEmpty() || digits.any { it !in '0'..'9' }) return null
         if (digits.length > 1 && digits[0] == '0') return null
         val n = digits.toLongOrNull() ?: return null
-        if (n < 1000 || n % 1000L != 0L) return null
+        val roundHundred = n >= 100 && n % 100L == 0L
+        if (!roundHundred && digits.length < 5) return null
         return spellCardinal(n)
     }
 

@@ -1902,12 +1902,12 @@ class ReaderActivity : AppCompatActivity() {
         val fold = prefs.getBoolean(SpeechText.FOLD_ALL_CAPS_KEY, SpeechText.FOLD_ALL_CAPS_DEFAULT)
         /* Folding has to happen even with no rules — Google still shouts
            an all-caps sentence, and a timeout must not put the shout back.
-           English also says "8000 over 8000" as words; a Vietnamese
-           chapter keeps the digits. */
+           English also says 300000 as words; a Vietnamese chapter
+           keeps the digits. */
         val say = lang == "en"
         fun plain(): String {
             val s = if (fold) SpeechText.foldAllCaps(sentence) else sentence
-            return if (say) SpeechText.sayRoundOver(s) else s
+            return if (say) SpeechText.sayCardinals(s) else s
         }
         if (rules.isEmpty()) return plain()
         val out = SpeechEdits.within(RULE_BUDGET_MS) {

@@ -4,7 +4,8 @@
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
 
-	Say 8,000 over 8,000 as eight thousand over eight thousand
+	Say numbers like 300,000 as three hundred thousand
+1.48.5	Say 8,000 over 8,000 as eight thousand over eight thousand
 1.48.4	Settings can make pictures for just the novel you're reading
 1.48.3	Mr., Dr., and Mt. Tai stay in the sentence being read, and Mt. is said as Mount
 1.48.2	An orange dot marks the chapters the sleep timer read
