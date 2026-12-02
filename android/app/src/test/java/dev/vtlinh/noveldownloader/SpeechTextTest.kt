@@ -206,7 +206,7 @@ class SpeechTextTest {
             SpeechText.apply(emptyList(), "8,000,000 over 80,000"),
         )
         assertEquals(
-            "twenty one thousand over 500",
+            "twenty one thousand over five hundred",
             SpeechText.apply(emptyList(), "21,000 over 500"),
         )
         assertEquals(
@@ -232,11 +232,14 @@ class SpeechTextTest {
     }
 
     @Test
-    fun `a number that is not a round thousand stays digits`() {
+    fun `a number TTS already says stays digits`() {
         assertEquals("3 over 4", SpeechText.apply(emptyList(), "3 over 4"))
         assertEquals("50 over 40", SpeechText.apply(emptyList(), "50 over 40"))
         assertEquals("8432 over 9001", SpeechText.apply(emptyList(), "8432 over 9001"))
-        assertEquals("1,100 over 100", SpeechText.apply(emptyList(), "1,100 over 100"))
+        assertEquals(
+            "one thousand one hundred over one hundred",
+            SpeechText.apply(emptyList(), "1,100 over 100"),
+        )
         assertEquals("3.5 over 8", SpeechText.apply(emptyList(), "3.5 over 8"))
         assertEquals(
             "3.5 over eight thousand",
@@ -244,13 +247,48 @@ class SpeechTextTest {
         )
     }
 
+    /* THE DEFECT. 300000 anywhere in the sentence, not only beside
+       "over", was read "three oh oh oh oh oh". The same for 1000000. */
     @Test
-    fun `a round thousand that is not around over stays digits`() {
-        assertEquals("dealt 8000 damage", SpeechText.apply(emptyList(), "dealt 8000 damage"))
-        assertEquals("in the year 2000", SpeechText.apply(emptyList(), "in the year 2000"))
-        assertEquals("over 8000 miles", SpeechText.apply(emptyList(), "over 8000 miles"))
+    fun `a bare round number is spoken in words`() {
+        assertEquals(
+            "around three hundred thousand gold",
+            SpeechText.apply(emptyList(), "around 300000 gold"),
+        )
+        assertEquals(
+            "around three hundred thousand gold",
+            SpeechText.apply(emptyList(), "around 300,000 gold"),
+        )
+        assertEquals(
+            "in the excess of one million gold",
+            SpeechText.apply(emptyList(), "in the excess of 1000000 gold"),
+        )
+        assertEquals(
+            "dealt eight thousand damage",
+            SpeechText.apply(emptyList(), "dealt 8000 damage"),
+        )
+        assertEquals(
+            "over eight thousand miles",
+            SpeechText.apply(emptyList(), "over 8000 miles"),
+        )
+        assertEquals(
+            "in the year two thousand",
+            SpeechText.apply(emptyList(), "in the year 2000"),
+        )
+        assertEquals(
+            "twelve thousand three hundred forty five gold.",
+            SpeechText.apply(emptyList(), "12345 gold."),
+        )
         assertEquals("the 8000th", SpeechText.apply(emptyList(), "the 8000th"))
-        assertEquals("moreover 8000 stayed", SpeechText.apply(emptyList(), "moreover 8000 stayed"))
+        assertEquals("300000.5 stayed", SpeechText.apply(emptyList(), "300000.5 stayed"))
+    }
+
+    @Test
+    fun `a short number or a year stays digits`() {
+        assertEquals("a 30 % cut", SpeechText.apply(emptyList(), "a 30 % cut"))
+        assertEquals("in the year 1998", SpeechText.apply(emptyList(), "in the year 1998"))
+        assertEquals("in 2024", SpeechText.apply(emptyList(), "in 2024"))
+        assertEquals("6:00 a m sharp.", SpeechText.apply(emptyList(), "6:00 a m sharp."))
     }
 
     @Test
