@@ -1,6 +1,9 @@
 package dev.vtlinh.noveldownloader
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /* Built-in speech edits applied to a sentence before TTS speaks it.
@@ -155,5 +158,186 @@ class SpeechEditsTest {
         val rule = SpeechEdit("u", "", 1, true, "se", "seconds", true, false)
         assertEquals("30 seconds", SpeechText.apply(listOf(rule.compiled()!!), "30 se"))
         assertEquals("30 seconds", SpeechText.apply(listOf(rule.compiled()!!), "30 seconds"))
+    }
+
+    private fun edit(
+        id: String,
+        pattern: String,
+        replace: String,
+        enabled: Boolean = true,
+        novel: String? = null,
+        title: String = "",
+    ) = SpeechEdit(id, title, 2, false, pattern, replace, enabled, false, novel)
+
+    /* THE DEFECT this search is for: the row shows "\bMr\.\s", and typing
+       the text from the page — "Mr." — used to match nothing. */
+    @Test
+    fun `typing Mr-dot finds the Mister rule and not Mrs`() {
+        val mr = SpeechEdits.defaults.first { it.pattern == "\\bMr\\.\\s" }
+        assertFalse(mr.pattern.contains("Mr."))
+        assertTrue(SpeechEdits.matchesSearch(mr, "  Mr. "))
+        assertFalse(SpeechEdits.matchesSearch(
+            SpeechEdits.defaults.first { it.pattern == "\\bMrs\\." },
+            "Mr.",
+        ))
+        assertEquals(
+            listOf("\\bMr\\.\\s"),
+            SpeechEdits.defaults.filter { SpeechEdits.matchesSearch(it, "Mister") }.map { it.pattern },
+        )
+    }
+
+    @Test
+    fun `book text finds the edit that would speak it`() {
+        fun patterns(q: String) =
+            SpeechEdits.defaults.filter { SpeechEdits.matchesSearch(it, q) }.map { it.pattern }
+        assertEquals(listOf("\\bMr\\.\\s"), patterns("Mr. Liang, the car is ready."))
+        assertEquals(listOf("\\bMrs\\."), patterns("Mrs. Li paused."))
+        assertEquals(listOf("\\bDr\\.\\s"), patterns("Doctor Watson narrated it."))
+        assertEquals(listOf("(?i)\\bMt\\.\\s*"), patterns("a pebble and Mt. Tai!"))
+        assertEquals(listOf("(?i)\\betc\\."), patterns("etcetera and more."))
+    }
+
+    @Test
+    fun `a blank search matches every edit and a title is ignored`() {
+        val titled = edit("a", "x", "y", title = "Silence links")
+        assertTrue(SpeechEdits.matchesSearch(titled, ""))
+        assertTrue(SpeechEdits.matchesSearch(titled, "   "))
+        assertFalse(SpeechEdits.matchesSearch(titled, "silence"))
+        assertTrue(SpeechEdits.defaults.none { SpeechEdits.matchesSearch(it, "Silence") })
+    }
+
+    @Test
+    fun `search does not join the pattern and the replacement`() {
+        val rule = edit("a", "ab", "cd")
+        assertFalse(SpeechEdits.matchesSearch(rule, "bc"))
+        assertTrue(SpeechEdits.matchesSearch(rule, "AB"))
+        assertTrue(SpeechEdits.matchesSearch(rule, "CD"))
+    }
+
+    @Test
+    fun `a one-letter pattern does not match every sentence containing that letter`() {
+        val rule = edit("u", "a", "the")
+        assertFalse(SpeechEdits.matchesSearch(rule, "a cat sat"))
+        assertTrue(SpeechEdits.matchesSearch(rule, "a"))
+        assertTrue(SpeechEdits.matchesSearch(rule, "the"))
+    }
+
+    @Test
+    fun `a blank search lists this novel's edits and keeps their indexes`() {
+        val list = listOf(
+            edit("a", "alpha", "1"),
+            edit("b", "beta", "2", novel = "other"),
+            edit("c", "gamma", "3", enabled = false),
+        )
+        val rows = SpeechEdits.visibleRows(list, "this", emptySet(), hideInactive = false, query = "  ")
+        assertEquals(listOf(0, 2), rows.rows.map { it.first })
+        assertEquals(listOf("a", "c"), rows.rows.map { it.second.id })
+        assertEquals(2, rows.shown)
+        assertEquals(1, rows.enabled)
+        assertEquals(0, rows.hidden)
+        assertEquals(0, rows.unmatched)
+        assertEquals(0, rows.forNovel)
+    }
+
+    @Test
+    fun `another novel's edit is not searched or counted`() {
+        val list = listOf(
+            edit("mine", "alpha", "1", novel = "this"),
+            edit("theirs", "alpha", "2", novel = "other"),
+        )
+        val rows = SpeechEdits.visibleRows(list, "this", emptySet(), false, "alpha")
+        assertEquals(listOf("mine"), rows.rows.map { it.second.id })
+        assertEquals(1, rows.shown)
+        assertEquals(1, rows.forNovel)
+        assertEquals(0, rows.unmatched)
+    }
+
+    @Test
+    fun `a per-novel version counts as only for this novel`() {
+        val list = listOf(edit("a", "alpha", "one"))
+        val rows = SpeechEdits.visibleRows(list, "book", setOf("a"), false, "")
+        assertEquals(1, rows.forNovel)
+        assertEquals(
+            "Enabled 1 of 1  ·  1 only for this novel",
+            SpeechEdits.footer(rows, 0, ""),
+        )
+    }
+
+    @Test
+    fun `hide inactive drops a turned-off edit until a search asks for it`() {
+        val list = listOf(
+            edit("on", "alpha", "1"),
+            edit("off", "beta", "2", enabled = false),
+        )
+        val hidden = SpeechEdits.visibleRows(list, null, emptySet(), hideInactive = true, query = "")
+        assertEquals(listOf(0), hidden.rows.map { it.first })
+        assertEquals(1, hidden.hidden)
+        assertEquals(
+            "Enabled 1 of 2  ·  1 hidden  ·  2 selected",
+            SpeechEdits.footer(hidden, 2, "   "),
+        )
+        assertNull(SpeechEdits.emptyText(true, hidden, ""))
+
+        val found = SpeechEdits.visibleRows(list, null, emptySet(), hideInactive = true, query = "beta")
+        assertEquals(listOf(1), found.rows.map { it.first })
+        assertEquals(listOf(false), found.rows.map { it.second.enabled })
+        assertEquals(0, found.hidden)
+        assertEquals(1, found.unmatched)
+        assertEquals("1 match  ·  Enabled 1 of 2", SpeechEdits.footer(found, 0, "beta"))
+    }
+
+    @Test
+    fun `search keeps the index into the full list`() {
+        val list = listOf(
+            edit("a", "alpha", "1"),
+            edit("b", "middle", "2"),
+            edit("c", "alpha two", "3"),
+        )
+        val found = SpeechEdits.visibleRows(list, null, emptySet(), false, "alpha")
+        assertEquals(listOf(0, 2), found.rows.map { it.first })
+        assertEquals(listOf("1", "3"), found.rows.map { it.second.replace })
+        assertEquals("2 matches  ·  Enabled 3 of 3", SpeechEdits.footer(found, 0, "alpha"))
+    }
+
+    @Test
+    fun `nothing matching says so`() {
+        val list = listOf(edit("a", "alpha", "1"))
+        val rows = SpeechEdits.visibleRows(list, null, emptySet(), false, "zzz")
+        assertTrue(rows.rows.isEmpty())
+        assertEquals(1, rows.unmatched)
+        assertEquals("No edits match.", SpeechEdits.emptyText(true, rows, "zzz"))
+        assertEquals("0 matches  ·  Enabled 1 of 1", SpeechEdits.footer(rows, 0, "zzz"))
+    }
+
+    @Test
+    fun `an empty list says how to add one, and defaults say there are none`() {
+        val rows = SpeechEdits.visibleRows(emptyList(), null, emptySet(), false, "")
+        assertEquals("No custom edits yet. Tap + to add one.", SpeechEdits.emptyText(true, rows, ""))
+        assertEquals("No default edits.", SpeechEdits.emptyText(false, rows, ""))
+    }
+
+    @Test
+    fun `hiding every inactive edit keeps the old empty line`() {
+        val list = listOf(edit("a", "alpha", "1", enabled = false))
+        val rows = SpeechEdits.visibleRows(list, null, emptySet(), true, "")
+        assertEquals(
+            "All 1 edits here are inactive (hidden by the ⋮ filter).",
+            SpeechEdits.emptyText(false, rows, ""),
+        )
+    }
+
+    @Test
+    fun `a selected row the search hid is dropped`() {
+        val rows = listOf(0 to edit("a", "a", "1"), 2 to edit("c", "c", "3"))
+        assertEquals(sortedSetOf(0, 2), SpeechEdits.selectionOnScreen(listOf(0, 1, 2), rows))
+        assertEquals(sortedSetOf<Int>(), SpeechEdits.selectionOnScreen(listOf(1), emptyList()))
+    }
+
+    @Test
+    fun `opened with no novel, a novel-only rule stays off the list`() {
+        val list = listOf(edit("g", "alpha", "1"), edit("n", "alpha", "2", novel = "book"))
+        val rows = SpeechEdits.visibleRows(list, null, emptySet(), false, "alpha")
+        assertEquals(listOf("g"), rows.rows.map { it.second.id })
+        assertEquals(1, rows.shown)
     }
 }

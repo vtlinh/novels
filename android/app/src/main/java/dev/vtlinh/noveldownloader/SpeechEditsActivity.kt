@@ -10,6 +10,8 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.ArrayAdapter
 import android.widget.CheckBox
 import android.widget.EditText
@@ -25,7 +27,8 @@ import androidx.appcompat.app.AppCompatActivity
 /* Manage the TTS "speech edits" — regex find/replace rules applied before a
    sentence is spoken. A User tab (fully editable, reorderable) and a Default
    tab (built-in rules; editable via per-rule overrides, with ⟲ restoring a
-   rule to its hard-coded form), plus a full-page add/edit form. */
+   rule to its hard-coded form), plus a full-page add/edit form. The search
+   box narrows the list to the rules that match what you type. */
 class SpeechEditsActivity : AppCompatActivity() {
 
     companion object {
@@ -48,7 +51,7 @@ class SpeechEditsActivity : AppCompatActivity() {
 
     /* the rows shown right now: (index in the FULL current list, edit) — the
        full-list index keeps move/delete/restore addressing the right items
-       while the hide-inactive filter is on */
+       while the hide-inactive filter or a search is hiding rows */
     private val visible = ArrayList<Pair<Int, SpeechEdit>>()
     private lateinit var listView: android.widget.ListView
     private var listAdapter: android.widget.BaseAdapter? = null
@@ -62,6 +65,11 @@ class SpeechEditsActivity : AppCompatActivity() {
     private var ovrIds: Set<String> = emptySet()    // overridden default ids
     /* ⋮ menu toggle: list only the enabled edits (persisted) */
     private var hideInactive = false
+    /* what the search box currently says; not saved — leaving the screen
+       and coming back starts from the full list */
+    private var searchQuery = ""
+    private lateinit var searchField: EditText
+    private lateinit var searchClear: TextView
     /* long-press enters multi-select; taps then toggle rows. Outside it, a
        tap opens the row in the editor. Deselecting the last row exits. */
     private var multiSelect = false
@@ -127,6 +135,15 @@ class SpeechEditsActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(getColor(R.color.bg))
         }
+        /* A focusable parent would swallow the first tap. This zero-size
+           view takes the initial focus instead, so opening the screen does
+           not put the cursor in the search box and raise the keyboard. */
+        val focusSink = View(this).apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+            layoutParams = LinearLayout.LayoutParams(0, 0)
+        }
+        root.addView(focusSink)
 
         /* header */
         val header = LinearLayout(this).apply {
@@ -200,6 +217,60 @@ class SpeechEditsActivity : AppCompatActivity() {
         tabs.addView(userTab)
         tabs.addView(defaultTab)
         root.addView(tabs)
+
+        /* The default list is long, and a rule is only its pattern and what
+           it says, so finding one is a search rather than a scroll. */
+        val searchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(getColor(R.color.card))
+            setPadding(dp(12), dp(4), dp(4), dp(8))
+        }
+        searchField = EditText(this).apply {
+            setBackgroundResource(R.drawable.bg_input)
+            setPadding(dp(11), dp(8), dp(11), dp(8))
+            setTextColor(getColor(R.color.fg))
+            setHintTextColor(getColor(R.color.muted))
+            textSize = 14f
+            hint = "Search edits"
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnEditorActionListener { v, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                    v.clearFocus()
+                    val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.hideSoftInputFromWindow(v.windowToken, 0)
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        searchClear = TextView(this).apply {
+            text = "✕"
+            textSize = 16f
+            setTextColor(getColor(R.color.muted))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Clear search"
+            setOnClickListener { searchField.setText("") }
+        }
+        searchField.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                searchQuery = s?.toString().orEmpty()
+                refresh()
+            }
+        })
+        searchRow.addView(searchField)
+        searchRow.addView(searchClear)
+        root.addView(searchRow)
 
         /* toolbar: User tab gets add / edit / up / down / delete; the Default
            tab gets edit / restore (defaults are editable, ⟲ reverts one back
@@ -279,6 +350,7 @@ class SpeechEditsActivity : AppCompatActivity() {
         root.addView(footer)
 
         setContentView(root)
+        focusSink.requestFocus()
         switchTab(0)
     }
 
@@ -307,40 +379,25 @@ class SpeechEditsActivity : AppCompatActivity() {
     private fun refresh() {
         ovrIds = if (tab == 1) SpeechEdits.overrides(this).keys else emptySet()
         novelEdits = SpeechEdits.novelEdits(this, slug)
-        val list = currentList()
-        /* a row hidden by the filter must not linger in the selection — ✕/⟲
-           would silently act on rows the user can't see */
-        if (hideInactive) {
-            val it = selected.iterator()
-            while (it.hasNext()) {
-                if (list.getOrNull(it.next())?.enabled == false) it.remove()
-            }
-        }
+        val listed = SpeechEdits.visibleRows(
+            currentList(), slug, novelEdits.keys, hideInactive, searchQuery,
+        )
+        /* a row the filters hid must not stay selected — ✕/⟲ would act on
+           a rule the list isn't showing */
+        selected = SpeechEdits.selectionOnScreen(selected, listed.rows)
+        if (selected.isEmpty()) multiSelect = false
         visible.clear()
-        var hidden = 0
-        var shown = 0
-        var enabled = 0
-        var forNovel = 0
-        list.forEachIndexed { i, edit ->
-            /* another novel's own rules are not listed at all */
-            if (!edit.appliesTo(slug)) return@forEachIndexed
-            shown++
-            if (edit.enabled) enabled++
-            if (isForNovel(edit)) forNovel++
-            if (hideInactive && !edit.enabled) hidden++ else visible.add(i to edit)
-        }
+        visible.addAll(listed.rows)
         listAdapter?.notifyDataSetChanged()
-        emptyMsg.text = when {
-            shown > 0 && visible.isEmpty() ->
-                "All $shown edits here are inactive (hidden by the ⋮ filter)."
-            tab == 0 -> "No custom edits yet. Tap + to add one."
-            else -> "No default edits."
+        val empty = SpeechEdits.emptyText(tab == 0, listed, searchQuery)
+        if (empty == null) {
+            emptyMsg.visibility = View.GONE
+        } else {
+            emptyMsg.text = empty
+            emptyMsg.visibility = View.VISIBLE
         }
-        emptyMsg.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE
-        footer.text = "Enabled $enabled of $shown" +
-            (if (forNovel > 0) "  ·  $forNovel only for this novel" else "") +
-            (if (hidden > 0) "  ·  $hidden hidden" else "") +
-            if (selected.isNotEmpty()) "  ·  ${selected.size} selected" else ""
+        searchClear.visibility = if (searchQuery.isEmpty()) View.GONE else View.VISIBLE
+        footer.text = SpeechEdits.footer(listed, selected.size, searchQuery)
     }
 
     /* changed for, or added for, the novel the page was opened from */
