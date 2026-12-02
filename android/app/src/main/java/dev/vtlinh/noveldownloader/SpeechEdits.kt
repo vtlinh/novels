@@ -274,6 +274,145 @@ object SpeechEdits {
     fun forNovel(global: List<SpeechEdit>, novel: Map<String, SpeechEdit>): List<SpeechEdit> =
         global.map { g -> novel[g.id]?.copy(isDefault = g.isDefault) ?: g }
 
+    /* What the speech-edits screen lists. `rows` carries the index into
+       `list` — the whole tab — so move, delete, and restore still address
+       the rule on screen while a search or the inactive filter hides the
+       rest.
+
+       A typed search lists every match on the tab, including a rule that
+       is turned off. Hide-inactive is for scanning the long list; the rule
+       you just looked up is the one you mean, and its row stays struck
+       through so the checkbox can turn it back on. */
+    data class VisibleEdits(
+        val rows: List<Pair<Int, SpeechEdit>>,
+        val shown: Int,
+        val enabled: Int,
+        val forNovel: Int,
+        val hidden: Int,
+        val unmatched: Int,
+    )
+
+    fun visibleRows(
+        list: List<SpeechEdit>,
+        slug: String?,
+        novelIds: Set<String>,
+        hideInactive: Boolean,
+        query: String,
+    ): VisibleEdits {
+        val filtering = query.trim().isNotEmpty()
+        val rows = ArrayList<Pair<Int, SpeechEdit>>()
+        var shown = 0
+        var enabled = 0
+        var forNovel = 0
+        var hidden = 0
+        var unmatched = 0
+        list.forEachIndexed { i, edit ->
+            /* another novel's own rules are not listed at all */
+            if (!edit.appliesTo(slug)) return@forEachIndexed
+            shown++
+            if (edit.enabled) enabled++
+            if (edit.id in novelIds || edit.novel != null) forNovel++
+            when {
+                filtering && !matchesSearch(edit, query) -> unmatched++
+                !filtering && hideInactive && !edit.enabled -> hidden++
+                else -> rows.add(i to edit)
+            }
+        }
+        return VisibleEdits(rows, shown, enabled, forNovel, hidden, unmatched)
+    }
+
+    /* Blank shows every edit. Otherwise the typed text matches an edit when
+       it appears in the pattern or the replacement — the two lines the row
+       shows — or in the pattern with the escapes undone, so "Mr." finds the
+       row that shows "\bMr\.\s".
+
+       The other way around too, when there is enough plain text to be sure:
+       book text that contains that undone opening ("Mr. Liang", "Mt. Tai")
+       or the words the rule says ("Doctor Watson") finds the rule. A title
+       is not on the row and is not searched. Matching does not run the
+       regex: a half-typed query against a nested quantifier is how the
+       editor's preview used to freeze, and this runs on every keystroke. */
+    fun matchesSearch(edit: SpeechEdit, query: String): Boolean {
+        val q = query.trim()
+        if (q.isEmpty()) return true
+        if (edit.pattern.contains(q, ignoreCase = true)) return true
+        if (edit.replace.contains(q, ignoreCase = true)) return true
+        val readable = readablePattern(edit.pattern)
+        if (readable.contains(q, ignoreCase = true)) return true
+        val head = leadingLiteral(readable)
+        if (head.isNotEmpty() && q.contains(head, ignoreCase = true)) return true
+        val said = spokenReplacement(edit.replace)
+        return said.isNotEmpty() && q.contains(said, ignoreCase = true)
+    }
+
+    /* "\bMr\.\s" is the stored regex. "Mr." is the text a reader types. */
+    private fun readablePattern(pattern: String): String =
+        pattern
+            .replace("(?i)", "")
+            .replace("(?-i)", "")
+            .replace("\\b", "")
+            .replace("\\B", "")
+            .replace("\\s+", " ")
+            .replace("\\s*", " ")
+            .replace("\\s", " ")
+            .replace("\\.", ".")
+
+    /* The plain text a pattern starts with, before a group or a quantifier.
+       Shorter than two letters or digits is just punctuation ("A.") and
+       would match every sentence that has a period. */
+    private fun leadingLiteral(readable: String): String {
+        val cut = readable.indexOfFirst { it in "()[]{}|+*^$\\" }
+        val head = (if (cut < 0) readable else readable.substring(0, cut)).trim()
+        return if (head.count { it.isLetterOrDigit() } >= 2) head else ""
+    }
+
+    /* "$1" is the captured text, not words the rule says. "Saint $1" is
+       "Saint" for the purpose of finding the rule from a sentence.
+       Compiled once: this runs for every edit that the plain text did not
+       already match, on every keystroke. */
+    private val GROUP_REF = Regex("\\$\\d+")
+    private val SPACES = Regex("\\s+")
+
+    private fun spokenReplacement(replace: String): String {
+        val said = replace.replace(GROUP_REF, " ").replace(SPACES, " ").trim()
+        return if (said.count { it.isLetterOrDigit() } >= 2) said else ""
+    }
+
+    /* Drop selections the list is no longer showing. Delete and restore
+       read these indices; a hidden row must not be one of them. */
+    fun selectionOnScreen(
+        selected: Iterable<Int>,
+        rows: List<Pair<Int, SpeechEdit>>,
+    ): java.util.SortedSet<Int> {
+        val onScreen = HashSet<Int>(rows.size)
+        for ((index, _) in rows) onScreen.add(index)
+        val kept = sortedSetOf<Int>()
+        for (index in selected) if (index in onScreen) kept.add(index)
+        return kept
+    }
+
+    fun emptyText(userTab: Boolean, listed: VisibleEdits, query: String): String? = when {
+        listed.rows.isNotEmpty() -> null
+        query.trim().isNotEmpty() -> "No edits match."
+        listed.shown > 0 ->
+            "All ${listed.shown} edits here are inactive (hidden by the ⋮ filter)."
+        userTab -> "No custom edits yet. Tap + to add one."
+        else -> "No default edits."
+    }
+
+    fun footer(listed: VisibleEdits, selected: Int, query: String): String {
+        val parts = ArrayList<String>()
+        if (query.trim().isNotEmpty()) {
+            val n = listed.rows.size
+            parts.add(if (n == 1) "1 match" else "$n matches")
+        }
+        parts.add("Enabled ${listed.enabled} of ${listed.shown}")
+        if (listed.forNovel > 0) parts.add("${listed.forNovel} only for this novel")
+        if (listed.hidden > 0) parts.add("${listed.hidden} hidden")
+        if (selected > 0) parts.add("$selected selected")
+        return parts.joinToString("  ·  ")
+    }
+
     private fun compileEnabled(list: List<SpeechEdit>): List<Pair<Regex, String>> =
         list.filter { it.enabled }.mapNotNull { it.compiled() }
 
