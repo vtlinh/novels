@@ -32,10 +32,10 @@ import kotlinx.coroutines.withContext
    a Complete tag instead of a Download button, and an ongoing novel with
    every chapter on disk shows an Up to date tag. Two tabs split the list:
    Read holds every novel the user marked as read, Novels is the rest. Each
-   sorts by stars, then most recently updated. A novel shows a dot when
-   read-aloud stopped past halfway, new chapters have arrived since that
-   read, and it did not stop on the last chapter. The dot does not say
-   how many chapters are left.
+   sorts by stars, then most recently updated. A novel shows a dot beside
+   its name when read-aloud stopped past halfway, new chapters have
+   arrived since that read, and it did not stop on the last chapter. The
+   dot does not say how many chapters are left.
 
    Cold start: resume a live reading session when one exists; otherwise open
    the Browser when this list is empty. Console output (formerly the Home
@@ -779,6 +779,18 @@ class NovelListActivity : AppCompatActivity() {
            nothing to download until the site adds more */
         val upToDate = !row.rec.complete && haveAll && !surplus
         val rating = NovelRating.effective(prefs, row.rec)
+        /* Past halfway, new chapters since that read, and not already on
+           the last chapter. Marked-read novels stay plain — that tab
+           already says so. */
+        val showUnread = !isRead(row.rec.slug) && LibraryUnread.show(
+            prefs.getString("ttsPos:${row.rec.slug}", null),
+            row.rec.total,
+            row.local,
+            row.rec.lastRead,
+            prefs.getLong("ttsPosAt:${row.rec.slug}", 0L),
+            row.rec.lastDl,
+            prefs.getLong(LibraryUnread.ADDED_PREFIX + row.rec.slug, 0L),
+        )
         val text = android.text.SpannableStringBuilder().apply {
             append(row.display)
             if (rating > 0) {
@@ -799,6 +811,15 @@ class NovelListActivity : AppCompatActivity() {
                 else append("\n${row.local} chapter(s)")
                 if (row.rec.url.isEmpty()) append(" — tap Check status to locate")
             }
+            /* On the first line, beside the name. A separate view centered
+               on the row landed next to the rating instead. The margin
+               indents every line so the rating stays under the name. */
+            if (showUnread && isNotEmpty()) {
+                setSpan(
+                    UnreadMarkSpan(dp(10), dp(12), getColor(R.color.accent)),
+                    0, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+            }
         }
         val cover = DownloadEngine.coverFile(ctx, row.rec.slug)
         if (cover.exists()) {
@@ -817,21 +838,6 @@ class NovelListActivity : AppCompatActivity() {
                 },
             )
         }
-        /* Past halfway, new chapters since that read, and not already on
-           the last chapter. Marked-read novels stay plain — that tab
-           already says so. Beside the title, so covers stay in a line. */
-        if (!isRead(row.rec.slug) && LibraryUnread.show(
-                prefs.getString("ttsPos:${row.rec.slug}", null),
-                row.rec.total,
-                row.local,
-                row.rec.lastRead,
-                prefs.getLong("ttsPosAt:${row.rec.slug}", 0L),
-                row.rec.lastDl,
-                prefs.getLong(LibraryUnread.ADDED_PREFIX + row.rec.slug, 0L),
-            )
-        ) {
-            line.addView(unreadDot())
-        }
         line.addView(
             TextView(ctx).apply {
                 this.text = text
@@ -839,6 +845,18 @@ class NovelListActivity : AppCompatActivity() {
                 setTextColor(getColor(R.color.fg))
                 setLineSpacing(0f, 1.15f)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                if (showUnread) {
+                    accessibilityDelegate = object : android.view.View.AccessibilityDelegate() {
+                        override fun onInitializeAccessibilityNodeInfo(
+                            host: View,
+                            info: android.view.accessibility.AccessibilityNodeInfo,
+                        ) {
+                            super.onInitializeAccessibilityNodeInfo(host, info)
+                            val spoken = info.text
+                            info.text = if (spoken.isNullOrEmpty()) "Unread" else "Unread, $spoken"
+                        }
+                    }
+                }
             },
         )
         if (isRead(row.rec.slug)) {
@@ -1359,16 +1377,46 @@ class NovelListActivity : AppCompatActivity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+}
 
-    private fun unreadDot(): View =
-        View(this).apply {
-            contentDescription = "Unread"
-            layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply {
-                marginEnd = dp(12)
-            }
-            background = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.OVAL
-                setColor(getColor(R.color.accent))
-            }
-        }
+/* Circle in the leading margin of a Library row. Drawn on the first line
+   only, so it sits beside the novel's name; the margin applies to every
+   line, so the rating and author stay lined up under that name. */
+private class UnreadMarkSpan(
+    private val diameter: Int,
+    private val gap: Int,
+    private val color: Int,
+) : android.text.style.LeadingMarginSpan {
+
+    override fun getLeadingMargin(first: Boolean): Int = diameter + gap
+
+    override fun drawLeadingMargin(
+        canvas: android.graphics.Canvas,
+        paint: android.graphics.Paint,
+        x: Int,
+        dir: Int,
+        top: Int,
+        baseline: Int,
+        bottom: Int,
+        text: CharSequence,
+        start: Int,
+        end: Int,
+        first: Boolean,
+        layout: android.text.Layout?,
+    ) {
+        /* Each paragraph's first line reports first = true. The span starts
+           at the title, so only that line gets the circle. */
+        if (text !is android.text.Spanned || text.getSpanStart(this) != start) return
+        val oldColor = paint.color
+        val oldStyle = paint.style
+        paint.color = color
+        paint.style = android.graphics.Paint.Style.FILL
+        val radius = diameter / 2f
+        /* Mid-glyph, not mid-line: line spacing sits below the baseline and
+           would drop a line-box center down toward the rating. */
+        val cy = baseline + (paint.ascent() + paint.descent()) / 2f
+        canvas.drawCircle(x + dir * radius, cy, radius, paint)
+        paint.color = oldColor
+        paint.style = oldStyle
+    }
 }
