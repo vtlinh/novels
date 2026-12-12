@@ -60,7 +60,7 @@ so the next pass need not redo them.
 
 ## Build and test
 
-Gradle will not run here. Compile with the kotlinc harness — see `CLAUDE.md`
+Gradle will not run here. Compile with the kotlinc harness — see `AGENTS.md`
 ("You can type-check the Kotlin locally"). Run tests with
 `org.junit.runner.JUnitCore` and `android/app/src/test/resources` on the
 classpath. Reproduce the current test count before trusting any mutation result.
@@ -72,6 +72,6 @@ link time in CI.
 ## Finishing
 
 Any fix gets a test that fails without it, proved by mutation. Then the merge
-workflow in `CLAUDE.md`: push, open the PR ready (not draft), squash-merge
+workflow in `AGENTS.md`: push, open the PR ready (not draft), squash-merge
 immediately, check the android workflow on main, and report the published
 `versionName`.

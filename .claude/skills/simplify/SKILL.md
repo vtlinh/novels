@@ -54,7 +54,7 @@ Two real examples of what that looks like:
 
 ## Build and test
 
-Gradle will not run here. Compile with the kotlinc harness — see `CLAUDE.md`
+Gradle will not run here. Compile with the kotlinc harness — see `AGENTS.md`
 ("You can type-check the Kotlin locally"). Run tests with
 `org.junit.runner.JUnitCore` and `android/app/src/test/resources` on the
 classpath. Check the current test count first and make sure you reproduce it
@@ -63,6 +63,6 @@ before trusting any result; a partial harness once produced a false result.
 
 ## Finishing
 
-Follow the merge workflow in `CLAUDE.md`: push the branch, open the PR ready
+Follow the merge workflow in `AGENTS.md`: push the branch, open the PR ready
 (not draft), squash-merge immediately, then check the android workflow on main
 and report the published `versionName`.
