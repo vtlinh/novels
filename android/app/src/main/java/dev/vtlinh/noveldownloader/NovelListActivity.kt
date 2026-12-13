@@ -14,10 +14,14 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -43,10 +47,6 @@ import kotlinx.coroutines.withContext
 class NovelListActivity : AppCompatActivity() {
 
     companion object {
-        /* slugs (normalized: letters+digits only) the user marked as garbage.
-           Share / browser download paths check this before re-downloading. */
-        const val GARBAGE_KEY = "garbageSlugs"
-
         const val EXTRA_SHARE_URL = "shareUrl"
 
         /* which Library tab is showing — kept so returning to this screen
@@ -100,8 +100,6 @@ class NovelListActivity : AppCompatActivity() {
     private fun isRead(slug: String) = prefs.getBoolean("novelRead:$slug", false)
     private fun setRead(slug: String, v: Boolean) =
         prefs.edit().putBoolean("novelRead:$slug", v).apply()
-    private fun garbageSet(): Set<String> =
-        prefs.getStringSet(GARBAGE_KEY, emptySet()) ?: emptySet()
 
     /* one row of the list */
     private data class Row(
@@ -141,28 +139,33 @@ class NovelListActivity : AppCompatActivity() {
         /* share target (and trampoline from the old Home activity name) */
         if (savedInstanceState == null) handleIncomingShare(intent)
 
-        /* Re-render when a download finishes so the chapter counts refresh.
-           Live lines go to Logs, not the status strip. */
-        var seenRunning = false
+        /* Only while this screen is visible. The Library stays alive behind
+           the reader, and collecting from a bare launch ran the full render
+           — every row query, every view rebuilt — on the main thread the
+           reader shares, at each queue move of a download running while the
+           user reads. onResume renders on every return, which covers anything
+           that moved while we were stopped. */
         lifecycleScope.launch {
-            DownloadService.runningFlow.collectLatest { r ->
-                if (r) seenRunning = true
-                else if (seenRunning) { seenRunning = false; render() }
-            }
-        }
-        /* the buttons show which novel is downloading or queued, so re-render
-           when that moves. Both flows replay their current value on collect,
-           which onResume's render already covered — skip that first one. */
-        var firstActive = true
-        lifecycleScope.launch {
-            DownloadService.activeSlugFlow.collectLatest {
-                if (firstActive) firstActive = false else render()
-            }
-        }
-        var firstQueued = true
-        lifecycleScope.launch {
-            DownloadService.queuedSlugsFlow.collectLatest {
-                if (firstQueued) firstQueued = false else render()
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                /* Re-render when a download finishes so the chapter counts
+                   refresh. Live lines go to Logs, not the status strip. */
+                var seenRunning = false
+                launch {
+                    DownloadService.runningFlow.collectLatest { r ->
+                        if (r) seenRunning = true
+                        else if (seenRunning) { seenRunning = false; render() }
+                    }
+                }
+                /* the buttons show which novel is downloading or queued, so
+                   re-render when that moves. Both flows replay their current
+                   value on every (re)start, which onResume's render already
+                   covered — skip that first one. */
+                launch {
+                    DownloadService.activeSlugFlow.drop(1).collectLatest { render() }
+                }
+                launch {
+                    DownloadService.queuedSlugsFlow.drop(1).collectLatest { render() }
+                }
             }
         }
 
@@ -248,13 +251,22 @@ class NovelListActivity : AppCompatActivity() {
             startActivity(Intent(this, BrowserActivity::class.java))
             return
         }
-        lifecycleScope.launch {
-            val empty = withContext(Dispatchers.IO) {
-                try { rows().isEmpty() } catch (e: Exception) { true }
-            }
-            if (empty && !isFinishing) {
-                startActivity(Intent(this@NovelListActivity, BrowserActivity::class.java))
-            }
+        /* Answered by the first render, which lists the library anyway.
+           Listing it here as well ran the whole row query twice at the same
+           moment as onResume's render — and on a new folder, both copies
+           walked the root for the one-time scan. */
+        openBrowserIfEmpty = true
+    }
+
+    /* set on a cold start with nothing to resume; the first render that
+       learns whether the library is empty clears it */
+    private var openBrowserIfEmpty = false
+
+    private fun handOffIfEmpty(empty: Boolean) {
+        if (!openBrowserIfEmpty) return
+        openBrowserIfEmpty = false
+        if (empty && !isFinishing) {
+            startActivity(Intent(this, BrowserActivity::class.java))
         }
     }
 
@@ -288,20 +300,8 @@ class NovelListActivity : AppCompatActivity() {
         } catch (e: Exception) { typed }
         prefs.edit().putString("url", url).apply()
         val slugKey = Sites.slugKey(url)
-        val garbage = garbageSet()
-        if (slugKey.isNotEmpty() && slugKey in garbage) {
-            androidx.appcompat.app.AlertDialog.Builder(this)
-                .setTitle("Marked as garbage")
-                .setMessage(
-                    "You previously marked this novel as garbage. " +
-                        "Remove that status and download it again?",
-                )
-                .setPositiveButton("Re-download") { _, _ ->
-                    prefs.edit().putStringSet(GARBAGE_KEY, garbage - slugKey).apply()
-                    startShareDownload(url)
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+        if (Garbage.isMarked(prefs, slugKey)) {
+            Garbage.confirmRedownload(this, prefs, slugKey) { startShareDownload(url) }
             return
         }
         val tree = prefs.getString("tree", null)
@@ -318,13 +318,7 @@ class NovelListActivity : AppCompatActivity() {
                 "Set your Anthropic API key in Settings to translate."
             return
         }
-        startForegroundService(
-            Intent(this, DownloadService::class.java)
-                .putExtra("url", url).putExtra("tree", tree)
-                .putExtra("translate", translate)
-                .putExtra("forceTranslate", false)
-                .putExtra("apiKey", apiKey),
-        )
+        DownloadService.request(this, url, tree, translate, apiKey)
         findViewById<TextView>(R.id.statusText).text = "Download started…"
     }
 
@@ -489,7 +483,7 @@ class NovelListActivity : AppCompatActivity() {
         sourceInfo = "registry $registryN · index ${all.size - registryN}" +
             (if (err.isNotEmpty()) " · errors:$err" else "")
 
-        val garbage = garbageSet()
+        val garbage = Garbage.all(prefs)
         return byNorm.values.filter { Ownership.normKey(it.slug) !in garbage }.map { rec ->
             Row(
                 rec,
@@ -597,9 +591,26 @@ class NovelListActivity : AppCompatActivity() {
        calling render() looked right and was unobservable: render overwrites
        the status twice in the same main-thread turn, so no frame ever
        carried the message, and the one it erased was the warning that the
-       auto-downloads a check queued were refused. */
+       auto-downloads a check queued were refused.
+
+       One render at a time. Each call used to launch its own listing with
+       nothing to stop two overlapping, and one Download tap moves two flows,
+       so the whole query set ran twice. A newer render replaces the one in
+       flight — and takes over its `finalStatus`, or a plain render arriving
+       a moment after the sweep's would erase that message all over again. */
+    private var renderJob: Job? = null
+    private var pendingFinalStatus: String? = null
+
     private fun render(finalStatus: String? = null) {
         if (importing && finalStatus == null) return
+        if (finalStatus != null) pendingFinalStatus = finalStatus
+        /* Cancelling cannot stop a listing halfway: rows() has no suspension
+           point, so its one-time scan and duplicate merge always run to the
+           end, and the cancelled render just never draws. The next one waits
+           for it (join below) so two listings never run at once. */
+        val previous = renderJob
+        previous?.cancel()
+        renderJob = null
         val list = findViewById<LinearLayout>(R.id.novelList)
         val status = findViewById<TextView>(R.id.statusText)
         /* onResume always follows onCreate, so the instruction set there was
@@ -607,64 +618,202 @@ class NovelListActivity : AppCompatActivity() {
            "No novels found. ()", empty parens and all, instead of being told
            a folder is needed. */
         if (folderKey == null) {
-            list.removeAllViews()
+            pendingFinalStatus = null
+            clearList(list)
             status.text = "Pick a download folder first."
             return
         }
         val stillGranted = Saf.hasGrant(contentResolver, folderKey ?: return)
         if (!stillGranted) {
-            list.removeAllViews()
+            pendingFinalStatus = null
+            clearList(list)
             status.text = "The download folder is no longer available — pick it again in Settings."
+            /* nothing is listed on this path, so the cold-start question
+               still needs its own answer — the registry is readable without
+               the folder */
+            if (openBrowserIfEmpty) renderJob = lifecycleScope.launch {
+                previous?.join()
+                val empty = withContext(Dispatchers.IO) {
+                    try { rows().isEmpty() } catch (e: Exception) { true }
+                }
+                handOffIfEmpty(empty)
+            }
             return
         }
         status.text = "Loading…"
         val wantRead = showingRead
-        lifecycleScope.launch {
-            val rs = try {
-                withContext(Dispatchers.IO) { rows() }
+        renderJob = lifecycleScope.launch {
+            previous?.join()
+            val listing = try {
+                withContext(Dispatchers.IO) { listing(wantRead) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
+                pendingFinalStatus = null
                 status.text = "List error: ${e.message}"
+                handOffIfEmpty(true)
                 return@launch
             }
+            handOffIfEmpty(listing.all.isEmpty())
             /* a slower listing finishing after a tab tap would paint the
                other side's rows under this tab's header */
             if (showingRead != wantRead) return@launch
-            list.removeAllViews()
-            if (rs.isEmpty()) {
+            val message = pendingFinalStatus
+            pendingFinalStatus = null
+            if (listing.all.isEmpty()) {
+                clearList(list)
                 /* explain WHICH source came up empty instead of a blank shrug.
                    A message from adding a book has to survive an empty list,
                    or the failure is replaced by "No novels found". */
-                status.text = finalStatus ?: "No novels found. ($sourceInfo)"
+                status.text = message ?: "No novels found. ($sourceInfo)"
                 return@launch
             }
-            fetchCovers(rs)
-            val shown = rs.filter { isRead(it.rec.slug) == showingRead }
-            if (shown.isEmpty()) {
-                status.text = finalStatus ?: if (showingRead) "No novels marked as read" else "No novels"
+            fetchCovers(listing.all)
+            if (listing.shownCount == 0) {
+                clearList(list)
+                status.text = message ?: if (showingRead) "No novels marked as read" else "No novels"
                 return@launch
             }
-            status.text = finalStatus ?: "${shown.size} novel(s)"
-            /* the 3 novels most recently read aloud get their own section on
-               top of the Novels tab — a read mark moves the novel to the
-               Read tab instead of pinning it here */
-            val recent = LibrarySort.recentlyRead(
-                shown,
-                { it.rec.lastRead },
-                { isRead(it.rec.slug) },
-            )
-            val recentSlugs = recent.map { it.rec.slug }.toSet()
-            val others = shown.filter { it.rec.slug !in recentSlugs }
-            if (recent.isNotEmpty()) {
-                list.addView(sectionHeader("RECENTLY READ"))
-                for (row in recent) {
-                    try { list.addView(buildRow(row)) } catch (e: Exception) {}
+            status.text = message ?: "${listing.shownCount} novel(s)"
+            paint(list, Painted(listing.recent, listing.others))
+        }
+    }
+
+    /* What the list's views show right now: the RECENTLY READ rows and the
+       ALL NOVELS rows, in order. Null when the views match no listing — empty,
+       or a row failed to build. Everything that changes the list's children
+       goes through clearList or paint, so this never describes views that
+       are gone. */
+    private data class Painted(val recent: List<Entry>, val others: List<Entry>) {
+        val childCount get() = others.size + if (recent.isEmpty()) 0 else recent.size + 2
+        fun sameShape(o: Painted) =
+            recent.map { it.row.rec.slug } == o.recent.map { it.row.rec.slug } &&
+                others.map { it.row.rec.slug } == o.others.map { it.row.rec.slug }
+    }
+    private var painted: Painted? = null
+
+    private fun clearList(list: LinearLayout) {
+        list.removeAllViews()
+        painted = null
+    }
+
+    /* Change only what changed. Every event used to throw away every row and
+       build them all again — tapping Download on one novel rebuilt all of
+       them to change one button. A listing equal to what is on screen
+       touches no view; one with the same rows in the same sections swaps
+       just the rows that differ; anything else is drawn from scratch. */
+    private fun paint(list: LinearLayout, want: Painted) {
+        val was = painted
+        if (was != null && list.childCount == was.childCount) {
+            if (was == want) return
+            if (was.sameShape(want)) {
+                /* the RECENTLY READ header sits above its rows, and it and the
+                   ALL NOVELS header above the rest */
+                val othersAt = if (want.recent.isEmpty()) 0 else want.recent.size + 2
+                val changed = want.recent.indices.filter { want.recent[it] != was.recent[it] }
+                    .map { 1 + it to want.recent[it] } +
+                    want.others.indices.filter { want.others[it] != was.others[it] }
+                        .map { othersAt + it to want.others[it] }
+                /* built before any is swapped in: a row that fails to build
+                   sends this to the full redraw with the list untouched */
+                val views = try {
+                    changed.map { (at, e) -> at to buildRow(e) }
+                } catch (e: Exception) { null }
+                if (views != null) {
+                    for ((at, v) in views) {
+                        list.removeViewAt(at)
+                        list.addView(v, at)
+                    }
+                    painted = want
+                    return
                 }
-                list.addView(sectionHeader("ALL NOVELS"))
-            }
-            for (row in others) {
-                try { list.addView(buildRow(row)) } catch (e: Exception) {}
             }
         }
+        list.removeAllViews()
+        var whole = true
+        if (want.recent.isNotEmpty()) {
+            list.addView(sectionHeader("RECENTLY READ"))
+            for (e in want.recent) {
+                try { list.addView(buildRow(e)) } catch (ex: Exception) { whole = false }
+            }
+            list.addView(sectionHeader("ALL NOVELS"))
+        }
+        for (e in want.others) {
+            try { list.addView(buildRow(e)) } catch (ex: Exception) { whole = false }
+        }
+        painted = if (whole) want else null
+    }
+
+    /* one drawn row: the novel it acts on (taps, long-press, Download) and
+       what it shows */
+    private data class Entry(val row: Row, val model: LibraryRow.Model)
+
+    private class Listing(
+        val all: List<Row>,
+        val shownCount: Int,
+        val recent: List<Entry>,
+        val others: List<Entry>,
+    )
+
+    /* Everything render needs, decided off the main thread: the rows, the
+       tab's share of them, the RECENTLY READ split, and what each row shows. */
+    private fun listing(wantRead: Boolean): Listing {
+        val rs = rows()
+        if (rs.isEmpty()) return Listing(rs, 0, emptyList(), emptyList())
+        val shown = rs.filter { isRead(it.rec.slug) == wantRead }
+        /* the 3 novels most recently read aloud get their own section on
+           top of the Novels tab — a read mark moves the novel to the
+           Read tab instead of pinning it here */
+        val recent = LibrarySort.recentlyRead(
+            shown,
+            { it.rec.lastRead },
+            { isRead(it.rec.slug) },
+        )
+        val recentSlugs = recent.map { it.rec.slug }.toSet()
+        val others = shown.filter { it.rec.slug !in recentSlugs }
+        /* a row that cannot be worked out is left out, as one whose views
+           failed to build always was */
+        fun entries(rows: List<Row>) = rows.mapNotNull { row ->
+            try { Entry(row, modelOf(row)) } catch (e: Exception) { null }
+        }
+        return Listing(rs, shown.size, entries(recent), entries(others))
+    }
+
+    private fun modelOf(row: Row): LibraryRow.Model {
+        val rec = row.rec
+        val read = isRead(rec.slug)
+        val key = Ownership.normKey(rec.slug)
+        val cover = DownloadEngine.coverFile(this, rec.slug)
+        val coverThere = cover.exists()
+        return LibraryRow.Model(
+            slug = rec.slug,
+            title = row.display,
+            rating = NovelRating.effective(prefs, rec),
+            author = rec.author,
+            countLine = LibraryRow.countLine(
+                LibraryRow.done(rec.complete, rec.markedComplete, rec.total, row.local),
+                rec.total, row.local, rec.url,
+            ),
+            tag = LibraryRow.tag(
+                read, rec.complete, rec.markedComplete, rec.total, row.local, rec.url,
+                DownloadService.isActive(key), DownloadService.isQueued(key),
+            ),
+            /* Past halfway, new chapters since that read, and not already on
+               the last chapter. Marked-read novels stay plain — that tab
+               already says so. */
+            unread = !read && LibraryUnread.show(
+                prefs.getString(ReadingSpot.TTS_POS + rec.slug, null),
+                rec.total,
+                row.local,
+                rec.lastRead,
+                prefs.getLong(ReadingSpot.TTS_POS_AT + rec.slug, 0L),
+                rec.lastDl,
+                prefs.getLong(LibraryUnread.ADDED_PREFIX + rec.slug, 0L),
+            ),
+            /* never 0 for a cover that is there: 0 means no cover */
+            coverStamp = if (coverThere) cover.lastModified().coerceAtLeast(1L) else 0L,
+            coverSize = if (coverThere) cover.length() else 0L,
+        )
     }
 
     private fun sectionHeader(label: String): TextView =
@@ -677,8 +826,10 @@ class NovelListActivity : AppCompatActivity() {
             setPadding(0, dp(14), 0, dp(2))
         }
 
-    private fun buildRow(row: Row): View {
+    private fun buildRow(entry: Entry): View {
         val ctx = this
+        val row = entry.row
+        val m = entry.model
         val line = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
@@ -722,41 +873,10 @@ class NovelListActivity : AppCompatActivity() {
             /* long-press: read / complete / garbage / delete */
             setOnLongClickListener { showMarkSheet(row); true }
         }
-        /* "complete" is the story being finished (the site said so, or the
-           user marked it) — it says nothing about how much of it is here.
-           Only call a novel done when both are true, or a finished novel
-           missing chapters shows a Complete tag, hides its counts, and offers
-           no way to fetch the rest. */
-        val haveAll = row.rec.total > 0 && row.local >= row.rec.total
-        /* MORE files than the site lists — something is off, and the fix is
-           a download: it re-fetches the novel and clears whatever is surplus.
-           Counting that as settled hides the only button that can fix it. */
-        val surplus = row.rec.total > 0 && row.local > row.rec.total
-        /* A hand mark on a novel no check has counted yet is taken at its
-           word — there is no site total to measure it against, and without
-           this the mark changed nothing on screen. */
-        val markedUncounted = row.rec.markedComplete && row.rec.total <= 0 && row.local > 0
-        val done = (row.rec.complete && haveAll && !surplus) || markedUncounted
-        /* checked, still-ongoing novel with every site chapter on disk:
-           nothing to download until the site adds more */
-        val upToDate = !row.rec.complete && haveAll && !surplus
-        val rating = NovelRating.effective(prefs, row.rec)
-        /* Past halfway, new chapters since that read, and not already on
-           the last chapter. Marked-read novels stay plain — that tab
-           already says so. */
-        val showUnread = !isRead(row.rec.slug) && LibraryUnread.show(
-            prefs.getString(ReadingSpot.TTS_POS + row.rec.slug, null),
-            row.rec.total,
-            row.local,
-            row.rec.lastRead,
-            prefs.getLong(ReadingSpot.TTS_POS_AT + row.rec.slug, 0L),
-            row.rec.lastDl,
-            prefs.getLong(LibraryUnread.ADDED_PREFIX + row.rec.slug, 0L),
-        )
         val text = android.text.SpannableStringBuilder().apply {
-            append(row.display)
+            append(m.title)
             /* After the name, on that line, so the rating and author keep the full width. */
-            if (showUnread) {
+            if (m.unread) {
                 val mark = length
                 append('\u00A0')
                 setSpan(
@@ -764,34 +884,26 @@ class NovelListActivity : AppCompatActivity() {
                     mark, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
                 )
             }
-            if (rating > 0) {
+            if (m.rating > 0) {
                 append("\n")
                 val start = length
-                append(NovelRating.bar(rating))
+                append(NovelRating.bar(m.rating))
                 setSpan(
                     android.text.style.ForegroundColorSpan(getColor(R.color.star)),
                     start, length, 0,
                 )
             }
-            if (row.rec.author.isNotEmpty()) append("\n${row.rec.author}")
-            if (!done) {
-                /* "on-disk / site-total" — total is filled in by downloads
-                   and Check status. "up to date" is a tag on the right, not
-                   inline — same shape as COMPLETE, different colour. */
-                if (row.rec.total > 0) append("\n${row.local}/${row.rec.total} chapters")
-                else append("\n${row.local} chapter(s)")
-                if (row.rec.url.isEmpty()) append(" — tap Check status to locate")
-            }
+            if (m.author.isNotEmpty()) append("\n${m.author}")
+            if (m.countLine != null) append("\n${m.countLine}")
         }
-        val cover = DownloadEngine.coverFile(ctx, row.rec.slug)
-        if (cover.exists()) {
+        if (m.coverStamp != 0L) {
             line.addView(
                 android.widget.ImageView(ctx).apply {
                     layoutParams = LinearLayout.LayoutParams(dp(44), dp(60)).apply {
                         marginEnd = dp(12)
                     }
                     scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
-                    setImageBitmap(Covers.thumb(ctx, row.rec.slug))
+                    setImageBitmap(Covers.thumb(ctx, m.slug))
                 },
             )
         }
@@ -802,7 +914,7 @@ class NovelListActivity : AppCompatActivity() {
                 setTextColor(getColor(R.color.fg))
                 setLineSpacing(0f, 1.15f)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                if (showUnread) {
+                if (m.unread) {
                     accessibilityDelegate = object : android.view.View.AccessibilityDelegate() {
                         override fun onInitializeAccessibilityNodeInfo(
                             host: View,
@@ -816,77 +928,55 @@ class NovelListActivity : AppCompatActivity() {
                 }
             },
         )
-        if (isRead(row.rec.slug)) {
-            line.addView(
-                TextView(ctx).apply {
-                    this.text = "READ"
-                    textSize = 11f
-                    setTextColor(getColor(R.color.muted))
-                    typeface = android.graphics.Typeface.DEFAULT_BOLD
-                    setPadding(dp(10), dp(4), dp(10), dp(4))
-                    background = android.graphics.drawable.GradientDrawable().apply {
-                        cornerRadius = dp(6).toFloat()
-                        setColor(getColor(R.color.card))
-                    }
-                },
-            )
-        } else if (done) {
-            line.addView(
-                TextView(ctx).apply {
-                    this.text = "COMPLETE"
-                    textSize = 11f
-                    setTextColor(Color.parseColor("#3DDC84"))
-                    typeface = android.graphics.Typeface.DEFAULT_BOLD
-                    setPadding(dp(10), dp(4), dp(10), dp(4))
-                    background = android.graphics.drawable.GradientDrawable().apply {
-                        cornerRadius = dp(6).toFloat()
-                        setColor(Color.parseColor("#1E3527"))
-                    }
-                },
-            )
-        } else if (upToDate) {
+        when (m.tag) {
+            LibraryRow.Tag.READ ->
+                line.addView(tagPill("READ", getColor(R.color.muted), getColor(R.color.card)))
+            LibraryRow.Tag.COMPLETE ->
+                line.addView(tagPill("COMPLETE", Color.parseColor("#3DDC84"), Color.parseColor("#1E3527")))
             /* Caught up on an ongoing novel — same pill as COMPLETE, accent
                blue so it reads as "current" rather than "finished". */
-            line.addView(
-                TextView(ctx).apply {
-                    this.text = "UP TO DATE"
-                    textSize = 11f
-                    setTextColor(Color.parseColor("#4F8CFF"))
-                    typeface = android.graphics.Typeface.DEFAULT_BOLD
-                    setPadding(dp(10), dp(4), dp(10), dp(4))
-                    background = android.graphics.drawable.GradientDrawable().apply {
-                        cornerRadius = dp(6).toFloat()
-                        setColor(Color.parseColor("#1A2740"))
-                    }
-                },
-            )
-        } else if (row.rec.url.isNotEmpty() && !ImportedBook.isImported(row.rec.url)) {
-            /* already downloading (or waiting its turn) → say so and go dead,
-               so a second job can't be started for the same novel */
-            val key = Ownership.normKey(row.rec.slug)
-            val busy = DownloadService.isBusy(key)
-            line.addView(
-                MaterialButton(ctx).apply {
-                    this.text = when {
-                        DownloadService.isActive(key) -> "Downloading…"
-                        DownloadService.isQueued(key) -> "Queued"
-                        else -> "Download"
-                    }
-                    textSize = 13f
-                    setTextColor(if (busy) getColor(R.color.muted) else Color.WHITE)
-                    /* an explicit tint applies to every state, so a disabled
-                       button would still look live — pick the colour here */
-                    backgroundTintList = android.content.res.ColorStateList.valueOf(
-                        getColor(if (busy) R.color.btn_secondary else R.color.accent),
-                    )
-                    cornerRadius = dp(8)
-                    isEnabled = !busy
-                    if (!busy) setOnClickListener { startResume(row.rec.url) }
-                },
-            )
+            LibraryRow.Tag.UP_TO_DATE ->
+                line.addView(tagPill("UP TO DATE", Color.parseColor("#4F8CFF"), Color.parseColor("#1A2740")))
+            LibraryRow.Tag.DOWNLOADING, LibraryRow.Tag.QUEUED, LibraryRow.Tag.DOWNLOAD -> {
+                val busy = m.tag != LibraryRow.Tag.DOWNLOAD
+                line.addView(
+                    MaterialButton(ctx).apply {
+                        this.text = when (m.tag) {
+                            LibraryRow.Tag.DOWNLOADING -> "Downloading…"
+                            LibraryRow.Tag.QUEUED -> "Queued"
+                            else -> "Download"
+                        }
+                        textSize = 13f
+                        setTextColor(if (busy) getColor(R.color.muted) else Color.WHITE)
+                        /* an explicit tint applies to every state, so a disabled
+                           button would still look live — pick the colour here */
+                        backgroundTintList = android.content.res.ColorStateList.valueOf(
+                            getColor(if (busy) R.color.btn_secondary else R.color.accent),
+                        )
+                        cornerRadius = dp(8)
+                        isEnabled = !busy
+                        if (!busy) setOnClickListener { startResume(row.rec.url) }
+                    },
+                )
+            }
+            LibraryRow.Tag.NONE -> {}
         }
         return line
     }
+
+    /* the pill on the right of a row: READ, COMPLETE, UP TO DATE */
+    private fun tagPill(label: String, fg: Int, bg: Int): TextView =
+        TextView(this).apply {
+            text = label
+            textSize = 11f
+            setTextColor(fg)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(6).toFloat()
+                setColor(bg)
+            }
+        }
 
     private fun chapterListIntent(row: Row, dirName: String): Intent =
         Intent(this, ChapterListActivity::class.java)
@@ -1032,9 +1122,7 @@ class NovelListActivity : AppCompatActivity() {
            them here is what dropped lastCh / ttsPos when SAF refused,
            even though the toast said nothing was removed. */
         if (rememberGarbage) {
-            prefs.edit()
-                .putStringSet(GARBAGE_KEY, garbageSet() + Ownership.normKey(slug))
-                .apply()
+            Garbage.mark(prefs, Ownership.normKey(slug))
         }
         lifecycleScope.launch(Dispatchers.IO) {
             val treeUri = Uri.parse(folder)
@@ -1092,9 +1180,7 @@ class NovelListActivity : AppCompatActivity() {
                    remove — so keep the novel, say so, and let the user try
                    again. */
                 if (rememberGarbage) {
-                    prefs.edit().putStringSet(
-                        GARBAGE_KEY, garbageSet() - Ownership.normKey(slug),
-                    ).apply()
+                    Garbage.unmark(prefs, Ownership.normKey(slug))
                 }
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
@@ -1127,11 +1213,10 @@ class NovelListActivity : AppCompatActivity() {
         val tree = folderKey ?: return
         val wasRunning = DownloadService.runningFlow.value
         prefs.edit().putString("url", url).apply()
-        startForegroundService(
-            Intent(this, DownloadService::class.java)
-                .putExtra("url", url).putExtra("tree", tree)
-                .putExtra("translate", prefs.getBoolean("translate", false))
-                .putExtra("apiKey", prefs.getString("apiKey", "") ?: ""),
+        DownloadService.request(
+            this, url, tree,
+            translate = prefs.getBoolean("translate", false),
+            apiKey = prefs.getString("apiKey", "") ?: "",
         )
         val msg = if (wasRunning) "Queued for download." else "Download started…"
         findViewById<TextView>(R.id.statusText).text = msg
@@ -1261,7 +1346,7 @@ class NovelListActivity : AppCompatActivity() {
                button, which stayed dead until the screen was recreated. */
             val targets = try { withContext(Dispatchers.IO) {
                 rows().filter {
-                    val done = it.rec.complete && it.rec.total > 0 && it.local == it.rec.total
+                    val done = LibraryRow.settled(it.rec.complete, it.rec.total, it.local)
                     /* A check renames and dedupes. Running that over a novel
                        the service is downloading right now means two passes
                        moving the same files: the download writes a chapter,

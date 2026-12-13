@@ -102,9 +102,7 @@ object StatusAutoCheck {
         store: DownloadStore,
         folder: String,
     ): List<NovelCheck.Target> {
-        val garbage = prefs(context)
-            .getStringSet(NovelListActivity.GARBAGE_KEY, emptySet())
-            ?: emptySet()
+        val garbage = Garbage.all(prefs(context))
         val out = ArrayList<NovelCheck.Target>()
         for (rec in store.novels(folder)) {
             val key = Ownership.normKey(rec.slug)

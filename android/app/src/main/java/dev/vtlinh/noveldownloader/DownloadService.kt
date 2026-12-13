@@ -150,6 +150,29 @@ class DownloadService : Service() {
             publishQueue(ctx)
         }
 
+        /* Ask the service to download a novel — the one shape of that
+           request, against the one reader of it in onStartCommand. Throws
+           whatever startForegroundService throws (from API 31 a start from
+           the background is refused); each caller decides what a refusal
+           means for it. */
+        fun request(
+            ctx: android.content.Context,
+            url: String,
+            tree: String,
+            translate: Boolean,
+            apiKey: String,
+            forceTranslate: Boolean = false,
+        ) {
+            ctx.startForegroundService(
+                Intent(ctx, DownloadService::class.java)
+                    .putExtra("url", url)
+                    .putExtra("tree", tree)
+                    .putExtra("translate", translate)
+                    .putExtra("forceTranslate", forceTranslate)
+                    .putExtra("apiKey", apiKey),
+            )
+        }
+
         /* app came to the foreground with queued novels but no live download
            (e.g. the process died between queue items) → start the next one */
         fun resumeQueueIfNeeded(ctx: android.content.Context) {
@@ -159,13 +182,13 @@ class DownloadService : Service() {
             val tree = p.getString("tree", null) ?: return
             val next = popQueue(ctx) ?: return
             try {
-                ctx.startForegroundService(
-                    Intent(ctx, DownloadService::class.java)
-                        .putExtra("url", next.optString("url"))
-                        .putExtra("tree", tree)
-                        .putExtra("translate", next.optBoolean("translate"))
-                        .putExtra("forceTranslate", next.optBoolean("force"))
-                        .putExtra("apiKey", p.getString("apiKey", "") ?: ""),
+                request(
+                    ctx,
+                    url = next.optString("url"),
+                    tree = tree,
+                    translate = next.optBoolean("translate"),
+                    apiKey = p.getString("apiKey", "") ?: "",
+                    forceTranslate = next.optBoolean("force"),
                 )
             } catch (e: Exception) {
                 /* Popped, then the start refused — put it back. From API 31 a

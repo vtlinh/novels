@@ -19,7 +19,9 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.Dispatchers
@@ -315,25 +317,34 @@ class BrowserActivity : AppCompatActivity() {
            Ticking it with no key saved asks for one there and then. */
         findViewById<CheckBox>(R.id.browseTranslate).setOnCheckedChangeListener(translateListener)
 
-        /* follow the service so the button flips as this novel starts, gets
-           queued behind another, or finishes — including the download we
-           just started from here */
-        lifecycleScope.launch {
-            DownloadService.activeSlugFlow.collectLatest { refreshDownloadButton() }
-        }
-        lifecycleScope.launch {
-            DownloadService.queuedSlugsFlow.collectLatest { refreshDownloadButton() }
-        }
-        /* chapters landing don't move either flow, but they change what the
-           banner should say and where it should go — statusFlow ticks per
-           chapter, so ride that, throttled */
+        /* Only while this screen is visible: from the back stack, the status
+           tick below ran a registry read every few seconds for the whole
+           length of any download, for a screen nobody could see. Both
+           refreshes only re-read the current state, so the values replayed
+           at each restart simply catch the screen up. */
         var lastSync = 0L
         lifecycleScope.launch {
-            DownloadService.statusFlow.collectLatest {
-                val now = System.currentTimeMillis()
-                if (now - lastSync < 3_000) return@collectLatest
-                lastSync = now
-                refreshDownloadButton()
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                /* follow the service so the button flips as this novel
+                   starts, gets queued behind another, or finishes —
+                   including the download we just started from here */
+                launch {
+                    DownloadService.activeSlugFlow.collectLatest { refreshDownloadButton() }
+                }
+                launch {
+                    DownloadService.queuedSlugsFlow.collectLatest { refreshDownloadButton() }
+                }
+                /* chapters landing don't move either flow, but they change
+                   what the banner should say and where it should go —
+                   statusFlow ticks per chapter, so ride that, throttled */
+                launch {
+                    DownloadService.statusFlow.collectLatest {
+                        val now = System.currentTimeMillis()
+                        if (now - lastSync < 3_000) return@collectLatest
+                        lastSync = now
+                        refreshDownloadButton()
+                    }
+                }
             }
         }
 
@@ -498,22 +509,9 @@ class BrowserActivity : AppCompatActivity() {
             return
         }
         val slugKey = Sites.slugKey(url)
-        val garbage = prefs.getStringSet(NovelListActivity.GARBAGE_KEY, emptySet()) ?: emptySet()
-        if (slugKey.isNotEmpty() && slugKey in garbage) {
-            AlertDialog.Builder(this)
-                .setTitle("Marked as garbage")
-                .setMessage(
-                    "You previously marked this novel as garbage. " +
-                        "Remove that status and download it again?",
-                )
-                .setPositiveButton("Re-download") { _, _ ->
-                    prefs.edit()
-                        .putStringSet(NovelListActivity.GARBAGE_KEY, garbage - slugKey)
-                        .apply()
-                    startDownload(url)   // re-enter, now past this gate
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+        if (Garbage.isMarked(prefs, slugKey)) {
+            /* re-enter, now past this gate */
+            Garbage.confirmRedownload(this, prefs, slugKey) { startDownload(url) }
             return
         }
         val box = findViewById<CheckBox>(R.id.browseTranslate)
@@ -523,13 +521,7 @@ class BrowserActivity : AppCompatActivity() {
             promptForApiKey(onSaved = { startDownload(url) }, onCancel = {})
             return
         }
-        startForegroundService(
-            Intent(this, DownloadService::class.java)
-                .putExtra("url", url).putExtra("tree", tree)
-                .putExtra("translate", translate)
-                .putExtra("forceTranslate", false)
-                .putExtra("apiKey", key),
-        )
+        DownloadService.request(this, url, tree, translate, key)
         /* Say so in the banner straight away. The service publishes its own
            state a moment later and the flow collectors correct this if it
            landed differently; the button follows the same way, but disable it
@@ -568,28 +560,43 @@ class BrowserActivity : AppCompatActivity() {
     private fun showBusyBanner(active: Boolean) =
         showBanner(busyText(active, 0)) { openNovels() }
 
+    /* The page the banner was last synced for. */
+    private var bannerUrl: String? = null
+
     /* Show the banner for the open page and point the tap where it's most
        useful: this novel's chapter list once ANY chapter is on disk (it
-       fills in as more arrive), the novels list while it's still starting. */
+       fills in as more arrive), the novels list while it's still starting.
+
+       Not hidden up front. This runs on every download tick, and the banner
+       is a row above the WebView: hiding it and showing it again after the
+       lookup made the page jump up and down every few seconds on a novel
+       you already own while another one downloaded. Every exit that ends
+       with no banner hides it itself; a banner left from ANOTHER page is
+       hidden at once, so it can never point at the novel you just left
+       while this page's lookup runs. */
     private fun syncLibraryBanner(url: String) {
         val banner = findViewById<TextView>(R.id.libraryBanner)
-        banner.visibility = View.GONE
-        val site = Sites.forUrl(url) ?: return
+        if (url != bannerUrl) banner.visibility = View.GONE
+        bannerUrl = url
+        val site = Sites.forUrl(url)
+        if (site == null) { banner.visibility = View.GONE; return }
         /* downloading right now takes precedence over "you already have it":
            it's the newer truth, and re-downloading for new chapters is both */
         val busy = DownloadService.isBusy(slugKeyFor(url))
         val active = DownloadService.isActive(slugKeyFor(url))
         if (busy) showBusyBanner(active)
+        /* every way out below that shows nothing new: a busy novel keeps the
+           banner just put up, anything else has none */
+        fun noBanner() { if (!busy) banner.visibility = View.GONE }
 
-        val folder = prefs.getString("tree", null) ?: return
-        val (base, slug) = try { site.normalize(url) } catch (e: Exception) { return }
-        if (slug.isEmpty()) return                       // a listing page, not a novel
+        val folder = prefs.getString("tree", null) ?: return noBanner()
+        val (base, slug) = try { site.normalize(url) } catch (e: Exception) { return noBanner() }
+        if (slug.isEmpty()) return noBanner()             // a listing page, not a novel
         val slugKey = Sites.slugKey(base)
-        if (slugKey.isEmpty()) return
+        if (slugKey.isEmpty()) return noBanner()
         /* garbage-marked novels aren't in the list, so don't advertise them —
            though one being downloaded right now still earns its banner */
-        val garbage = prefs.getStringSet(NovelListActivity.GARBAGE_KEY, emptySet()) ?: emptySet()
-        if (!busy && slugKey in garbage) return
+        if (!busy && Garbage.isMarked(prefs, slugKey)) return noBanner()
 
         lifecycleScope.launch {
             val found = withContext(Dispatchers.IO) {
@@ -600,9 +607,11 @@ class BrowserActivity : AppCompatActivity() {
                     val dir = store.dirNameOrGuess(folder, rec.slug, rec.title)
                     Triple(rec, dir, store.chapterCount(folder, rec.slug))
                 } catch (e: Exception) { null }
-            } ?: return@launch
-            /* the page may have moved on while the lookup ran */
+            }
+            /* the page may have moved on while the lookup ran — the call for
+               the new page owns the banner now */
             if (currentUrl != url) return@launch
+            if (found == null) return@launch noBanner()
             val (rec, dir, chapters) = found
             val title = rec.title.ifEmpty { rec.slug }
             when {

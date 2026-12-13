@@ -1,7 +1,6 @@
 package dev.vtlinh.noveldownloader
 
 import android.content.Context
-import android.content.Intent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -288,14 +287,14 @@ object NovelCheck {
         val p = context.getSharedPreferences("app", Context.MODE_PRIVATE)
         val tree = p.getString("tree", null) ?: return false
         return try {
-            context.startForegroundService(
-                Intent(context, DownloadService::class.java)
-                    .putExtra("url", url)
-                    .putExtra("tree", tree)
-                    /* the app-wide switch; the service asks the novel's own
-                       setting whether to follow it — see DownloadStore.translateFor */
-                    .putExtra("translate", p.getBoolean("translate", false))
-                    .putExtra("apiKey", p.getString("apiKey", "") ?: ""),
+            DownloadService.request(
+                context,
+                url = url,
+                tree = tree,
+                /* the app-wide switch; the service asks the novel's own
+                   setting whether to follow it — see DownloadStore.translateFor */
+                translate = p.getBoolean("translate", false),
+                apiKey = p.getString("apiKey", "") ?: "",
             )
             true
         } catch (e: Exception) {
