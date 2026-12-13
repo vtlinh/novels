@@ -674,6 +674,47 @@ class SchemaTest {
         }
     }
 
+    /* The statement every chapter save and every listing clear runs to drop
+       the cached folder size: it has to reach exactly the novel named and
+       leave its size reading as "not measured", or the Library goes on
+       showing a size from before the folder changed. */
+    @Test
+    fun `forgetting a novel's disk size resets only that novel`() {
+        open().use { c ->
+            Schema.create(Jdbc(c))
+            c.createStatement().use {
+                for (slug in listOf("a", "b")) {
+                    it.execute(
+                        "INSERT INTO novels(folder,slug,url,title,started,total,complete," +
+                            "disk_bytes,disk_stamp_dir,disk_stamp_tr) " +
+                            "VALUES('f','$slug','https://site/$slug/','T',1,10,0,4096,'d1','t1')",
+                    )
+                }
+            }
+            c.prepareStatement(DownloadStore.FORGET_DISK_BYTES_SQL).use {
+                it.setString(1, "f")
+                it.setString(2, "a")
+                it.executeUpdate()
+            }
+            c.createStatement().use { s ->
+                s.executeQuery(
+                    "SELECT slug, disk_bytes, disk_stamp_dir, disk_stamp_tr FROM novels ORDER BY slug",
+                ).use { r ->
+                    assertTrue(r.next())
+                    assertEquals("a", r.getString(1))
+                    assertEquals(-1L, r.getLong(2))
+                    assertEquals("", r.getString(3))
+                    assertEquals("", r.getString(4))
+                    assertTrue(r.next())
+                    assertEquals("b", r.getString(1))
+                    assertEquals(4096L, r.getLong(2))
+                    assertEquals("d1", r.getString(3))
+                    assertEquals("t1", r.getString(4))
+                }
+            }
+        }
+    }
+
     /* Anything older than v4 is rebuilt rather than migrated, and that is a
        deliberate data loss — it is all cache and index. It has to actually
        leave a working current schema behind, though. */

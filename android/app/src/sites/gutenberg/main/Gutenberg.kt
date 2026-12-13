@@ -7,6 +7,7 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
+import java.lang.ref.SoftReference
 import java.net.URI
 
 /* gutenberg.org — Project Gutenberg, the oldest library of public-domain
@@ -235,7 +236,7 @@ object Gutenberg : Site {
        straight into the first chapter, with no text between, is that
        chapter and stays. */
     private fun layout(doc: Document): Layout? {
-        synchronized(this) { last?.let { if (it.first === doc) return it.second } }
+        synchronized(this) { last?.get()?.let { if (it.first === doc) return it.second } }
         val body = doc.body() ?: return null
         if (doc.getElementById("pg-header") == null) return null
         val sections = cut(body)
@@ -254,12 +255,17 @@ object Gutenberg : Site {
         }
         val kept = listed.filterIndexed { k, i -> !(k < listed.size - 1 && titlePage(i)) }
         val layout = Layout(sections, kept, doc.getElementById("pg-footer"))
-        synchronized(this) { last = Pair(doc, layout) }
+        synchronized(this) { last = SoftReference(Pair(doc, layout)) }
         return layout
     }
 
-    /* The page the engine is cutting chapters from, its layout read once. */
-    private var last: Pair<Document, Layout>? = null
+    /* The page the engine is cutting chapters from, its layout read once.
+       Held softly, as the engine holds the page itself: a parsed book can run
+       to tens of megabytes, and a strong reference here pinned the last one
+       for the life of the process, defeating the engine's SoftReference.
+       Not a WeakHashMap keyed on the document — the layout's elements point
+       back into it, so the entry would never be collected either. */
+    private var last: SoftReference<Pair<Document, Layout>>? = null
 
     override fun chapterList(doc: Document, slug: String): List<Listing.Link>? {
         val layout = layout(doc) ?: return null

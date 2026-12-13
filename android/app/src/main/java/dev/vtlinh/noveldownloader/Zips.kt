@@ -221,8 +221,10 @@ object Zips {
     ): Boolean {
         var changed = false
 
-        /* gz every loose chapter file directly under parentDocId */
-        fun gzChildren(parentDocId: String) {
+        /* gz every loose chapter file directly under parentDocId; returns
+           the listing it worked from, so the caller can find translated/ in
+           it rather than listing the folder a second time */
+        fun gzChildren(parentDocId: String): List<Saf.Entry> {
             val kids = Saf.children(cr, treeUri, parentDocId)
             /* Sweep up half-written chapters from a run the system killed.
                They are invisible to everything else by design, so this is the
@@ -280,10 +282,10 @@ object Zips {
                 if (!deleteDoc(cr, docUri(treeUri, f.docId))) continue
                 changed = true
             }
+            return kids
         }
-        gzChildren(d.docId)
+        val kids = gzChildren(d.docId)
         if (includeTranslated) {
-            val kids = Saf.children(cr, treeUri, d.docId)
             val tDocId = kids.firstOrNull { it.isDir && it.name == "translated" }?.docId
             tDocId?.let { gzChildren(it) }
         }
@@ -302,7 +304,8 @@ object Zips {
     ): Boolean {
         var changed = false
 
-        fun unGzChildren(parentDocId: String) {
+        /* returns the listing it worked from — see gzChildren */
+        fun unGzChildren(parentDocId: String): List<Saf.Entry> {
             val kids = Saf.children(cr, treeUri, parentDocId)
             val parentUri = docUri(treeUri, parentDocId)
             /* Half-written files from a killed run, swept here as the compress
@@ -315,6 +318,13 @@ object Zips {
                     changed = true
                 }
             }
+            /* Loose files by name, the FIRST of each name as a scan of the
+               listing would find it. Looked up once per .gz, and a scan per
+               file was ~49 million comparisons on a 7,000-file folder.
+               `kids` is a snapshot, so the files the loop writes were never
+               visible to the lookup either way. */
+            val looseByName = HashMap<String, Saf.Entry>()
+            for (k in kids) if (!k.isDir) looseByName.getOrPut(k.name) { k }
             for (f in kids) {
                 if (f.isDir || isPartName(f.name, ours) || !isGzName(f.name)) continue
                 val target = f.name.removeSuffix(".gz")
@@ -336,7 +346,7 @@ object Zips {
                    only good copy. Compare what's there against what we're
                    about to write, exactly as the compress direction verifies
                    its .gz before dropping the original. */
-                val existing = kids.firstOrNull { !it.isDir && it.name == target }
+                val existing = looseByName[target]
                 /* Which copy is newer, not which is bigger. A loose chapter
                    beside a .gz is the shape the download itself leaves when
                    the .gz name could not be cleared: the loose file is the one
@@ -373,10 +383,10 @@ object Zips {
                 if (!deleteDoc(cr, docUri(treeUri, f.docId))) continue
                 changed = true
             }
+            return kids
         }
-        unGzChildren(d.docId)
+        val kids = unGzChildren(d.docId)
         if (includeTranslated) {
-            val kids = Saf.children(cr, treeUri, d.docId)
             val tDocId = kids.firstOrNull { it.isDir && it.name == "translated" }?.docId
             tDocId?.let { unGzChildren(it) }
         }

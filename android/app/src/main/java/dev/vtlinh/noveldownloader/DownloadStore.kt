@@ -139,7 +139,23 @@ class DownloadStore private constructor(context: Context) :
            having lived here before. */
         private const val STAMP_POS = -1
 
+        /* The cached folder size and its stamp, forgotten: the next Library
+           pass re-measures the folder. A constant so the statement can run
+           against a real SQLite in SchemaTest without this Android class. */
+        internal const val FORGET_DISK_BYTES_SQL =
+            "UPDATE novels SET disk_bytes=-1, disk_stamp_dir='', disk_stamp_tr='' " +
+                "WHERE folder=? AND slug=?"
+
         private fun epochKey(folder: String, slug: String) = "$folder\u0000$slug"
+
+        /* How many of a novel's cached listing rows are chapters the site's
+           order names. Binds folder, slug. One copy for saveChapterList's
+           disk_count write and chapterListCount, which must count alike —
+           see chapterListCount. */
+        private const val LISTED_COUNT_SQL =
+            "SELECT COUNT(*) FROM chlist c JOIN chapter_order o " +
+                "ON o.folder=c.folder AND o.slug=c.slug AND o.filename=c.name " +
+                "WHERE c.folder=? AND c.slug=? AND c.pos>=0"
     }
 
     /* The statements themselves live in Schema, which has no Android in it, so
@@ -249,13 +265,8 @@ class DownloadStore private constructor(context: Context) :
                there made a 700-chapter novel read "0 chapters" after one
                status check, and auto-download re-fetched the whole thing. */
             db.execSQL(
-                "UPDATE novels SET disk_count = CASE WHEN (" +
-                    "SELECT COUNT(*) FROM chlist c JOIN chapter_order o " +
-                    "ON o.folder=c.folder AND o.slug=c.slug AND o.filename=c.name " +
-                    "WHERE c.folder=? AND c.slug=? AND c.pos>=0) > 0 " +
-                    "THEN (SELECT COUNT(*) FROM chlist c JOIN chapter_order o " +
-                    "ON o.folder=c.folder AND o.slug=c.slug AND o.filename=c.name " +
-                    "WHERE c.folder=? AND c.slug=? AND c.pos>=0) " +
+                "UPDATE novels SET disk_count = CASE WHEN (" + LISTED_COUNT_SQL + ") > 0 " +
+                    "THEN (" + LISTED_COUNT_SQL + ") " +
                     "ELSE ? END WHERE folder=? AND slug=?",
                 arrayOf(folder, slug, folder, slug, list.ordered.size, folder, slug),
             )
@@ -294,12 +305,8 @@ class DownloadStore private constructor(context: Context) :
            had the Library read "0 chapters" over a full novel and
            auto-download re-fetch all of it. */
         readableDatabase.rawQuery(
-            "SELECT CASE WHEN (SELECT COUNT(*) FROM chlist c JOIN chapter_order o " +
-                "ON o.folder=c.folder AND o.slug=c.slug AND o.filename=c.name " +
-                "WHERE c.folder=? AND c.slug=? AND c.pos>=0) > 0 " +
-                "THEN (SELECT COUNT(*) FROM chlist c JOIN chapter_order o " +
-                "ON o.folder=c.folder AND o.slug=c.slug AND o.filename=c.name " +
-                "WHERE c.folder=? AND c.slug=? AND c.pos>=0) " +
+            "SELECT CASE WHEN (" + LISTED_COUNT_SQL + ") > 0 " +
+                "THEN (" + LISTED_COUNT_SQL + ") " +
                 "ELSE (SELECT COUNT(*) FROM chlist WHERE folder=? AND slug=? AND pos>=0) END",
             arrayOf(folder, slug, folder, slug, folder, slug),
         ).use { c -> if (c.moveToNext()) return c.getInt(0) }
@@ -344,8 +351,14 @@ class DownloadStore private constructor(context: Context) :
            database round-trip in which a walk could finish, read the old
            epoch, pass the check and restore exactly what the delete removed. */
         bumpChlistEpoch(folder, slug)
-        writableDatabase.delete("chlist", "folder=? AND slug=?", arrayOf(folder, slug))
-        forgetDiskBytes(folder, slug)
+        dropChapterList(writableDatabase, folder, slug)
+    }
+
+    /* clearChapterList's statements, without the epoch bump, so add can run
+       them inside its own transaction after bumping first itself. */
+    private fun dropChapterList(db: SQLiteDatabase, folder: String, slug: String) {
+        db.delete("chlist", "folder=? AND slug=?", arrayOf(folder, slug))
+        db.execSQL(FORGET_DISK_BYTES_SQL, arrayOf(folder, slug))
     }
 
     /* the compress pass rewrites refs across the whole library */
@@ -521,11 +534,7 @@ class DownloadStore private constructor(context: Context) :
     }
 
     fun forgetDiskBytes(folder: String, slug: String) {
-        writableDatabase.execSQL(
-            "UPDATE novels SET disk_bytes=-1, disk_stamp_dir='', disk_stamp_tr='' " +
-                "WHERE folder=? AND slug=?",
-            arrayOf(folder, slug),
-        )
+        writableDatabase.execSQL(FORGET_DISK_BYTES_SQL, arrayOf(folder, slug))
     }
 
     fun forgetDiskBytesForDir(folder: String, dirName: String) {
@@ -1047,13 +1056,14 @@ class DownloadStore private constructor(context: Context) :
         statusLabel: String? = null,
         siteRating: Double? = null,
     ) {
-        val db = writableDatabase
+        /* One UPDATE for every field that is set, not one per field: this
+           runs once per download and per status check. */
+        val cols = ArrayList<String>()
+        val args = ArrayList<Any>()
         fun put(col: String, v: String?) {
             if (!v.isNullOrBlank()) {
-                db.execSQL(
-                    "UPDATE novels SET $col=? WHERE folder=? AND slug=?",
-                    arrayOf(v.trim(), folder, slug),
-                )
+                cols.add("$col=?")
+                args.add(v.trim())
             }
         }
         put("author", author)
@@ -1063,11 +1073,16 @@ class DownloadStore private constructor(context: Context) :
         put("description", description)
         put("status_label", statusLabel)
         if (siteRating != null) {
-            db.execSQL(
-                "UPDATE novels SET site_rating=? WHERE folder=? AND slug=?",
-                arrayOf(siteRating.coerceIn(0.0, 10.0), folder, slug),
-            )
+            cols.add("site_rating=?")
+            args.add(siteRating.coerceIn(0.0, 10.0))
         }
+        if (cols.isEmpty()) return
+        args.add(folder)
+        args.add(slug)
+        writableDatabase.execSQL(
+            "UPDATE novels SET ${cols.joinToString(", ")} WHERE folder=? AND slug=?",
+            args.toTypedArray(),
+        )
     }
 
     fun updateNovelCheck(folder: String, slug: String, total: Int, complete: Boolean) {
@@ -1506,16 +1521,29 @@ class DownloadStore private constructor(context: Context) :
         /* INSERT OR REPLACE would drop the row and wipe the picture path
            and Slack thread. Insert only what's missing, then update the
            location — the same shape as addAll. */
-        writableDatabase.execSQL(
-            "INSERT OR IGNORE INTO chapters(folder,slug,filename,uri,url) VALUES(?,?,?,?,?)",
-            arrayOf(folder, slug, filename, uri, url),
-        )
-        writableDatabase.execSQL(
-            "UPDATE chapters SET uri=?, url=CASE WHEN ?='' THEN url ELSE ? END " +
-                "WHERE folder=? AND slug=? AND filename=?",
-            arrayOf(uri, url, url, folder, slug, filename),
-        )
-        clearChapterList(folder, slug)   // listing changed
+        /* The listing changed. Bump FIRST and outside the transaction, for
+           the reason clearChapterList states: the epoch has to move before
+           the cached listing is deleted. The four writes then commit once —
+           this runs per saved chapter from up to 50 coroutines, and four
+           autocommits each made a 2,000-chapter download 8,000 commits. */
+        bumpChlistEpoch(folder, slug)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL(
+                "INSERT OR IGNORE INTO chapters(folder,slug,filename,uri,url) VALUES(?,?,?,?,?)",
+                arrayOf(folder, slug, filename, uri, url),
+            )
+            db.execSQL(
+                "UPDATE chapters SET uri=?, url=CASE WHEN ?='' THEN url ELSE ? END " +
+                    "WHERE folder=? AND slug=? AND filename=?",
+                arrayOf(uri, url, url, folder, slug, filename),
+            )
+            dropChapterList(db, folder, slug)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun addAll(folder: String, slug: String, items: List<Pair<String, String>>) {
