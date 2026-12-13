@@ -44,6 +44,19 @@ object TtsPlay {
     fun shouldKeepPolling(ticks: Int, hasVoices: Boolean): Boolean =
         !hasVoices && ticks < LOAD_MAX_TICKS
 
+    enum class Poll { REBIND, WAIT, GIVE_UP }
+
+    /* One poll tick with no voices yet. A play the reader pressed keeps the
+       poll alive past the load budget, but it must still rebind on the usual
+       cadence: the rebind is what loads voices on some devices, and a waiting
+       play that only kept the tick count frozen never reached a rebind tick,
+       so a play pressed on a cold engine did nothing until the wait ran out. */
+    fun pollStep(ticks: Int, connecting: Boolean, waitingPlay: Boolean): Poll = when {
+        shouldRebind(ticks, hasVoices = false, connecting) -> Poll.REBIND
+        waitingPlay || shouldKeepPolling(ticks, hasVoices = false) -> Poll.WAIT
+        else -> Poll.GIVE_UP
+    }
+
     /* A warmup bind that started before the reader opened must not keep
        going. OnInit and the poll run after the constructor returns, and
        ReaderActivity.onCreate calls onBackground() — without this gate a

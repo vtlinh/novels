@@ -599,7 +599,7 @@ class ReaderActivity : AppCompatActivity() {
                 if (cf.exists()) {
                     try { coverBitmap = android.graphics.BitmapFactory.decodeFile(cf.path) } catch (e: Exception) {}
                     if (coverBitmap != null) runOnUiThread {
-                        metaChapterIdx = -1   // force a metadata push carrying the art
+                        metaFor = null   // force a metadata push carrying the art
                         if (speaking) updateMediaSessionState()
                     }
                 }
@@ -1361,21 +1361,23 @@ class ReaderActivity : AppCompatActivity() {
                and a wait that never rebound left the spinner up until
                the sheet was opened. */
             val waitingPlay = pendingPlayUntil > android.os.SystemClock.elapsedRealtime()
-            if (waitingPlay || TtsPlay.shouldKeepPolling(voiceRestoreTicks, hasVoices = false)) {
-                if (!waitingPlay) voiceRestoreTicks++
-                if (TtsPlay.shouldRebind(voiceRestoreTicks, hasVoices = false, ttsConnecting) &&
-                    !speaking
-                ) {
-                    try { tts?.shutdown() } catch (e: Exception) {}
-                    tts = null
-                    ttsReady = false
-                    initTts()
-                } else {
-                    android.os.Handler(mainLooper).postDelayed(
-                        { ensureSavedVoice() },
-                        TtsPlay.LOAD_POLL_MS,
-                    )
-                }
+            /* The count advances on every poll, a waiting play's included —
+               freezing it while a play waited meant the rebind tick never
+               came. A poll that gives up does not advance it, so an idle
+               count stops at the budget as it always has. */
+            val next = voiceRestoreTicks + 1
+            val step = TtsPlay.pollStep(next, ttsConnecting, waitingPlay)
+            if (step != TtsPlay.Poll.GIVE_UP) voiceRestoreTicks = next
+            if (step == TtsPlay.Poll.REBIND && !speaking) {
+                try { tts?.shutdown() } catch (e: Exception) {}
+                tts = null
+                ttsReady = false
+                initTts()
+            } else if (step != TtsPlay.Poll.GIVE_UP) {
+                android.os.Handler(mainLooper).postDelayed(
+                    { ensureSavedVoice() },
+                    TtsPlay.LOAD_POLL_MS,
+                )
             }
             updatePlayBtn()
             return
@@ -1435,7 +1437,11 @@ class ReaderActivity : AppCompatActivity() {
             ?: titleBar.text.toString()
 
     private var coverBitmap: android.graphics.Bitmap? = null
-    private var metaChapterIdx = -1
+    /* the loaded chapter whose title and length the session last published.
+       Compared by identity, not by row: a jump rebuilds the window and the new
+       chapter usually lands on the same row number as the old one, which left
+       the lock screen and Bluetooth showing the chapter before the jump. */
+    private var metaFor: LoadedChapter? = null
 
     /* the MediaStyle notification's seekbar is fed by the session: duration =
        current chapter length, position = how far TTS has read into it. */
@@ -1448,14 +1454,13 @@ class ReaderActivity : AppCompatActivity() {
         }
         val cursor = resumeAt ?: speakAt
         val lc = loadedChapters.getOrNull(cursor.row)
-        val spanIdx = cursor.row
         val dur = lc?.body?.length?.toLong() ?: 0L
         val pos = cursor.off.coerceIn(0, lc?.body?.length ?: 0).toLong()
 
         /* metadata (duration + cover art) only when the chapter changes —
            speed 0 so the bar sits at the reported position between sentences */
-        if (spanIdx != metaChapterIdx) {
-            metaChapterIdx = spanIdx
+        if (lc !== metaFor) {
+            metaFor = lc
             val heading = lc?.heading ?: currentHeading()
             val meta = android.support.v4.media.MediaMetadataCompat.Builder()
                 .putString(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_TITLE, heading)
