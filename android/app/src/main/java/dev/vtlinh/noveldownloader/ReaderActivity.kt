@@ -2279,22 +2279,45 @@ class ReaderActivity : AppCompatActivity() {
        scroll back to it once the new layout lands. */
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
-        val anchor = if (speaking) resumeAt ?: speakAt else viewportPlace()
+        /* wait for the re-wrap: the old layout stays until the new width
+           is applied, and anchoring against it would land nowhere */
         val oldWidth = list.width
+        keepPlace(relaidOut = { list.width != oldWidth }) {}
+    }
+
+    /* The place a keepPlace restore is still on its way to, and how many
+       restores are pending. A second change that arrives before the first
+       has landed (a quick run of font taps) keeps the FIRST place: capturing
+       again would anchor on a page that is half-way through moving. */
+    private var keptPlace: ReaderPlace? = null
+    private var keepingPlace = 0
+
+    /* Make a change that re-wraps the text without moving the reader: note
+       WHICH character is at the top (or the line being spoken), make the
+       change, and scroll back to that character once the new layout lands.
+
+       A chapter is one tall row, and the list keeps only the row's pixel
+       offset — so a change of row height alone (a font step) moved the text
+       under the reader's eye by the font ratio times the depth into the
+       chapter: twenty screens in, one step jumped more than a screen. */
+    private fun keepPlace(relaidOut: () -> Boolean, change: () -> Unit) {
+        if (keepingPlace == 0) keptPlace = if (speaking) resumeAt ?: speakAt else viewportPlace()
+        keepingPlace++
+        val anchor = keptPlace
         loadReady = false   // the placement scroll must not trigger a load
+        change()
         fun restore(attempt: Int) {
-            /* wait for the re-wrap: the old layout stays until the new width
-               is applied, and anchoring against it would land nowhere */
-            if (list.width == oldWidth && attempt < 40) {
+            if (!relaidOut() && attempt < 40) {
                 list.postDelayed({ restore(attempt + 1) }, 16)
                 return
             }
+            keepingPlace--
             if (anchor != null) {
                 if (speaking) scrollToSpoken(anchor)
                 else scrollPlaceIntoView(anchor, fifth = false, smooth = false)
             }
             updateHeader()
-            list.post { loadReady = true }
+            list.post { if (keepingPlace == 0) loadReady = true }
         }
         list.postDelayed({ restore(0) }, 16)
     }
@@ -2815,8 +2838,12 @@ class ReaderActivity : AppCompatActivity() {
     private fun adjustFont(delta: Float) {
         fontSp = ReadingSettingsPanel.stepFont(fontSp, delta)
         prefs.edit().putFloat(ReadingSettingsPanel.FONT_KEY, fontSp).apply()
-        for (i in 0 until list.childCount) {
-            (list.getChildViewHolder(list.getChildAt(i)) as? ChapterHolder)?.applyFont(fontSp)
+        /* no width change to wait for here: the rows' new size asks for a
+           layout, and the place is restored once that pass has run */
+        keepPlace(relaidOut = { !list.isLayoutRequested }) {
+            for (i in 0 until list.childCount) {
+                (list.getChildViewHolder(list.getChildAt(i)) as? ChapterHolder)?.applyFont(fontSp)
+            }
         }
     }
 
