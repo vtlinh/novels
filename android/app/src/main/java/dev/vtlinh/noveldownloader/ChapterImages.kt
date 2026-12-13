@@ -691,7 +691,7 @@ object ChapterImages {
            holding it across the drop too keeps stamp and drop one step,
            so no pass's mark lands between them. */
         synchronized(captionLookedLock) {
-            captionSaves.saved(slug, chapter)
+            captionSaves.recordSave(slug, chapter)
             updateCaptionLooked(ctx, slug) { dropCaptionLooks(it, chapter) }
         }
     }

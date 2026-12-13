@@ -16,7 +16,10 @@ object NovelErase {
         LibraryUnread.ADDED_PREFIX,
         /* so a book added again can be looked up; a miss belongs to the copy that was deleted */
         BookCover.MISS_PREFIX,
-        /* a string set; the erase removes each key whole, whatever its type */
+        /* a string set; the erase removes each key whole, whatever its type.
+           Not in SlugMerge's list: a mark is only true for the files it was
+           made for, and the merge winner may keep its own folder. Missing
+           one costs one more look. */
         ChapterImages.CAPTION_LOOKED_PREFIX,
     )
 

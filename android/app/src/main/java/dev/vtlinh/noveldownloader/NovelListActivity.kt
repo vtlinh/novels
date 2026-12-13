@@ -452,8 +452,6 @@ class NovelListActivity : AppCompatActivity() {
                             is Int -> e.putInt(k + win.slug, v)
                             is Float -> e.putFloat(k + win.slug, v)
                             is Boolean -> e.putBoolean(k + win.slug, v)
-                            /* a copy: the set prefs.all returns must not be changed */
-                            is Set<*> -> e.putStringSet(k + win.slug, v.filterIsInstanceTo(HashSet<String>()))
                         }
                     }
                     e.apply()

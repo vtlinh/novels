@@ -17,7 +17,7 @@ class CaptionSaves {
     private val savedAt = HashMap<Pair<String, String>, Long>()
 
     /* Counts a save of a new picture for `chapter` and stamps it. */
-    fun saved(slug: String, chapter: String) {
+    fun recordSave(slug: String, chapter: String) {
         savedAt[slug to chapter] = ++count
     }
 
