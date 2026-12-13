@@ -181,7 +181,11 @@ class Translator(
        failure that says nothing about the batch (offline, rate limit, server
        trouble) is waited out to the next poll instead, logged once per run of
        failures rather than every ten seconds. Once Stop is pressed it
-       propagates as it always did, so a dead network cannot hold Stop open. */
+       propagates as it always did, so a dead network cannot hold Stop open.
+       A sign-in failure (401/403) is not waited out even though the record
+       keeps it: nothing fixes a mistyped or revoked key by waiting, and
+       waiting it out turned the API's immediate message into a poll that
+       asked every ten seconds until the user pressed Stop. */
     private inner class StatusPoll(private val id: String, private val label: String) {
         private var failing = false
 
@@ -190,7 +194,11 @@ class Translator(
             val text = try {
                 call("GET", "/v1/messages/batches/$id", null, isStopped, ignoreStop = true)
             } catch (e: Exception) {
-                if (isStopped() || verdictOf(e) != Translations.RecoveryVerdict.KEEP) throw e
+                val wait = when (e) {
+                    is ApiException -> Translations.worthWaitingOut(e.code, transport = false)
+                    else -> Translations.worthWaitingOut(null, transport = e is IOException)
+                }
+                if (isStopped() || !wait) throw e
                 if (!failing) log("[$label] could not check on the batch (${e.message}); still waiting")
                 failing = true
                 return null
@@ -516,6 +524,14 @@ class Translator(
             } catch (e: StoppedException) {
                 return@withContext null
             } catch (e: Exception) {
+                /* Offline, a rate limit, server trouble or a bad key says
+                   nothing about the batch: the paid title is still on the
+                   server. Retiring the record here and submitting a
+                   replacement paid for the same title twice. */
+                if (verdictOf(e) == Translations.RecoveryVerdict.KEEP) {
+                    log("Title could not be collected this time (${e.message}); will try again next run")
+                    return@withContext null
+                }
                 log("Title batch recovery failed — ${e.message}")
             }
             /* Still here, so the orphan gave us nothing usable — blank, or a

@@ -122,4 +122,16 @@ object Translations {
         httpCode == null && transport -> RecoveryVerdict.KEEP
         else -> RecoveryVerdict.COUNT
     }
+
+    /* Whether a failed status check, while waiting on a batch, is worth
+       waiting out to the next poll. Narrower than KEEP on purpose: a 401/403
+       keeps the record (a rotated key does not mean the batch is gone) but is
+       not waited out, because no amount of waiting fixes a mistyped or
+       revoked key — the wait asked every ten seconds until Stop instead of
+       failing at once with the API's message. */
+    fun worthWaitingOut(httpCode: Int?, transport: Boolean): Boolean = when {
+        httpCode == null -> transport
+        httpCode == 408 || httpCode == 429 -> true
+        else -> httpCode in 500..599
+    }
 }
