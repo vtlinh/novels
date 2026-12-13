@@ -106,7 +106,23 @@ class ReaderActivity : AppCompatActivity() {
         val body: android.text.SpannableStringBuilder,
         val heading: String,
         val hasImage: Boolean = false,
-    )
+    ) {
+        /* The language this chapter is written in, by Voices.detect over the
+           WHOLE chapter, which is the unit the language is judged over — see
+           Voices.detect for why a smaller sample is not worth asking about.
+           Null while there is too little text to judge.
+
+           Not the first N characters of the buffer either: that window starts
+           two chapters before the one on screen, so sampling from offset 0
+           asks about a chapter the reader may never have reached.
+
+           Worked out once: speakNext asks for every sentence, and copying and
+           scanning the whole chapter each time was most of its work. Safe to
+           keep because a loaded body's characters never change — a picture is
+           laid in by decorateChapter BEFORE the chapter is loaded, and only
+           spans (the highlight) are set on it afterwards. */
+        val lang: String? by lazy { Voices.detect(body) }
+    }
     private val loadedChapters = ArrayList<LoadedChapter>()
 
     private fun loadedOf(idx: Int, body: CharSequence) =
@@ -163,7 +179,9 @@ class ReaderActivity : AppCompatActivity() {
         } else {
             cur.heading
         }
-        titleBar.text = heading
+        /* every scroll frame lands here; setting the same text again still
+           costs the title a relayout */
+        if (titleBar.text.toString() != heading) titleBar.text = heading
         if (cur.idx != currentChapterIdx) {
             currentChapterIdx = cur.idx
             /* While reading aloud, "the chapter I'm on" is the one being
@@ -191,9 +209,7 @@ class ReaderActivity : AppCompatActivity() {
     private fun anchorOf(place: ReaderPlace): String {
         val body = loadedChapters.getOrNull(place.row)?.body ?: return ""
         val s = ReaderText.paraStartOf(body, place.off)
-        val nl = body.toString().indexOf('\n', s)
-        val e = if (nl == -1) body.length else nl
-        return body.subSequence(s, e).toString().take(160)
+        return body.subSequence(s, ReaderText.paraEndOf(body, s)).toString().take(160)
     }
 
     /* Where to land when (re)opening chapter idx from a restart or a chapter
@@ -1204,16 +1220,6 @@ class ReaderActivity : AppCompatActivity() {
         initTts()
     }
 
-    /* A WHOLE chapter of the buffer, which is the unit the language is judged
-       over — see Voices.detect for why a smaller sample is not worth asking
-       about. Null before the chapter it is asked for has loaded.
-
-       Not the first N characters of the buffer either: that window starts two
-       chapters before the one on screen, so sampling from offset 0 asks about
-       a chapter the reader may never have reached. */
-    private fun chapterTextAt(place: ReaderPlace): String? =
-        loadedChapters.getOrNull(place.row)?.body?.toString()?.ifBlank { null }
-
     /* The chapter on screen. */
     private fun currentChapterText(): String? =
         loadedChapters.firstOrNull { it.idx == currentChapterIdx }
@@ -1276,13 +1282,19 @@ class ReaderActivity : AppCompatActivity() {
        that was long enough to have to scroll.
 
        One definition, used by the pickers AND by the restore, so the voice in
-       use is always one the picker would have shown. */
-    private fun offerableVoices(): List<android.speech.tts.Voice> = try {
-        tts?.voices.orEmpty().filter { !isNetworkVoice(it) }
-            .sortedBy { Voices.sortKey(it.locale?.toString().orEmpty(), it.name.orEmpty()) }
+       use is always one the picker would have shown.
+
+       Unsorted, for the questions order cannot change ("any?", "is the saved
+       one there?"): the play button asks on every play, pause and poll tick,
+       and sorting the whole list to answer it was wasted work. */
+    private fun offerable(): Sequence<android.speech.tts.Voice> = try {
+        tts?.voices.orEmpty().asSequence().filter { !isNetworkVoice(it) }
     } catch (e: Exception) {
-        emptyList()
+        emptySequence()
     }
+
+    private fun offerableVoices(): List<android.speech.tts.Voice> =
+        offerable().sortedBy { Voices.sortKey(it.locale?.toString().orEmpty(), it.name.orEmpty()) }.toList()
 
     /* Those of them in this language. Matching lives in Voices, which says why
        one spelling of the code was not enough. */
@@ -1340,7 +1352,7 @@ class ReaderActivity : AppCompatActivity() {
            lists it — it simply stops resolving, and the locale default below
            takes over, which is what the picker shows. */
         val saved = prefs.getString("ttsVoice:$lang", null)
-        val v = saved?.let { name -> offerableVoices().firstOrNull { it.name == name } }
+        val v = saved?.let { name -> offerable().firstOrNull { it.name == name } }
         if (v != null) {
             t.voice = v
         } else {
@@ -1365,7 +1377,7 @@ class ReaderActivity : AppCompatActivity() {
         ttsHandler.postDelayed(voicePoll, delayMs)
     }
 
-    private fun hasOfferableVoices(): Boolean = offerableVoices().isNotEmpty()
+    private fun hasOfferableVoices(): Boolean = offerable().any()
 
     /* After the engine (re)connects, voices and the user's saved pick may
        both still be missing — voice data loads lazily, so a just-connected
@@ -1419,7 +1431,7 @@ class ReaderActivity : AppCompatActivity() {
             return
         }
         val saved = prefs.getString("ttsVoice:$lang", null) ?: return  // default → nothing to restore
-        val present = offerableVoices().any { it.name == saved }
+        val present = offerable().any { it.name == saved }
         if (present) {
             applyTtsConfig(lang)   // sets curTtsLang + the saved voice
             voiceRestoreTicks = 0
@@ -1861,7 +1873,8 @@ class ReaderActivity : AppCompatActivity() {
            there. A chapter is written in one language; ask about that.
            Unjudgeable (still loading, or barely any text) keeps the profile
            already in use rather than forcing one. */
-        val lang = Voices.langFor(novelTtsLang, chapterTextAt(s0)) ?: curTtsLang.ifEmpty { "en" }
+        val lang = Voices.pin(novelTtsLang) ?: loadedChapters.getOrNull(s0.row)?.lang
+            ?: curTtsLang.ifEmpty { "en" }
         if (lang != curTtsLang) applyTtsConfig(lang)
         setHighlight(s0.row, s0.off, s1.off)
         scrollToSpoken(s0)
@@ -2014,8 +2027,7 @@ class ReaderActivity : AppCompatActivity() {
         val name = chapters?.ordered?.getOrNull(ch.idx) ?: return
         val para = ReaderText.paragraphIndex(ch.body, place.off)
         val pStart = ReaderText.paraStartOf(ch.body, place.off)
-        val nl = ch.body.toString().indexOf('\n', pStart)
-        val pEnd = if (nl == -1) ch.body.length else nl
+        val pEnd = ReaderText.paraEndOf(ch.body, pStart)
         /* The paragraph INDEX alone is positional and can't detect that it
            landed on the wrong line, so keep the paragraph's TEXT as an anchor
            too: the restore verifies against it and re-finds the paragraph if
