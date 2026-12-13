@@ -4,7 +4,8 @@
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
 
-	Covers load faster, and deleting a novel also clears its saved reading spot and sleep marks
+	Downloading and checking long novels does less work for each chapter and each list page
+1.50.3	Covers load faster, and deleting a novel also clears its saved reading spot and sleep marks
 1.50.2	The Library dot sits to the right of the novel's name
 1.50.1	The Library dot sits beside the novel's name
 1.49.2	Search the list of speech edits
