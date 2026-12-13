@@ -13,6 +13,9 @@ object SlugMerge {
         "novelRead:",
         LibraryUnread.ADDED_PREFIX,
         NovelRating.PREF_PREFIX,
+        /* a string set: the same novel and the same files, so a spent
+           caption look is still spent */
+        ChapterImages.CAPTION_LOOKED_PREFIX,
     )
 
     /* The newer last-read stamp. Zero means never opened; a winner that has

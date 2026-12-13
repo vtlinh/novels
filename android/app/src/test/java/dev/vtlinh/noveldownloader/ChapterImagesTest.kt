@@ -4,7 +4,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -932,8 +931,8 @@ class ChapterImagesTest {
         assertEquals(setOf(longer), ChapterImages.dropCaptionLooks(looked, "Chapter 3.txt"))
         assertEquals(looked, ChapterImages.dropCaptionLooks(looked, "Chapter 3"))
         assertEquals(setOf(mine, mineToo), ChapterImages.dropCaptionLooks(looked, "Chapter 33.txt"))
-        /* nothing dropped: the same set, so nothing is written */
-        assertSame(looked, ChapterImages.dropCaptionLooks(looked, "Chapter 4.txt"))
+        /* nothing dropped: an equal set, so nothing is written */
+        assertEquals(looked, ChapterImages.dropCaptionLooks(looked, "Chapter 4.txt"))
     }
 
     @Test
@@ -942,9 +941,9 @@ class ChapterImagesTest {
         val other = ChapterImages.captionLookEntry("Chapter 4.txt", "scenes/4.png")
         val looked = setOf(mine)
         assertEquals(setOf(mine, other), ChapterImages.addCaptionLooks(looked, listOf(mine, other)))
-        /* nothing new: the same set, so nothing is written */
-        assertSame(looked, ChapterImages.addCaptionLooks(looked, listOf(mine)))
-        assertSame(looked, ChapterImages.addCaptionLooks(looked, emptyList()))
+        /* nothing new: an equal set, so nothing is written */
+        assertEquals(looked, ChapterImages.addCaptionLooks(looked, listOf(mine)))
+        assertEquals(looked, ChapterImages.addCaptionLooks(looked, emptyList()))
     }
 
     @Test

@@ -71,6 +71,7 @@ object ChapterImages {
     const val CAPTION_LOOKED_PREFIX = "imgCaptionLooked:"
     private val inflight = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val autoLock = Any()
+    /* Guards the stored caption-look sets and every use of captionSaves. */
     private val captionLookedLock = Any()
     private val requestLocks = KeyedLocks()
     /* Polls and auto posts must outlive the chapter list: opening the
@@ -602,7 +603,7 @@ object ChapterImages {
         var saved = 0
         var missing = 0
         var denied = false
-        val spent = HashMap<String, String>()
+        val spentEntries = HashMap<String, String>()
         for ((chapter, hash, _) in looks) {
             val ex = found[hash] ?: continue
             if (SlackPoster.lookDenied(ex.png, ex.readError)) {
@@ -630,11 +631,11 @@ object ChapterImages {
                 }
             }
             captionLookEntries[chapter]?.let { entry ->
-                if (captionLookSpent(ex, saveFailed)) spent[chapter] = entry
+                if (captionLookSpent(ex, saveFailed)) spentEntries[chapter] = entry
             }
         }
         /* The answers read before a denial are still answers. */
-        if (spent.isNotEmpty()) markCaptionLooked(ctx, slug, spent, savesBefore)
+        if (spentEntries.isNotEmpty()) markCaptionLooked(ctx, slug, spentEntries, savesBefore)
         if (denied) return
         report(catalogResultLine(dirName, saved, missing))
     }
@@ -661,24 +662,21 @@ object ChapterImages {
         }
     }
 
-    /* A pass decides a chapter's entry, asks Slack for seconds, then
-       marks it. A new picture saved for that chapter in between
-       (forgetCaptionLooks, which then finds nothing to forget) usually
-       keeps the old file name, so the mark recorded the new picture as
-       looked without anyone looking. So each save is counted, and the
-       mark leaves out a chapter saved after its pass began. In memory
-       only: a process restart ends every pass too. Guarded by
-       captionLookedLock. */
-    private var captionSaves = 0L
-    private val captionSavedAt = HashMap<Pair<String, String>, Long>()
+    /* Every use is guarded by captionLookedLock. */
+    private val captionSaves = CaptionSaves()
 
-    private fun captionSaveCount(): Long = synchronized(captionLookedLock) { captionSaves }
+    private fun captionSaveCount(): Long = synchronized(captionLookedLock) { captionSaves.count() }
 
-    /* `spent` is chapter to entry; `savesBefore` is captionSaveCount()
-       from the start of the pass. */
-    private fun markCaptionLooked(ctx: Context, slug: String, spent: Map<String, String>, savesBefore: Long) {
+    /* `spentEntries` is chapter to entry; `savesBefore` is
+       captionSaveCount() from the start of the pass. */
+    private fun markCaptionLooked(
+        ctx: Context,
+        slug: String,
+        spentEntries: Map<String, String>,
+        savesBefore: Long,
+    ) {
         updateCaptionLooked(ctx, slug) { looked ->
-            val unsaved = spent.filterKeys { (captionSavedAt[slug to it] ?: 0L) <= savesBefore }
+            val unsaved = spentEntries.filterKeys { !captionSaves.savedAfter(slug, it, savesBefore) }
             addCaptionLooks(looked, unsaved.values)
         }
     }
@@ -688,8 +686,12 @@ object ChapterImages {
        looked and the new picture would never get its own look. Every
        save of a new png therefore forgets the chapter's looks. */
     private fun forgetCaptionLooks(ctx: Context, slug: String, chapter: String) {
+        /* Not redundant with the lock updateCaptionLooked takes: the
+           stamp is captionSaves state, which only this lock guards, and
+           holding it across the drop too keeps stamp and drop one step,
+           so no pass's mark lands between them. */
         synchronized(captionLookedLock) {
-            captionSavedAt[slug to chapter] = ++captionSaves
+            captionSaves.saved(slug, chapter)
             updateCaptionLooked(ctx, slug) { dropCaptionLooks(it, chapter) }
         }
     }
@@ -1553,18 +1555,14 @@ object ChapterImages {
     fun captionLookEntry(chapter: String, image: String): String =
         "$chapter/" + image.substringAfterLast('/', image.substringAfterLast(':'))
 
-    /* `looked` with `entries` added; `looked` itself when none is new,
-       so nothing is written. A copy otherwise, since the set
+    /* A copy of `looked` with `entries` added, since the set
        getStringSet returns must not be changed. */
     fun addCaptionLooks(looked: Set<String>, entries: Collection<String>): Set<String> =
-        if (looked.containsAll(entries)) looked else HashSet(looked).apply { addAll(entries) }
+        looked + entries
 
-    /* `looked` without `chapter`'s entries; `looked` itself when it
-       has none. */
-    fun dropCaptionLooks(looked: Set<String>, chapter: String): Set<String> {
-        val next = looked.filterNotTo(HashSet()) { it.startsWith("$chapter/") }
-        return if (next.size == looked.size) looked else next
-    }
+    /* A copy of `looked` without `chapter`'s entries. */
+    fun dropCaptionLooks(looked: Set<String>, chapter: String): Set<String> =
+        looked.filterNotTo(HashSet()) { it.startsWith("$chapter/") }
 
     /* Whether an automatic pass spends a picture's caption look.
        Slack answered for this picture, description or not: a picture
@@ -1572,8 +1570,9 @@ object ChapterImages {
        every automatic pass walked its threads and downloaded the png
        again to find that out. Not spent when Slack refused to let the
        app read, the png it had could not be saved, or the answer is
-       not complete (a files.info call failed while it, or the catalog
-       it was read from, was built) — the answer may be missing its
+       not complete (a files.info call failed in a way that leaves a gap,
+       SlackPoster.fileInfoLeavesGap, while it, or the catalog it was
+       read from, was built) — the answer may be missing its
        description, and only a tap would have looked again. */
     fun captionLookSpent(answer: SlackPoster.Existing, saveFailed: Boolean): Boolean =
         answer.complete && !saveFailed &&

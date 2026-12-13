@@ -40,6 +40,14 @@ class SlugMergeTest {
         assertNull(SlugMerge.lastReadToCarry(0, 0))
     }
 
+    @Test
+    fun `merge carries the spent caption looks`() {
+        assertTrue(
+            "${ChapterImages.CAPTION_LOOKED_PREFIX} must travel with the scan row",
+            ChapterImages.CAPTION_LOOKED_PREFIX in SlugMerge.PREF_PREFIXES,
+        )
+    }
+
     /* A merge dropped the sleep-timer marks. */
     @Test
     fun `merge carries every reading-spot key`() {

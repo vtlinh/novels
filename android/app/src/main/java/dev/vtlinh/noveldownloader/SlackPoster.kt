@@ -914,9 +914,10 @@ class SlackPoster(
                 FormBody.Builder().add("file", fileId).build(),
             )
         } catch (e: Exception) {
-            val why = if (e is ApiException) e.code else e.message
+            val code = (e as? ApiException)?.code
+            val why = code ?: e.message
             if (why != "ratelimited") log("files.info $fileId $why")
-            if (fileInfoLeavesGap((e as? ApiException)?.code)) gap()
+            if (fileInfoLeavesGap(code)) gap()
             null
         }
     }
