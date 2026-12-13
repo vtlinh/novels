@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -925,15 +926,25 @@ class ChapterImagesTest {
     @Test
     fun `a new picture forgets only its own chapter's looks`() {
         val mine = ChapterImages.captionLookEntry("Chapter 3.txt", "scenes/3.png")
-        assertTrue(ChapterImages.captionLookOfChapter(mine, "Chapter 3.txt"))
-        assertFalse(ChapterImages.captionLookOfChapter(mine, "Chapter 3"))
-        assertFalse(ChapterImages.captionLookOfChapter(mine, "Chapter 33.txt"))
-        assertFalse(
-            ChapterImages.captionLookOfChapter(
-                ChapterImages.captionLookEntry("Chapter 33.txt", "scenes/3.png"),
-                "Chapter 3.txt",
-            ),
-        )
+        val mineToo = ChapterImages.captionLookEntry("Chapter 3.txt", "scenes/Chapter 3-2.png")
+        val longer = ChapterImages.captionLookEntry("Chapter 33.txt", "scenes/3.png")
+        val looked = setOf(mine, mineToo, longer)
+        assertEquals(setOf(longer), ChapterImages.dropCaptionLooks(looked, "Chapter 3.txt"))
+        assertEquals(looked, ChapterImages.dropCaptionLooks(looked, "Chapter 3"))
+        assertEquals(setOf(mine, mineToo), ChapterImages.dropCaptionLooks(looked, "Chapter 33.txt"))
+        /* nothing dropped: the same set, so nothing is written */
+        assertSame(looked, ChapterImages.dropCaptionLooks(looked, "Chapter 4.txt"))
+    }
+
+    @Test
+    fun `a spent caption look is added once`() {
+        val mine = ChapterImages.captionLookEntry("Chapter 3.txt", "scenes/3.png")
+        val other = ChapterImages.captionLookEntry("Chapter 4.txt", "scenes/4.png")
+        val looked = setOf(mine)
+        assertEquals(setOf(mine, other), ChapterImages.addCaptionLooks(looked, listOf(mine, other)))
+        /* nothing new: the same set, so nothing is written */
+        assertSame(looked, ChapterImages.addCaptionLooks(looked, listOf(mine)))
+        assertSame(looked, ChapterImages.addCaptionLooks(looked, emptyList()))
     }
 
     @Test

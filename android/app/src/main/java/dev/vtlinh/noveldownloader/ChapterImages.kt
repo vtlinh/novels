@@ -563,8 +563,10 @@ object ChapterImages {
         val store = DownloadStore.of(ctx)
         val novel = NovelChapters(ctx, folder, dirName, slug)
         val looks = mutableListOf<Triple<String, String, List<String>>>()
+        val savesBefore = captionSaveCount()
         val looked = captionLooked(ctx, slug)
-        /* chapter to its caption look entry — chapters with a picture on disk only */
+        /* chapter to its caption look entry — only chapters whose
+           picture on disk is due a caption look */
         val captionLookEntries = HashMap<String, String>()
         for (chapter in chapters.distinct()) {
             if (chapter.isEmpty()) continue
@@ -600,7 +602,7 @@ object ChapterImages {
         var saved = 0
         var missing = 0
         var denied = false
-        val spent = ArrayList<String>()
+        val spent = HashMap<String, String>()
         for ((chapter, hash, _) in looks) {
             val ex = found[hash] ?: continue
             if (SlackPoster.lookDenied(ex.png, ex.readError)) {
@@ -628,11 +630,11 @@ object ChapterImages {
                 }
             }
             captionLookEntries[chapter]?.let { entry ->
-                if (captionLookSpent(ex, saveFailed)) spent.add(entry)
+                if (captionLookSpent(ex, saveFailed)) spent[chapter] = entry
             }
         }
         /* The answers read before a denial are still answers. */
-        if (spent.isNotEmpty()) markCaptionLooked(ctx, slug, spent)
+        if (spent.isNotEmpty()) markCaptionLooked(ctx, slug, spent, savesBefore)
         if (denied) return
         report(catalogResultLine(dirName, saved, missing))
     }
@@ -646,15 +648,38 @@ object ChapterImages {
     /* autoSweep, the background pass and resumeWaitingNow can each be
        mid-pass on the same novel; writing back the set read at the
        start of the pass dropped the other pass's marks. So the stored
-       set is read again under the lock. A copy is written, since the
-       one getStringSet returns must not be changed. */
-    private fun markCaptionLooked(ctx: Context, slug: String, spent: List<String>) {
+       set is read again under the lock, and `change` turns it into the
+       new set; it is written only when that differs. */
+    private fun updateCaptionLooked(ctx: Context, slug: String, change: (Set<String>) -> Set<String>) {
         synchronized(captionLookedLock) {
-            val next = HashSet(captionLooked(ctx, slug))
-            if (!next.addAll(spent)) return
+            val looked = captionLooked(ctx, slug)
+            val next = change(looked)
+            if (next == looked) return
             ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
                 .putStringSet(captionLookedKey(slug), next)
                 .apply()
+        }
+    }
+
+    /* A pass decides a chapter's entry, asks Slack for seconds, then
+       marks it. A new picture saved for that chapter in between
+       (forgetCaptionLooks, which then finds nothing to forget) usually
+       keeps the old file name, so the mark recorded the new picture as
+       looked without anyone looking. So each save is counted, and the
+       mark leaves out a chapter saved after its pass began. In memory
+       only: a process restart ends every pass too. Guarded by
+       captionLookedLock. */
+    private var captionSaves = 0L
+    private val captionSavedAt = HashMap<Pair<String, String>, Long>()
+
+    private fun captionSaveCount(): Long = synchronized(captionLookedLock) { captionSaves }
+
+    /* `spent` is chapter to entry; `savesBefore` is captionSaveCount()
+       from the start of the pass. */
+    private fun markCaptionLooked(ctx: Context, slug: String, spent: Map<String, String>, savesBefore: Long) {
+        updateCaptionLooked(ctx, slug) { looked ->
+            val unsaved = spent.filterKeys { (captionSavedAt[slug to it] ?: 0L) <= savesBefore }
+            addCaptionLooks(looked, unsaved.values)
         }
     }
 
@@ -664,12 +689,8 @@ object ChapterImages {
        save of a new png therefore forgets the chapter's looks. */
     private fun forgetCaptionLooks(ctx: Context, slug: String, chapter: String) {
         synchronized(captionLookedLock) {
-            val looked = captionLooked(ctx, slug)
-            val next = looked.filterTo(HashSet()) { !captionLookOfChapter(it, chapter) }
-            if (next.size == looked.size) return
-            ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
-                .putStringSet(captionLookedKey(slug), next)
-                .apply()
+            captionSavedAt[slug to chapter] = ++captionSaves
+            updateCaptionLooked(ctx, slug) { dropCaptionLooks(it, chapter) }
         }
     }
 
@@ -1524,15 +1545,26 @@ object ChapterImages {
        every write of any key, and a full document id per picture is
        three times the bytes for nothing. A renumbered chapter (its row
        moves, its png keeps its name) is due once more, which is right.
-       '/' cannot occur in a file name, so the first one ends the
-       chapter name. */
-    fun captionLookEntry(chapter: String, image: String): String {
-        val slash = image.lastIndexOf('/')
-        val name = if (slash >= 0) image.substring(slash + 1) else image.substringAfterLast(':')
-        return "$chapter/$name"
-    }
+       The entry is the chapter's file name, '/', then the picture's
+       file name. '/' cannot occur in a file name, so the first '/'
+       ends the chapter's name and "$chapter/" is a prefix of that
+       chapter's entries only: "Chapter 3/" does not start an entry of
+       "Chapter 33.txt", as a bare "Chapter 3" would. */
+    fun captionLookEntry(chapter: String, image: String): String =
+        "$chapter/" + image.substringAfterLast('/', image.substringAfterLast(':'))
 
-    fun captionLookOfChapter(entry: String, chapter: String): Boolean = entry.startsWith("$chapter/")
+    /* `looked` with `entries` added; `looked` itself when none is new,
+       so nothing is written. A copy otherwise, since the set
+       getStringSet returns must not be changed. */
+    fun addCaptionLooks(looked: Set<String>, entries: Collection<String>): Set<String> =
+        if (looked.containsAll(entries)) looked else HashSet(looked).apply { addAll(entries) }
+
+    /* `looked` without `chapter`'s entries; `looked` itself when it
+       has none. */
+    fun dropCaptionLooks(looked: Set<String>, chapter: String): Set<String> {
+        val next = looked.filterNotTo(HashSet()) { it.startsWith("$chapter/") }
+        return if (next.size == looked.size) looked else next
+    }
 
     /* Whether an automatic pass spends a picture's caption look.
        Slack answered for this picture, description or not: a picture

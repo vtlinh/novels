@@ -28,8 +28,9 @@ class SlackPoster(
         val alt: String = "",
         val txtSeen: Boolean = false,
         val knownThreadsGone: Boolean = false,
-        /* False when a files.info call failed while this answer was
-           built, here or while loading the catalog it was read from.
+        /* False when a files.info call failed, leaving a gap
+           (fileInfoLeavesGap), while this answer was built, here or
+           while loading the catalog it was read from.
            The answer then reads as an ordinary one with no picture or
            no description, and nothing says which file was cut short;
            a caller that records "Slack has answered" checks this. It
@@ -338,6 +339,19 @@ class SlackPoster(
             else -> false
         }
 
+        /* Whether a failed files.info leaves a gap in the answer being
+           built. `code` is the ApiException code, null for any other
+           failure. Slack saying the file is gone is an answer: such a
+           file never comes back, and counting it as a gap made every
+           answer read from a catalog that listed it incomplete on
+           every pass, so no caption look was ever spent. Anything
+           else (a transport error, ratelimited, a denied read, any
+           other code) says nothing about the file. */
+        fun fileInfoLeavesGap(code: String?): Boolean = when (code) {
+            "file_not_found", "file_deleted" -> false
+            else -> true
+        }
+
         /* Slack answered and there is no png. Not a transport failure
            and not a permission deny — the 30-day give-up may stop. */
         fun lookMissing(png: ByteArray?, readError: String?): Boolean =
@@ -393,10 +407,11 @@ class SlackPoster(
         val hist: List<HistoryMsg>,
         val files: List<CatFile>,
         val readError: String? = null,
-        /* A files.info call failed while the catalog was loaded, so
-           some file may be missing its name or link. Kept with the
-           cached catalog: every answer read from it is incomplete. */
-        val incomplete: Boolean = false,
+        /* False when a files.info call failed, leaving a gap, while
+           the catalog was loaded, so some file may be missing its
+           name or link. Kept with the cached catalog: every answer
+           read from it is incomplete. */
+        val complete: Boolean = true,
     ) {
         /* Each file's lowercase name and title to its places in
            `files`, built once per catalog. A burst matches every
@@ -598,7 +613,7 @@ class SlackPoster(
         var alt = ""
         var readError = catalog.readError
         var txtSeen = hit.txtSeen
-        var complete = !catalog.incomplete
+        var complete = catalog.complete
         val known = knownThreads.filter { it.isNotEmpty() }.toSet()
         val knownLive = mutableSetOf<String>()
         val knownGone = mutableSetOf<String>()
@@ -670,11 +685,11 @@ class SlackPoster(
         hist.error?.let { remember(it) }
         val msgs = hist.msgs.map { historyMsgOf(it) }
         val files = mutableListOf<CatFile>()
-        var incomplete = false
+        var complete = true
         try {
             val listed = listedFilesAll()
             for (stub in listed) {
-                val file = hydrate(stub) { incomplete = true }
+                val file = hydrate(stub) { complete = false }
                 val name = file.optString("name")
                 val title = file.optString("title")
                 val ts = threadTsOf(file).orEmpty()
@@ -686,7 +701,7 @@ class SlackPoster(
             remember(e.code)
             if (e.code != "missing_scope") throw e
         }
-        return Catalog(msgs, files, readError, incomplete)
+        return Catalog(msgs, files, readError, complete)
     }
 
     private fun findPng(hash: String, threads: Collection<String>): FoundPng? {
@@ -708,7 +723,8 @@ class SlackPoster(
         return null
     }
 
-    /* `failed` hears of each files.info call that failed on the way. */
+    /* `failed` hears of each files.info call that failed on the way
+       and left a gap (fileInfoLeavesGap). */
     private fun pickImage(
         hash: String,
         files: List<JSONObject>,
@@ -735,7 +751,8 @@ class SlackPoster(
        Title alone is not enough to skip — Slack often invents a caption
        while leaving name blank. Does not fetch alt_txt: files.list
        already has name+url, and catalog hydrate runs on every file.
-       A failed files.info answers `file` as it was and calls `failed`. */
+       A failed files.info answers `file` as it was, and calls `failed` if
+       that leaves a gap (fileInfoLeavesGap). */
     private fun hydrate(file: JSONObject, failed: () -> Unit): JSONObject {
         val url = file.optString("url_private_download").ifEmpty {
             file.optString("url_private")
@@ -743,17 +760,18 @@ class SlackPoster(
         if (file.optString("name").isNotEmpty() && url.isNotEmpty()) return file
         val id = file.optString("id")
         if (id.isEmpty()) return file
-        val info = fileInfoOrNull(id) ?: return file.also { failed() }
+        val info = fileInfoOrNull(id, failed) ?: return file
         return info.optJSONObject("file") ?: file
     }
 
     /* files.list omits Image description (alt_txt). After we have
        matched {hash}.png, ask files.info for that one file. A failed
-       files.info answers `file` as it was and calls `failed`. */
+       files.info answers `file` as it was, and calls `failed` if
+       that leaves a gap (fileInfoLeavesGap). */
     private fun withDescription(file: JSONObject, failed: () -> Unit): JSONObject {
         if (!needsFileInfo(file)) return file
         val id = file.optString("id")
-        val info = fileInfoOrNull(id) ?: return file.also { failed() }
+        val info = fileInfoOrNull(id, failed) ?: return file
         return info.optJSONObject("file") ?: file
     }
 
@@ -886,8 +904,10 @@ class SlackPoster(
 
     private fun fileInfo(fileId: String): JSONObject = fileInfoOrNull(fileId) ?: JSONObject()
 
-    /* null when the call failed, which an empty answer cannot tell apart. */
-    private fun fileInfoOrNull(fileId: String): JSONObject? {
+    /* null when the call failed, which an empty answer cannot tell
+       apart. `gap` hears of a failure that leaves a gap
+       (fileInfoLeavesGap). */
+    private fun fileInfoOrNull(fileId: String, gap: () -> Unit = {}): JSONObject? {
         return try {
             apiForm(
                 "files.info",
@@ -896,6 +916,7 @@ class SlackPoster(
         } catch (e: Exception) {
             val why = if (e is ApiException) e.code else e.message
             if (why != "ratelimited") log("files.info $fileId $why")
+            if (fileInfoLeavesGap((e as? ApiException)?.code)) gap()
             null
         }
     }
