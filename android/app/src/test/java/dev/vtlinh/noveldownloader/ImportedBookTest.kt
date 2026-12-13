@@ -51,18 +51,64 @@ class ImportedBookTest {
         assertEquals("The Trilogy", book.title)
         assertEquals("Ada Lovelace", book.author)
         assertFalse(book.byPage)
-        assertEquals(6, book.chapters.size)
-        assertEquals("Cover", book.chapters[0].title)
-        assertEquals(listOf(cover.size), book.chapters[0].images.map { it.bytes.size })
-        assertEquals(listOf("publisher logo"), book.chapters[1].images.map { it.alt })
-        assertEquals(logo.size, book.chapters[1].images[0].bytes.size)
-        assertEquals("PART I", book.chapters[2].title)
-        assertTrue(book.chapters[2].images.isEmpty())
-        assertEquals(listOf("A door", "A key"), book.chapters[3].images.map { it.alt })
-        assertEquals(listOf(door.size, key.size), book.chapters[3].images.map { it.bytes.size })
-        assertTrue(book.chapters[4].images.isEmpty())
+        /* the cover, the title page and the part page are too short to read
+           alone, so they open chapter 1, pictures and all */
+        assertEquals(3, book.chapters.size)
+        assertEquals("1", book.chapters[0].title)
+        assertTrue(book.chapters[0].text.startsWith("The Trilogy\nPART I\n1"))
+        assertEquals(
+            listOf("", "publisher logo", "A door", "A key"),
+            book.chapters[0].images.map { it.alt },
+        )
+        assertEquals(listOf(cover.size, logo.size, door.size, key.size), book.chapters[0].images.map { it.bytes.size })
+        assertTrue(book.chapters[1].images.isEmpty())
         assertTrue(ChapterName.isStored(ImportedBook.chapterFileName(0, book.chapters[0].title)))
-        assertTrue(ChapterName.isStored(ImportedBook.chapterFileName(3, book.chapters[3].title)))
+    }
+
+    /* The shape of a collection converted from print: the title page split
+       one line per file, a file holding three stories marked only by the
+       table of contents, and a "Chapter 6" file whose text is in the next. */
+    @Test
+    fun `an epub follows its table of contents and folds one-line files into the next chapter`() {
+        val docs = listOf(
+            "s0.html" to html("<h2>The Complete Sherlock Holmes</h2>"),
+            "s1.html" to html("<h2>and</h2>"),
+            "s2.html" to html("<h2>BY</h2>"),
+            "s3.html" to html(
+                "<h2>The Adventures</h2><p>A Scandal in Bohemia</p><p>$PROSE</p>" +
+                    "<p id=\"page_212\">The Red-headed League</p><p>$PROSE</p>" +
+                    "<p id=\"page_231\">A Case of Identity</p><p>$PROSE</p>",
+            ),
+            "s3b.html" to html("<p>Holmes laughed.</p><p>$PROSE</p>"),
+            "s4.html" to html("<h2>Chapter 6</h2>"),
+            "s5.html" to html("<h2>Sherlock Holmes Gives a Demonstration</h2><p>$PROSE</p>"),
+            "s6.html" to html("<h2>Chapter 7</h2><p>$PROSE</p>"),
+            "s7.html" to html("<h2>Chapter 8</h2><p>$PROSE</p>"),
+        )
+        val ncx = """
+            <ncx><navMap>
+            <navPoint><navLabel><text>The Complete Sherlock Holmes</text></navLabel><content src="s0.html"/></navPoint>
+            <navPoint><navLabel><text>The Adventures</text></navLabel><content src="s3.html"/>
+              <navPoint><navLabel><text>A Scandal in Bohemia</text></navLabel><content src="s3.html"/></navPoint>
+              <navPoint><navLabel><text>The Red-headed League</text></navLabel><content src="s3.html#page_212"/></navPoint>
+              <navPoint><navLabel><text>A Case of Identity</text></navLabel><content src="s3.html#page_231"/></navPoint>
+            </navPoint>
+            </navMap></ncx>
+        """.trimIndent()
+        val book = ImportedBook.read("holmes.epub", epub(docs, emptyMap(), ncx))
+        assertEquals(
+            listOf(
+                "A Scandal in Bohemia", "The Red-headed League", "A Case of Identity",
+                "Sherlock Holmes Gives a Demonstration", "Chapter 7", "Chapter 8",
+            ),
+            book.chapters.map { it.title },
+        )
+        assertTrue(book.chapters[0].text.startsWith("The Complete Sherlock Holmes\nand\nBY\nThe Adventures"))
+        assertTrue(book.chapters[1].text.startsWith("The Red-headed League\nRain"))
+        assertFalse(book.chapters[0].text.contains("Red-headed"))
+        /* a file with no heading and no entry goes on with the story before it */
+        assertTrue(book.chapters[2].text.contains("Holmes laughed."))
+        assertTrue(book.chapters[3].text.startsWith("Chapter 6\nSherlock Holmes Gives"))
     }
 
     @Test
@@ -127,8 +173,13 @@ class ImportedBookTest {
         <html><head><title>The Trilogy</title></head><body>$body</body></html>
     """.trimIndent().toByteArray()
 
-    private fun epub(docs: List<Pair<String, ByteArray>>, images: Map<String, ByteArray>): ByteArray {
+    private fun epub(
+        docs: List<Pair<String, ByteArray>>,
+        images: Map<String, ByteArray>,
+        ncx: String? = null,
+    ): ByteArray {
         val manifest = StringBuilder()
+        if (ncx != null) manifest.append("""<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>""")
         val spine = StringBuilder()
         docs.forEachIndexed { i, (name, _) ->
             manifest.append("""<item id="d$i" href="$name" media-type="application/xhtml+xml"/>""")
@@ -160,6 +211,7 @@ class ImportedBookTest {
             put("META-INF/container.xml", container.toByteArray())
             put("OEBPS/content.opf", opf.toByteArray())
             for ((name, bytes) in docs) put("OEBPS/$name", bytes)
+            if (ncx != null) put("OEBPS/toc.ncx", ncx.toByteArray())
             for ((name, bytes) in images) put("OEBPS/$name", bytes)
         }
         return out.toByteArray()
