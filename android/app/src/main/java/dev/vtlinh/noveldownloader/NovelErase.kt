@@ -16,6 +16,9 @@ object NovelErase {
         LibraryUnread.ADDED_PREFIX,
         /* so a book added again can be looked up; a miss belongs to the copy that was deleted */
         BookCover.MISS_PREFIX,
+        /* a string set; the erase removes each key whole, whatever its type.
+           Not in SlugMerge's list: its mover copies only plain values. */
+        ChapterImages.CAPTION_LOOKED_PREFIX,
     )
 
     fun prefKeys(slug: String): List<String> = PREF_PREFIXES.map { it + slug }

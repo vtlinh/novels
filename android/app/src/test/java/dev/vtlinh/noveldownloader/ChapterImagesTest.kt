@@ -874,8 +874,45 @@ class ChapterImagesTest {
            the novel's own order wins over the map's. */
         assertEquals(
             listOf("Chapter 3.txt", "Chapter 5.txt"),
-            ChapterImages.blankCaptions(chapters, linked),
+            ChapterImages.blankCaptions(chapters, linked, emptySet()),
         )
-        assertEquals(emptyList<String>(), ChapterImages.blankCaptions(chapters, emptyMap()))
+        assertEquals(
+            emptyList<String>(),
+            ChapterImages.blankCaptions(chapters, emptyMap(), emptySet()),
+        )
+    }
+
+    @Test
+    fun `a blank caption is looked up automatically once per picture`() {
+        val looked = setOf(ChapterImages.captionLookEntry("Chapter 3.txt", "scenes/3.png"))
+        assertTrue(ChapterImages.captionLookDue("Chapter 3.txt", "scenes/3.png", "", emptySet()))
+        assertFalse(ChapterImages.captionLookDue("Chapter 3.txt", "scenes/3.png", " ", looked))
+        /* a replaced picture gets its own look */
+        assertTrue(ChapterImages.captionLookDue("Chapter 3.txt", "scenes/3b.png", "", looked))
+        assertFalse(ChapterImages.captionLookDue("Chapter 3.txt", "scenes/3.png", "A ship at dawn", emptySet()))
+        assertFalse(ChapterImages.captionLookDue("Chapter 3.txt", "", "", emptySet()))
+    }
+
+    @Test
+    fun `a spent caption look leaves the chapter out of the automatic list`() {
+        val chapters = listOf("Chapter 1.txt", "Chapter 2.txt", "Chapter 3.txt", "Chapter 4.txt")
+        val linked = mapOf(
+            "Chapter 4.txt" to ("scenes/4.png" to ""),
+            "Chapter 2.txt" to ("scenes/2.png" to ""),
+            "Chapter 3.txt" to ("scenes/3.png" to ""),
+        )
+        val looked = setOf(ChapterImages.captionLookEntry("Chapter 3.txt", "scenes/3.png"))
+        assertEquals(
+            listOf("Chapter 2.txt", "Chapter 4.txt"),
+            ChapterImages.blankCaptions(chapters, linked, looked),
+        )
+    }
+
+    @Test
+    fun `a caption look entry round-trips its chapter and image`() {
+        val chapter = "Chapter 12: The. Long Night.txt"
+        val image = "primary:Novels/My Book/scenes/Chapter 12: The. Long Night.png"
+        val entry = ChapterImages.captionLookEntry(chapter, image)
+        assertEquals(chapter to image, ChapterImages.captionLookParts(entry))
     }
 }

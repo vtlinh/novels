@@ -68,6 +68,7 @@ object ChapterImages {
     private val documentTrue =
         Regex("\"" + Regex.escape(Documents.EXTRA_DOCUMENT) + "\"\\s*:\\s*true\\b")
     private const val AUTO_LAST_KEY = "autoImageLastAt"
+    const val CAPTION_LOOKED_PREFIX = "imgCaptionLooked:"
     private val inflight = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val autoLock = Any()
     private val requestLocks = KeyedLocks()
@@ -561,10 +562,16 @@ object ChapterImages {
         val store = DownloadStore.of(ctx)
         val novel = NovelChapters(ctx, folder, dirName, slug)
         val looks = mutableListOf<Triple<String, String, List<String>>>()
+        val looked = captionLooked(ctx, slug)
+        /* chapter to the image its caption look is for — on disk only */
+        val captionLooks = HashMap<String, String>()
         for (chapter in chapters.distinct()) {
             if (chapter.isEmpty()) continue
-            val onDisk = linkedImage(ctx, folder, slug, chapter) != null
-            if (onDisk && !needsAltRefresh(true, linkedAlt(ctx, folder, slug, chapter))) continue
+            val image = linkedImage(ctx, folder, slug, chapter)
+            if (image != null) {
+                if (!captionLookDue(chapter, image, linkedAlt(ctx, folder, slug, chapter), looked)) continue
+                captionLooks[chapter] = image
+            }
             val reqs = try { store.imageReqs(folder, slug, chapter) } catch (e: Exception) {
                 emptyList()
             }
@@ -591,12 +598,20 @@ object ChapterImages {
         }
         var saved = 0
         var missing = 0
+        var denied = false
+        val spent = ArrayList<String>()
         for ((chapter, hash, _) in looks) {
             val ex = found[hash] ?: continue
             if (SlackPoster.lookDenied(ex.png, ex.readError)) {
                 report("$dirName — ${SlackPoster.describe(ex.readError ?: "")}")
-                return
+                denied = true
+                break
             }
+            /* Slack answered for this picture, description or not: a
+               picture Slack simply has no description for stays blank
+               for ever, and every automatic pass walked its threads and
+               downloaded the png again to find that out. */
+            captionLooks[chapter]?.let { spent.add(captionLookEntry(chapter, it)) }
             if (ex.png != null) {
                 try {
                     keepImage(ctx, folder, dirName, slug, chapter, ex.png, ex.alt)
@@ -615,7 +630,31 @@ object ChapterImages {
                 }
             }
         }
+        /* The answers read before a denial are still answers. */
+        if (spent.isNotEmpty()) markCaptionLooked(ctx, slug, looked, spent)
+        if (denied) return
         report(catalogResultLine(dirName, saved, missing))
+    }
+
+    private fun captionLookedKey(slug: String) = CAPTION_LOOKED_PREFIX + slug
+
+    private fun captionLooked(ctx: Context, slug: String): Set<String> =
+        ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
+            .getStringSet(captionLookedKey(slug), null) ?: emptySet()
+
+    /* `looked` is the set read at the start of the pass; a copy is
+       written, since the one getStringSet returns must not be changed. */
+    private fun markCaptionLooked(
+        ctx: Context,
+        slug: String,
+        looked: Set<String>,
+        spent: List<String>,
+    ) {
+        val next = HashSet(looked)
+        if (!next.addAll(spent)) return
+        ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
+            .putStringSet(captionLookedKey(slug), next)
+            .apply()
     }
 
     private fun autoTried(ctx: Context, slug: String, chapter: String): Boolean =
@@ -649,17 +688,18 @@ object ChapterImages {
         val linked = try { DownloadStore.of(ctx).linkedImagesAndAlts(folder, slug) } catch (e: Exception) {
             emptyMap()
         }
-        return blankCaptions(chapters, linked)
+        return blankCaptions(chapters, linked, captionLooked(ctx, slug))
     }
 
     /* `linked` is chapter file name to (image, alt), rows with an
-       image only. */
+       image only. `looked` is the novel's spent caption looks. */
     fun blankCaptions(
         chapters: List<String>,
         linked: Map<String, Pair<String, String>>,
+        looked: Set<String>,
     ): List<String> = chapters.filter { ch ->
         val row = linked[ch]
-        ch.isNotEmpty() && row != null && needsAltRefresh(true, row.second)
+        ch.isNotEmpty() && row != null && captionLookDue(ch, row.first, row.second, looked)
     }
 
     /* Opening a novel (list or reader) asks Slack for pictures that
@@ -1453,6 +1493,23 @@ object ChapterImages {
        Poll / adopt / resume fill chapter_image.alt and leave the file. */
     fun needsAltRefresh(hasImage: Boolean, storedAlt: String): Boolean =
         hasImage && !showAlt(storedAlt)
+
+    /* The automatic passes ask Slack for a missing caption once per
+       picture: once Slack has answered for `image`, it is left alone,
+       caption or not. A replaced picture is a different image path, so
+       it gets its own look. The user's own taps are not limited. */
+    fun captionLookDue(chapter: String, image: String, storedAlt: String, looked: Set<String>): Boolean =
+        needsAltRefresh(image.isNotEmpty(), storedAlt) && captionLookEntry(chapter, image) !in looked
+
+    /* '/' cannot occur in a file name, so the first one ends the
+       chapter name; the image path after it may hold more. */
+    fun captionLookEntry(chapter: String, image: String): String = "$chapter/$image"
+
+    fun captionLookParts(entry: String): Pair<String, String>? {
+        val at = entry.indexOf('/')
+        if (at < 0) return null
+        return entry.substring(0, at) to entry.substring(at + 1)
+    }
 
     /* Chapter filenames whose row already has a picture path.
        The list mark reads this with the listing — it does not
