@@ -71,6 +71,7 @@ object ChapterImages {
     const val CAPTION_LOOKED_PREFIX = "imgCaptionLooked:"
     private val inflight = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val autoLock = Any()
+    private val captionLookedLock = Any()
     private val requestLocks = KeyedLocks()
     /* Polls and auto posts must outlive the chapter list: opening the
        reader finishes that screen and would cancel a lifecycle-scoped
@@ -563,14 +564,14 @@ object ChapterImages {
         val novel = NovelChapters(ctx, folder, dirName, slug)
         val looks = mutableListOf<Triple<String, String, List<String>>>()
         val looked = captionLooked(ctx, slug)
-        /* chapter to the image its caption look is for — on disk only */
-        val captionLooks = HashMap<String, String>()
+        /* chapter to its caption look entry — chapters with a picture on disk only */
+        val captionLookEntries = HashMap<String, String>()
         for (chapter in chapters.distinct()) {
             if (chapter.isEmpty()) continue
             val image = linkedImage(ctx, folder, slug, chapter)
             if (image != null) {
                 if (!captionLookDue(chapter, image, linkedAlt(ctx, folder, slug, chapter), looked)) continue
-                captionLooks[chapter] = image
+                captionLookEntries[chapter] = captionLookEntry(chapter, image)
             }
             val reqs = try { store.imageReqs(folder, slug, chapter) } catch (e: Exception) {
                 emptyList()
@@ -596,6 +597,10 @@ object ChapterImages {
             report("$dirName: could not read Slack (${e.message})")
             return
         }
+        /* A files.info call that failed inside the look left some
+           answer without its picture or description, and nothing says
+           which one. */
+        val degraded = slack.fileInfoFailed
         var saved = 0
         var missing = 0
         var denied = false
@@ -607,11 +612,7 @@ object ChapterImages {
                 denied = true
                 break
             }
-            /* Slack answered for this picture, description or not: a
-               picture Slack simply has no description for stays blank
-               for ever, and every automatic pass walked its threads and
-               downloaded the png again to find that out. */
-            captionLooks[chapter]?.let { spent.add(captionLookEntry(chapter, it)) }
+            var saveFailed = false
             if (ex.png != null) {
                 try {
                     keepImage(ctx, folder, dirName, slug, chapter, ex.png, ex.alt)
@@ -619,6 +620,7 @@ object ChapterImages {
                 } catch (e: Exception) {
                     report("${describe(dirName, chapter)} — could not save the picture Slack already had (${e.message})")
                     missing++
+                    saveFailed = true
                 }
             } else {
                 missing++
@@ -629,9 +631,12 @@ object ChapterImages {
                     if (ts.isNotEmpty()) markRequested(ctx, folder, slug, chapter, hash, ts)
                 }
             }
+            captionLookEntries[chapter]?.let { entry ->
+                if (captionLookSpent(ex, saveFailed, degraded)) spent.add(entry)
+            }
         }
         /* The answers read before a denial are still answers. */
-        if (spent.isNotEmpty()) markCaptionLooked(ctx, slug, looked, spent)
+        if (spent.isNotEmpty()) markCaptionLooked(ctx, slug, spent)
         if (denied) return
         report(catalogResultLine(dirName, saved, missing))
     }
@@ -642,19 +647,19 @@ object ChapterImages {
         ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
             .getStringSet(captionLookedKey(slug), null) ?: emptySet()
 
-    /* `looked` is the set read at the start of the pass; a copy is
-       written, since the one getStringSet returns must not be changed. */
-    private fun markCaptionLooked(
-        ctx: Context,
-        slug: String,
-        looked: Set<String>,
-        spent: List<String>,
-    ) {
-        val next = HashSet(looked)
-        if (!next.addAll(spent)) return
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
-            .putStringSet(captionLookedKey(slug), next)
-            .apply()
+    /* autoSweep, the background pass and resumeWaitingNow can each be
+       mid-pass on the same novel; writing back the set read at the
+       start of the pass dropped the other pass's marks. So the stored
+       set is read again under the lock. A copy is written, since the
+       one getStringSet returns must not be changed. */
+    private fun markCaptionLooked(ctx: Context, slug: String, spent: List<String>) {
+        synchronized(captionLookedLock) {
+            val next = HashSet(captionLooked(ctx, slug))
+            if (!next.addAll(spent)) return
+            ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
+                .putStringSet(captionLookedKey(slug), next)
+                .apply()
+        }
     }
 
     private fun autoTried(ctx: Context, slug: String, chapter: String): Boolean =
@@ -1505,11 +1510,18 @@ object ChapterImages {
        chapter name; the image path after it may hold more. */
     fun captionLookEntry(chapter: String, image: String): String = "$chapter/$image"
 
-    fun captionLookParts(entry: String): Pair<String, String>? {
-        val at = entry.indexOf('/')
-        if (at < 0) return null
-        return entry.substring(0, at) to entry.substring(at + 1)
-    }
+    /* Whether an automatic pass spends a picture's caption look.
+       Slack answered for this picture, description or not: a picture
+       Slack simply has no description for stays blank for ever, and
+       every automatic pass walked its threads and downloaded the png
+       again to find that out. Not spent when Slack did not answer,
+       refused to let the app read, the png it had could not be saved,
+       or a files.info call failed during the look (`degraded`) — the
+       answer may be missing its description, and only a tap would
+       have looked again. */
+    fun captionLookSpent(answer: SlackPoster.Existing?, saveFailed: Boolean, degraded: Boolean): Boolean =
+        answer != null && !degraded && !saveFailed &&
+            !SlackPoster.lookDenied(answer.png, answer.readError)
 
     /* Chapter filenames whose row already has a picture path.
        The list mark reads this with the listing — it does not

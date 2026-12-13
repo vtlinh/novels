@@ -29,6 +29,11 @@ class NovelEraseTest {
         assertEquals(NovelErase.PREF_PREFIXES.size, keys.size)
     }
 
+    @Test
+    fun `an erase forgets the novel's spent caption looks`() {
+        assertTrue(ChapterImages.CAPTION_LOOKED_PREFIX + "s" in NovelErase.prefKeys("s"))
+    }
+
     /* Erase left lastChAt, ttsPosAt and the sleep-timer marks behind, so a
        novel added again under the same slug inherited them. */
     @Test

@@ -20,6 +20,14 @@ class SlackPoster(
 
     class ApiException(val code: String) : IOException(describe(code))
 
+    /* Set once any files.info call on this poster failed. fileInfo
+       still answers an empty object then, so a look reads as an
+       ordinary answer with no picture or no description; a caller that
+       records "Slack has answered" checks this first. */
+    @Volatile
+    var fileInfoFailed = false
+        private set
+
     data class Post(val hash: String, val threadTs: String?)
     data class Existing(
         val png: ByteArray?,
@@ -869,6 +877,7 @@ class SlackPoster(
         } catch (e: Exception) {
             val why = if (e is ApiException) e.code else e.message
             if (why != "ratelimited") log("files.info $fileId $why")
+            fileInfoFailed = true
             JSONObject()
         }
     }

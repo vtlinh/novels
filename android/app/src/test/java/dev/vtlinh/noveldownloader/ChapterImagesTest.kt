@@ -909,10 +909,17 @@ class ChapterImagesTest {
     }
 
     @Test
-    fun `a caption look entry round-trips its chapter and image`() {
-        val chapter = "Chapter 12: The. Long Night.txt"
-        val image = "primary:Novels/My Book/scenes/Chapter 12: The. Long Night.png"
-        val entry = ChapterImages.captionLookEntry(chapter, image)
-        assertEquals(chapter to image, ChapterImages.captionLookParts(entry))
+    fun `only a full answer with its picture saved spends the caption look`() {
+        val png = byteArrayOf(1, 2, 3)
+        val blank = SlackPoster.Existing(png, listOf("1.1"), alt = "")
+        val nothing = SlackPoster.Existing(null, listOf("1.1"))
+        val refused = SlackPoster.Existing(null, emptyList(), readError = "not_in_channel")
+        /* answered with no description: spent, so it is not asked again */
+        assertTrue(ChapterImages.captionLookSpent(blank, saveFailed = false, degraded = false))
+        assertTrue(ChapterImages.captionLookSpent(nothing, saveFailed = false, degraded = false))
+        assertFalse(ChapterImages.captionLookSpent(refused, saveFailed = false, degraded = false))
+        assertFalse(ChapterImages.captionLookSpent(blank, saveFailed = true, degraded = false))
+        assertFalse(ChapterImages.captionLookSpent(blank, saveFailed = false, degraded = true))
+        assertFalse(ChapterImages.captionLookSpent(null, saveFailed = false, degraded = false))
     }
 }
