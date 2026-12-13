@@ -8,8 +8,9 @@ import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -75,6 +76,12 @@ object ChapterImages {
        wait. The process-wide loop owns each look; this scope is only
        the short adopt-on-open pass. */
     private val work = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /* Cuts the loop's sleep short. The sleep is up to a day long, and
+       turning automatic pictures on while it ran did nothing until it
+       ended, though Settings says the first picture is asked for right
+       away. Waking early cannot post early: the pass still checks the
+       gap since the last automatic post. */
+    private val wake = Channel<Unit>(Channel.CONFLATED)
 
     /* One novel the auto pass can post for. lastRead is 0 if the
        reader has never opened it — those sit after every book that
@@ -391,11 +398,13 @@ object ChapterImages {
 
     fun setAuto(ctx: Context, slug: String, enabled: Boolean, every: Int, from: Int) {
         if (slug.isEmpty()) return
+        val wasOn = autoEnabled(ctx, slug)
         ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
             .putBoolean(autoEnabledKey(slug), enabled)
             .putInt(autoEveryKey(slug), every.coerceAtLeast(1))
             .putInt(autoFromKey(slug), from.coerceAtLeast(0))
             .commit()
+        if (enabled && !wasOn) wake.trySend(Unit)
         if (enabled) ImageService.start(ctx) else ImageService.startIfNeeded(ctx)
     }
 
@@ -481,6 +490,8 @@ object ChapterImages {
         readingOnly: Boolean = false,
         gapMinutes: Int = AUTO_GAP_MINUTES_DEFAULT,
     ) {
+        val wasOn = globalEnabled(ctx) || readingOnly(ctx)
+        val oldGap = globalGapMinutes(ctx)
         ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
             .putBoolean(GLOBAL_ON_KEY, enabled)
             .putInt(GLOBAL_EVERY_KEY, every.coerceAtLeast(1))
@@ -490,6 +501,10 @@ object ChapterImages {
             .putBoolean(GLOBAL_READING_KEY, readingOnly)
             .putInt(GLOBAL_GAP_MINUTES_KEY, clampGapMinutes(gapMinutes))
             .commit()
+        /* The loop's sleep is measured from the gap, so a new gap
+           wakes it to measure again. */
+        val nowOn = enabled || readingOnly
+        if ((nowOn && !wasOn) || clampGapMinutes(gapMinutes) != oldGap) wake.trySend(Unit)
         if (enabled || readingOnly) ImageService.start(ctx) else ImageService.startIfNeeded(ctx)
     }
 
@@ -744,6 +759,9 @@ object ChapterImages {
        and sitting on it delayed every later request. */
     suspend fun runBackground(ctx: Context) {
         val app = ctx.applicationContext
+        /* A wake sent while no loop was asleep is spent: this run
+           starts with a pass anyway. */
+        wake.tryReceive()
         while (true) {
             if (!slackReady(app)) return
             report("Saving chapter pictures that Slack already finished")
@@ -756,7 +774,7 @@ object ChapterImages {
             )
             if (wait <= 0L) return
             report("Waiting ${waitLabel(wait)} before making the next picture")
-            delay(wait)
+            withTimeoutOrNull(wait) { wake.receive() }
         }
     }
 
