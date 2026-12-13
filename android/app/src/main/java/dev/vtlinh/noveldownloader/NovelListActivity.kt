@@ -591,13 +591,13 @@ class NovelListActivity : AppCompatActivity() {
            "No novels found. ()", empty parens and all, instead of being told
            a folder is needed. */
         if (folderKey == null) {
-            list.removeAllViews()
+            clearList(list)
             status.text = "Pick a download folder first."
             return
         }
         val stillGranted = Saf.hasGrant(contentResolver, folderKey ?: return)
         if (!stillGranted) {
-            list.removeAllViews()
+            clearList(list)
             status.text = "The download folder is no longer available — pick it again in Settings."
             return
         }
@@ -615,8 +615,8 @@ class NovelListActivity : AppCompatActivity() {
             /* a slower listing finishing after a tab tap would paint the
                other side's rows under this tab's header */
             if (showingRead != wantRead) return@launch
-            list.removeAllViews()
             if (listing.all.isEmpty()) {
+                clearList(list)
                 /* explain WHICH source came up empty instead of a blank shrug.
                    A message from adding a book has to survive an empty list,
                    or the failure is replaced by "No novels found". */
@@ -625,21 +625,78 @@ class NovelListActivity : AppCompatActivity() {
             }
             fetchCovers(listing.all)
             if (listing.shownCount == 0) {
+                clearList(list)
                 status.text = finalStatus ?: if (showingRead) "No novels marked as read" else "No novels"
                 return@launch
             }
             status.text = finalStatus ?: "${listing.shownCount} novel(s)"
-            if (listing.recent.isNotEmpty()) {
-                list.addView(sectionHeader("RECENTLY READ"))
-                for (e in listing.recent) {
-                    try { list.addView(buildRow(e)) } catch (ex: Exception) {}
+            paint(list, Painted(listing.recent, listing.others))
+        }
+    }
+
+    /* What the list's views show right now: the RECENTLY READ rows and the
+       ALL NOVELS rows, in order. Null when the views match no listing — empty,
+       or a row failed to build. Everything that changes the list's children
+       goes through clearList or paint, so this never describes views that
+       are gone. */
+    private data class Painted(val recent: List<Entry>, val others: List<Entry>) {
+        val childCount get() = others.size + if (recent.isEmpty()) 0 else recent.size + 2
+        fun sameShape(o: Painted) =
+            recent.map { it.row.rec.slug } == o.recent.map { it.row.rec.slug } &&
+                others.map { it.row.rec.slug } == o.others.map { it.row.rec.slug }
+    }
+    private var painted: Painted? = null
+
+    private fun clearList(list: LinearLayout) {
+        list.removeAllViews()
+        painted = null
+    }
+
+    /* Change only what changed. Every event used to throw away every row and
+       build them all again — tapping Download on one novel rebuilt all of
+       them to change one button. A listing equal to what is on screen
+       touches no view; one with the same rows in the same sections swaps
+       just the rows that differ; anything else is drawn from scratch. */
+    private fun paint(list: LinearLayout, want: Painted) {
+        val was = painted
+        if (was != null && list.childCount == was.childCount) {
+            if (was == want) return
+            if (was.sameShape(want)) {
+                /* the RECENTLY READ header sits above its rows, and it and the
+                   ALL NOVELS header above the rest */
+                val othersAt = if (want.recent.isEmpty()) 0 else want.recent.size + 2
+                val changed = want.recent.indices.filter { want.recent[it] != was.recent[it] }
+                    .map { 1 + it to want.recent[it] } +
+                    want.others.indices.filter { want.others[it] != was.others[it] }
+                        .map { othersAt + it to want.others[it] }
+                /* built before any is swapped in: a row that fails to build
+                   sends this to the full redraw with the list untouched */
+                val views = try {
+                    changed.map { (at, e) -> at to buildRow(e) }
+                } catch (e: Exception) { null }
+                if (views != null) {
+                    for ((at, v) in views) {
+                        list.removeViewAt(at)
+                        list.addView(v, at)
+                    }
+                    painted = want
+                    return
                 }
-                list.addView(sectionHeader("ALL NOVELS"))
-            }
-            for (e in listing.others) {
-                try { list.addView(buildRow(e)) } catch (ex: Exception) {}
             }
         }
+        list.removeAllViews()
+        var whole = true
+        if (want.recent.isNotEmpty()) {
+            list.addView(sectionHeader("RECENTLY READ"))
+            for (e in want.recent) {
+                try { list.addView(buildRow(e)) } catch (ex: Exception) { whole = false }
+            }
+            list.addView(sectionHeader("ALL NOVELS"))
+        }
+        for (e in want.others) {
+            try { list.addView(buildRow(e)) } catch (ex: Exception) { whole = false }
+        }
+        painted = if (whole) want else null
     }
 
     /* one drawn row: the novel it acts on (taps, long-press, Download) and
