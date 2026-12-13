@@ -14,10 +14,13 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -43,10 +46,6 @@ import kotlinx.coroutines.withContext
 class NovelListActivity : AppCompatActivity() {
 
     companion object {
-        /* slugs (normalized: letters+digits only) the user marked as garbage.
-           Share / browser download paths check this before re-downloading. */
-        const val GARBAGE_KEY = "garbageSlugs"
-
         const val EXTRA_SHARE_URL = "shareUrl"
 
         /* which Library tab is showing — kept so returning to this screen
@@ -100,8 +99,6 @@ class NovelListActivity : AppCompatActivity() {
     private fun isRead(slug: String) = prefs.getBoolean("novelRead:$slug", false)
     private fun setRead(slug: String, v: Boolean) =
         prefs.edit().putBoolean("novelRead:$slug", v).apply()
-    private fun garbageSet(): Set<String> =
-        prefs.getStringSet(GARBAGE_KEY, emptySet()) ?: emptySet()
 
     /* one row of the list */
     private data class Row(
@@ -141,28 +138,33 @@ class NovelListActivity : AppCompatActivity() {
         /* share target (and trampoline from the old Home activity name) */
         if (savedInstanceState == null) handleIncomingShare(intent)
 
-        /* Re-render when a download finishes so the chapter counts refresh.
-           Live lines go to Logs, not the status strip. */
-        var seenRunning = false
+        /* Only while this screen is visible. The Library stays alive behind
+           the reader, and collecting from a bare launch ran the full render
+           — every row query, every view rebuilt — on the main thread the
+           reader shares, at each queue move of a download running while the
+           user reads. onResume renders on every return, which covers anything
+           that moved while we were stopped. */
         lifecycleScope.launch {
-            DownloadService.runningFlow.collectLatest { r ->
-                if (r) seenRunning = true
-                else if (seenRunning) { seenRunning = false; render() }
-            }
-        }
-        /* the buttons show which novel is downloading or queued, so re-render
-           when that moves. Both flows replay their current value on collect,
-           which onResume's render already covered — skip that first one. */
-        var firstActive = true
-        lifecycleScope.launch {
-            DownloadService.activeSlugFlow.collectLatest {
-                if (firstActive) firstActive = false else render()
-            }
-        }
-        var firstQueued = true
-        lifecycleScope.launch {
-            DownloadService.queuedSlugsFlow.collectLatest {
-                if (firstQueued) firstQueued = false else render()
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                /* Re-render when a download finishes so the chapter counts
+                   refresh. Live lines go to Logs, not the status strip. */
+                var seenRunning = false
+                launch {
+                    DownloadService.runningFlow.collectLatest { r ->
+                        if (r) seenRunning = true
+                        else if (seenRunning) { seenRunning = false; render() }
+                    }
+                }
+                /* the buttons show which novel is downloading or queued, so
+                   re-render when that moves. Both flows replay their current
+                   value on every (re)start, which onResume's render already
+                   covered — skip that first one. */
+                launch {
+                    DownloadService.activeSlugFlow.drop(1).collectLatest { render() }
+                }
+                launch {
+                    DownloadService.queuedSlugsFlow.drop(1).collectLatest { render() }
+                }
             }
         }
 
@@ -288,20 +290,8 @@ class NovelListActivity : AppCompatActivity() {
         } catch (e: Exception) { typed }
         prefs.edit().putString("url", url).apply()
         val slugKey = Sites.slugKey(url)
-        val garbage = garbageSet()
-        if (slugKey.isNotEmpty() && slugKey in garbage) {
-            androidx.appcompat.app.AlertDialog.Builder(this)
-                .setTitle("Marked as garbage")
-                .setMessage(
-                    "You previously marked this novel as garbage. " +
-                        "Remove that status and download it again?",
-                )
-                .setPositiveButton("Re-download") { _, _ ->
-                    prefs.edit().putStringSet(GARBAGE_KEY, garbage - slugKey).apply()
-                    startShareDownload(url)
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+        if (Garbage.isMarked(prefs, slugKey)) {
+            Garbage.confirmRedownload(this, prefs, slugKey) { startShareDownload(url) }
             return
         }
         val tree = prefs.getString("tree", null)
@@ -318,13 +308,7 @@ class NovelListActivity : AppCompatActivity() {
                 "Set your Anthropic API key in Settings to translate."
             return
         }
-        startForegroundService(
-            Intent(this, DownloadService::class.java)
-                .putExtra("url", url).putExtra("tree", tree)
-                .putExtra("translate", translate)
-                .putExtra("forceTranslate", false)
-                .putExtra("apiKey", apiKey),
-        )
+        DownloadService.request(this, url, tree, translate, apiKey)
         findViewById<TextView>(R.id.statusText).text = "Download started…"
     }
 
@@ -489,7 +473,7 @@ class NovelListActivity : AppCompatActivity() {
         sourceInfo = "registry $registryN · index ${all.size - registryN}" +
             (if (err.isNotEmpty()) " · errors:$err" else "")
 
-        val garbage = garbageSet()
+        val garbage = Garbage.all(prefs)
         return byNorm.values.filter { Ownership.normKey(it.slug) !in garbage }.map { rec ->
             Row(
                 rec,
@@ -1032,9 +1016,7 @@ class NovelListActivity : AppCompatActivity() {
            them here is what dropped lastCh / ttsPos when SAF refused,
            even though the toast said nothing was removed. */
         if (rememberGarbage) {
-            prefs.edit()
-                .putStringSet(GARBAGE_KEY, garbageSet() + Ownership.normKey(slug))
-                .apply()
+            Garbage.mark(prefs, Ownership.normKey(slug))
         }
         lifecycleScope.launch(Dispatchers.IO) {
             val treeUri = Uri.parse(folder)
@@ -1092,9 +1074,7 @@ class NovelListActivity : AppCompatActivity() {
                    remove — so keep the novel, say so, and let the user try
                    again. */
                 if (rememberGarbage) {
-                    prefs.edit().putStringSet(
-                        GARBAGE_KEY, garbageSet() - Ownership.normKey(slug),
-                    ).apply()
+                    Garbage.unmark(prefs, Ownership.normKey(slug))
                 }
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
@@ -1127,11 +1107,10 @@ class NovelListActivity : AppCompatActivity() {
         val tree = folderKey ?: return
         val wasRunning = DownloadService.runningFlow.value
         prefs.edit().putString("url", url).apply()
-        startForegroundService(
-            Intent(this, DownloadService::class.java)
-                .putExtra("url", url).putExtra("tree", tree)
-                .putExtra("translate", prefs.getBoolean("translate", false))
-                .putExtra("apiKey", prefs.getString("apiKey", "") ?: ""),
+        DownloadService.request(
+            this, url, tree,
+            translate = prefs.getBoolean("translate", false),
+            apiKey = prefs.getString("apiKey", "") ?: "",
         )
         val msg = if (wasRunning) "Queued for download." else "Download started…"
         findViewById<TextView>(R.id.statusText).text = msg
@@ -1261,7 +1240,7 @@ class NovelListActivity : AppCompatActivity() {
                button, which stayed dead until the screen was recreated. */
             val targets = try { withContext(Dispatchers.IO) {
                 rows().filter {
-                    val done = it.rec.complete && it.rec.total > 0 && it.local == it.rec.total
+                    val done = LibraryRow.settled(it.rec.complete, it.rec.total, it.local)
                     /* A check renames and dedupes. Running that over a novel
                        the service is downloading right now means two passes
                        moving the same files: the download writes a chapter,
