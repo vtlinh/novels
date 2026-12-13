@@ -785,12 +785,7 @@ class ReaderActivity : AppCompatActivity() {
         findViewById<android.widget.ProgressBar>(R.id.ttsSpinner).setOnClickListener {
             if (!ttsConnecting && !TtsPlay.canSpeak(ttsReady, hasOfferableVoices())) {
                 voiceRestoreTicks = 0
-                if (ttsReady) {
-                    try { tts?.shutdown() } catch (e: Exception) {}
-                    tts = null
-                    ttsReady = false
-                }
-                initTts()
+                rebindTts()
                 updatePlayBtn()
             }
         }
@@ -1135,6 +1130,7 @@ class ReaderActivity : AppCompatActivity() {
        default engine is how the voice list went empty before). A failed
        bind is retried with a growing delay instead. */
     private fun initTts(attempt: Int = 0) {
+        if (isDestroyed) return
         ttsConnecting = true
         ttsInitState = "connecting to Google TTS" +
             (if (attempt > 0) " (retry $attempt)" else "")
@@ -1167,14 +1163,14 @@ class ReaderActivity : AppCompatActivity() {
                 ttsInitState = "FAILED to bind Google TTS — is it installed and enabled?"
                 /* always post: the failure callback may fire synchronously
                    inside the constructor, before `tts = t` below runs */
-                android.os.Handler(mainLooper).post {
+                ttsHandler.post {
                     tts?.shutdown()
                     updatePlayBtn()
                     if (attempt < 4) {
-                        android.os.Handler(mainLooper).postDelayed(
-                            { initTts(attempt + 1) },
-                            1000L * (attempt + 1),
-                        )
+                        ttsRetry?.let { ttsHandler.removeCallbacks(it) }
+                        val retry = Runnable { initTts(attempt + 1) }
+                        ttsRetry = retry
+                        ttsHandler.postDelayed(retry, 1000L * (attempt + 1))
                     } else {
                         ttsConnecting = false   // gave up retrying
                     }
@@ -1193,6 +1189,19 @@ class ReaderActivity : AppCompatActivity() {
             }
         })
         tts = t
+    }
+
+    /* Drop the engine and bind a fresh one. Every rebind goes through here:
+       two copies built a new engine without shutting the old one down, and
+       an engine nobody shuts down keeps its connection — and this activity —
+       alive. Never stacked on a bind already in flight, never from a
+       destroyed reader. */
+    private fun rebindTts() {
+        if (ttsConnecting || isDestroyed) return
+        try { tts?.shutdown() } catch (e: Exception) {}
+        tts = null
+        ttsReady = false
+        initTts()
     }
 
     /* A WHOLE chapter of the buffer, which is the unit the language is judged
@@ -1341,6 +1350,21 @@ class ReaderActivity : AppCompatActivity() {
 
     private var voiceRestoreTicks = 0
 
+    /* The voice poll and the bind retry, each ONE tracked callback. The poll
+       is started from several places; as untracked posts each start began a
+       chain of its own, every chain advancing the tick count, and a chain
+       outlived onDestroy to rebind from a dead reader. Re-posting replaces
+       the pending one, so there is one chain at the 800 ms the TtsPlay
+       budget assumes, and onDestroy can cancel both. */
+    private val ttsHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val voicePoll = Runnable { ensureSavedVoice() }
+    private var ttsRetry: Runnable? = null
+
+    private fun scheduleVoicePoll(delayMs: Long) {
+        ttsHandler.removeCallbacks(voicePoll)
+        ttsHandler.postDelayed(voicePoll, delayMs)
+    }
+
     private fun hasOfferableVoices(): Boolean = offerableVoices().isNotEmpty()
 
     /* After the engine (re)connects, voices and the user's saved pick may
@@ -1353,6 +1377,7 @@ class ReaderActivity : AppCompatActivity() {
        Poll until a voice appears, honour a play that arrived while we were
        waiting, and apply the saved pick the moment it is among them. */
     private fun ensureSavedVoice() {
+        if (isDestroyed) return
         if (tts == null || !ttsReady) return
         if (!hasOfferableVoices()) {
             /* Keep polling while a play is waiting, otherwise give up at
@@ -1369,15 +1394,9 @@ class ReaderActivity : AppCompatActivity() {
             val step = TtsPlay.pollStep(next, ttsConnecting, waitingPlay)
             if (step != TtsPlay.Poll.GIVE_UP) voiceRestoreTicks = next
             if (step == TtsPlay.Poll.REBIND && !speaking) {
-                try { tts?.shutdown() } catch (e: Exception) {}
-                tts = null
-                ttsReady = false
-                initTts()
+                rebindTts()
             } else if (step != TtsPlay.Poll.GIVE_UP) {
-                android.os.Handler(mainLooper).postDelayed(
-                    { ensureSavedVoice() },
-                    TtsPlay.LOAD_POLL_MS,
-                )
+                scheduleVoicePoll(TtsPlay.LOAD_POLL_MS)
             }
             updatePlayBtn()
             return
@@ -1395,7 +1414,7 @@ class ReaderActivity : AppCompatActivity() {
         if (lang.isEmpty()) {
             if (voiceRestoreTicks < 15) {
                 voiceRestoreTicks++
-                android.os.Handler(mainLooper).postDelayed({ ensureSavedVoice() }, 800)
+                scheduleVoicePoll(800)
             }
             return
         }
@@ -1408,7 +1427,7 @@ class ReaderActivity : AppCompatActivity() {
         }
         if (voiceRestoreTicks >= 15) return   // ~12s, then give up quietly
         voiceRestoreTicks++
-        android.os.Handler(mainLooper).postDelayed({ ensureSavedVoice() }, 800)
+        scheduleVoicePoll(800)
     }
 
     /* A play arrived while voices were still loading. startTtsFrom re-checks
@@ -2338,7 +2357,11 @@ class ReaderActivity : AppCompatActivity() {
         cancelSleepTimer()
         settleHandler.removeCallbacks(settleRunnable)
         stopShakeDetection()
+        ttsHandler.removeCallbacks(voicePoll)
+        ttsRetry?.let { ttsHandler.removeCallbacks(it) }
         try { tts?.stop(); tts?.shutdown() } catch (e: Exception) {}
+        tts = null
+        ttsReady = false
         silence.stop()
         abandonAudioFocus()
         try { mediaSession?.release() } catch (e: Exception) {}
@@ -2668,12 +2691,12 @@ class ReaderActivity : AppCompatActivity() {
                 }
                 tick++
                 /* every ~4s of no voices, rebind Google TTS (never another engine) */
-                if (tick % 5 == 0 && !speaking) initTts()
+                if (tick % 5 == 0 && !speaking) rebindTts()
                 diag.text = "No voices — $ttsInitState" +
                     if (!googleInstalled()) "\nGoogle TTS is not visible on this device" else ""
                 spinner.postDelayed({ refresh() }, 800)
             }
-            if (!speaking) initTts()
+            if (!speaking) rebindTts()
             spinner.postDelayed({ refresh() }, 800)
         }
 
