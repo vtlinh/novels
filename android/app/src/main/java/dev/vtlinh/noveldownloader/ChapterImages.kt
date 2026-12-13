@@ -83,20 +83,6 @@ object ChapterImages {
        gap since the last automatic post. */
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
-    /* One novel the auto pass can post for. lastRead is 0 if the
-       reader has never opened it — those sit after every book that
-       has been read. */
-    data class AutoNovel(
-        val slug: String,
-        val lastRead: Long,
-        val from: Int,
-        val every: Int,
-        val chapters: List<String> = emptyList(),
-        val last: Int = 0,
-    )
-
-    data class AutoPick(val slug: String, val chapter: String)
-
     /* A finished novel always gets pictures for its ending, whatever
        Every / Starting from say. */
     const val FINISHED_LAST = 5
@@ -215,22 +201,6 @@ object ChapterImages {
         return null
     }
 
-    /* First due chapter across novels already in last-read order.
-       A novel whose next due chapter is not downloaded yet is
-       skipped until that file arrives. */
-    fun nextAuto(
-        novels: List<AutoNovel>,
-        skip: (slug: String, chapter: String) -> Boolean,
-    ): AutoPick? {
-        for (novel in byLastRead(novels, { it.lastRead }, { it.slug })) {
-            val chapter = nextDueName(novel.chapters, novel.from, novel.every, novel.last) { ch ->
-                skip(novel.slug, ch)
-            } ?: continue
-            return AutoPick(novel.slug, chapter)
-        }
-        return null
-    }
-
     private fun log(msg: String) {
         DownloadService.appendLog("image: $msg")
     }
@@ -345,7 +315,6 @@ object ChapterImages {
     fun autoEnabledKey(slug: String) = "autoImage:$slug"
     fun autoEveryKey(slug: String) = "autoImageEvery:$slug"
     fun autoFromKey(slug: String) = "autoImageFrom:$slug"
-    fun autoLastKey() = AUTO_LAST_KEY
 
     fun clampGapMinutes(minutes: Int): Int =
         minutes.coerceIn(AUTO_GAP_MINUTES_MIN, AUTO_GAP_MINUTES_MAX)
@@ -594,7 +563,7 @@ object ChapterImages {
         val looks = mutableListOf<Triple<String, String, List<String>>>()
         for (chapter in chapters.distinct()) {
             if (chapter.isEmpty()) continue
-            val onDisk = adoptDiskImage(ctx, folder, dirName, slug, chapter) != null
+            val onDisk = linkedImage(ctx, folder, slug, chapter) != null
             if (onDisk && !needsAltRefresh(true, linkedAlt(ctx, folder, slug, chapter))) continue
             val reqs = try { store.imageReqs(folder, slug, chapter) } catch (e: Exception) {
                 emptyList()
@@ -705,7 +674,6 @@ object ChapterImages {
         dirName: String,
         slug: String,
         chapters: List<String>,
-        scope: CoroutineScope,
     ) {
         if (slug.isEmpty() || folder.isEmpty() || dirName.isEmpty()) return
         if (!slackReady(ctx)) return
@@ -886,7 +854,7 @@ object ChapterImages {
         last: Int,
     ): Boolean {
         val chapter = nextDueName(chapters, from, every, last) { ch ->
-            if (hasLocalImage(app, folder, dirName, ch, slug)) return@nextDueName true
+            if (hasLocalImage(app, folder, ch, slug)) return@nextDueName true
             if (alreadyRequested(app, folder, dirName, slug, ch)) {
                 markAutoTried(app, slug, ch)
                 return@nextDueName true
@@ -992,9 +960,6 @@ object ChapterImages {
         if (folder.isEmpty() || slug.isEmpty() || chapter.isEmpty()) return false
         return imageAction(ctx, folder, dirName, slug, chapter) != ImageAction.GENERATE
     }
-
-    fun lockGenerate(hasImage: Boolean, hasReq: Boolean): Boolean =
-        imageAction(hasImage, hasReq) != ImageAction.GENERATE
 
     /* A chapter that already has a Slack {hash}.txt must not get another.
        "No png downloaded" is not "nothing posted" — Chapter 374 posted
@@ -1150,10 +1115,6 @@ object ChapterImages {
             }
             Result.failure(e)
         }
-    }
-
-    fun resumeWaiting(ctx: Context, scope: CoroutineScope) {
-        ImageService.startIfNeeded(ctx)
     }
 
     /* Waiting downloads first, novels last-read first, then the next
@@ -1642,111 +1603,9 @@ object ChapterImages {
     fun startImageChapter(pictured: List<String>, from: String): String? =
         startImageChapter(pictured, pictured, from)
 
-    /* A row above the picture we opened grew as it loaded.
-       Shift the list by that extra height so the opened picture
-       stays where it was. Growth below it does not move the view. */
-    fun scrollShiftWhenAboveGrows(
-        aboveStart: Boolean,
-        oldHeight: Int,
-        newHeight: Int,
-    ): Int = if (aboveStart) newHeight - oldHeight else 0
-
-    /* The picture list starts with a few neighbours, then adds more
-       when the reader reaches the first or last one on screen. */
-    const val GALLERY_BEFORE = 2
-    const val GALLERY_AFTER = 2
+    /* How many pictures the picture list lays out ahead of the
+       screen. */
     const val GALLERY_BATCH = 5
-
-    data class GallerySpan(val low: Int, val high: Int) {
-        val isEmpty: Boolean get() = low > high
-    }
-
-    fun galleryOpenWindow(
-        start: Int,
-        size: Int,
-        before: Int = GALLERY_BEFORE,
-        after: Int = GALLERY_AFTER,
-    ): GallerySpan {
-        if (size <= 0 || start !in 0 until size) return GallerySpan(1, 0)
-        return GallerySpan(
-            (start - before).coerceAtLeast(0),
-            (start + after).coerceAtMost(size - 1),
-        )
-    }
-
-    fun galleryExtendUp(low: Int, batch: Int = GALLERY_BATCH): GallerySpan {
-        if (low <= 0 || batch < 1) return GallerySpan(1, 0)
-        return GallerySpan((low - batch).coerceAtLeast(0), low - 1)
-    }
-
-    fun galleryExtendDown(
-        high: Int,
-        size: Int,
-        batch: Int = GALLERY_BATCH,
-    ): GallerySpan {
-        if (batch < 1 || size <= 0 || high >= size - 1) return GallerySpan(1, 0)
-        return GallerySpan(high + 1, (high + batch).coerceAtMost(size - 1))
-    }
-
-    fun galleryShouldExtendUp(low: Int, atListTop: Boolean): Boolean =
-        low > 0 && atListTop
-
-    fun galleryShouldExtendDown(
-        high: Int,
-        size: Int,
-        atListBottom: Boolean,
-    ): Boolean = size > 0 && high < size - 1 && atListBottom
-
-    /* Load more only after the reader has actually reached the
-       end of what is already on the list — not as soon as the
-       first or last picture peeks into view. */
-    fun galleryAtListTop(scrollY: Int, slop: Int = 0): Boolean =
-        scrollY <= slop.coerceAtLeast(0)
-
-    fun galleryAtListBottom(
-        scrollY: Int,
-        viewH: Int,
-        contentH: Int,
-        slop: Int = 0,
-    ): Boolean {
-        if (viewH <= 0) return false
-        if (contentH <= viewH) return true
-        return scrollY + viewH >= contentH - slop.coerceAtLeast(0)
-    }
-
-    fun galleryRowOnScreen(
-        rowTop: Int,
-        rowBottom: Int,
-        scrollY: Int,
-        viewH: Int,
-    ): Boolean {
-        if (viewH <= 0 || rowBottom <= rowTop) return false
-        return rowBottom > scrollY && rowTop < scrollY + viewH
-    }
-
-    /* New rows inserted above must push the list down by their
-       height so the picture that was on screen stays put. */
-    fun galleryPrependShift(addedHeight: Int): Int = addedHeight.coerceAtLeast(0)
-
-    fun galleryScrollAfterPrepend(oldY: Int, addedH: Int): Int =
-        (oldY + addedH.coerceAtLeast(0)).coerceAtLeast(0)
-
-    /* How far the kept row sits from the top of the viewport.
-       After new rows land above it, scroll so that distance
-       is unchanged. */
-    fun galleryFromTop(anchorTop: Int, scrollY: Int): Int = anchorTop - scrollY
-
-    fun galleryAnchorScrollY(anchorTop: Int, fromTop: Int): Int =
-        (anchorTop - fromTop).coerceAtLeast(0)
-
-    /* Inserting above shifts every later row. Do not do that
-       while a finger is down or the list is still sliding. */
-    fun galleryMayPrepend(
-        fingerDown: Boolean,
-        idle: Boolean,
-        atTop: Boolean,
-        hasMore: Boolean,
-    ): Boolean = !fingerDown && idle && atTop && hasMore
 
     /* Empty box the picture later fills. Capped to the row width
        so a tall screen does not leave a hole under the picture
@@ -1826,20 +1685,6 @@ object ChapterImages {
     fun sortSaved(items: List<Saved>): List<Saved> =
         items.sortedWith(compareBy<Saved> { it.number }.thenBy { it.chapter }.thenBy { it.ord })
 
-    /* What tapping a synopsis-grid picture does. Expand — never
-       open the chapter. */
-    enum class SynopsisTap { EXPAND, OPEN_CHAPTER }
-
-    fun synopsisTap(): SynopsisTap = SynopsisTap.EXPAND
-
-    /* Next or previous picture in the full-screen gallery.
-       Does not wrap — first and last stay put. */
-    fun neighborSaved(index: Int, size: Int, delta: Int): Int? {
-        if (size <= 0 || delta == 0 || index !in 0 until size) return null
-        val next = index + delta
-        return next.takeIf { it in 0 until size }
-    }
-
     fun indexOfSaved(items: List<Saved>, chapter: String): Int =
         items.indexOfFirst { it.chapter == chapter }
 
@@ -1897,6 +1742,8 @@ object ChapterImages {
         }
     }
 
+    /* The chapter row is the record. Do not walk scenes/ or drop a
+       path because a document query failed. */
     fun linkedImage(ctx: Context, folder: String, slug: String, chapter: String): String? {
         if (folder.isEmpty() || slug.isEmpty() || chapter.isEmpty()) return null
         return try { DownloadStore.of(ctx).chapterImage(folder, slug, chapter) } catch (e: Exception) { null }
@@ -1910,28 +1757,9 @@ object ChapterImages {
     fun hasLocalImage(
         ctx: Context,
         folder: String,
-        dirName: String,
         chapter: String,
         slug: String = "",
     ): Boolean = linkedImage(ctx, folder, slug, chapter) != null
-
-    /* The chapter row is the record. Do not walk scenes/ or drop a
-       path because a document query failed. */
-    fun adoptDiskImage(
-        ctx: Context,
-        folder: String,
-        dirName: String,
-        slug: String,
-        chapter: String,
-    ): String? = linkedImage(ctx, folder, slug, chapter)
-
-    fun imageOnDisk(ctx: Context, folder: String, dirName: String, image: String): Boolean {
-        if (folder.isEmpty() || dirName.isEmpty() || image.isEmpty()) return false
-        val tree = Uri.parse(folder)
-        return try {
-            Saf.exists(ctx.contentResolver, tree, resolveImageDocId(Saf.rootId(tree), dirName, image))
-        } catch (e: Exception) { false }
-    }
 
     fun imageDocId(rootId: String, dirName: String, image: String): String {
         val base = "$rootId/$dirName/${Scenes.DIR}"
@@ -1957,11 +1785,6 @@ object ChapterImages {
         return DocumentsContract.buildDocumentUriUsingTree(
             tree, resolveImageDocId(Saf.rootId(tree), dirName, name),
         )
-    }
-
-    fun forgetMissingImage(ctx: Context, folder: String, slug: String, chapter: String) {
-        log("${chapter}: dropped the saved-picture row — the file is gone")
-        try { DownloadStore.of(ctx).clearChapterImage(folder, slug, chapter) } catch (e: Exception) {}
     }
 
     fun thumb(ctx: Context, uri: Uri, edgePx: Int): android.graphics.Bitmap? {

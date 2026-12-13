@@ -842,7 +842,7 @@ class DownloadStore private constructor(context: Context) :
         image: String,
         alt: String = "",
     ) {
-        /* A blank alt keeps whatever is already stored — adoptDiskImage
+        /* A blank alt keeps whatever is already stored — keepImage
            rewrites the image path and must not wipe a caption saved from
            Slack. The Slack thread is dropped once the disk path is set:
            the file is the record, and we must not list Slack for it. */
@@ -1032,10 +1032,6 @@ class DownloadStore private constructor(context: Context) :
             }
         }
         return out
-    }
-
-    fun clearImageReqs(folder: String, slug: String, chapter: String) {
-        clearChapterSlack(folder, slug, chapter)
     }
 
     fun clearChapterImage(folder: String, slug: String, chapter: String) {

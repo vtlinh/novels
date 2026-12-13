@@ -679,7 +679,7 @@ class ReaderActivity : AppCompatActivity() {
                 intent.getStringExtra("slug")?.let { slug ->
                     ChapterImages.autoSweep(
                         this@ReaderActivity, folder, dirName, slug,
-                        ch.ordered, lifecycleScope,
+                        ch.ordered,
                     )
                 }
             }

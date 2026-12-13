@@ -1010,7 +1010,7 @@ class ChapterListActivity : AppCompatActivity() {
                 swept = true
                 ChapterImages.autoSweep(
                     this@ChapterListActivity, folder, dirName, slug,
-                    chapters.ordered, lifecycleScope,
+                    chapters.ordered,
                 )
             }
             val lastRenderedCount = renderedCount

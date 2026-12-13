@@ -450,8 +450,6 @@ class SlackPoster(
         }
     }
 
-    fun findImage(hash: String, threadTs: String?): ByteArray? = findPng(hash, threadTs)?.bytes
-
     private fun findPng(hash: String, threadTs: String?): FoundPng? {
         if (!threadTs.isNullOrEmpty()) {
             try {
@@ -469,14 +467,6 @@ class SlackPoster(
             throw e
         }
     }
-
-    /* Stored request threads, then every {hash}.txt in channel
-       history, then files.list. History first — files.list missed
-       Chapter 374's first upload of the same hash. Threads are
-       returned even when the png cannot be downloaded, so a miss
-       does not post a second {hash}.txt. */
-    fun findExistingImage(hash: String, knownThreads: Collection<String> = emptyList()): ByteArray? =
-        findExisting(hash, knownThreads).png
 
     fun findExistingMany(
         wants: List<Pair<String, Collection<String>>>,
@@ -497,6 +487,11 @@ class SlackPoster(
         return out
     }
 
+    /* Stored request threads, then every {hash}.txt in channel
+       history, then files.list. History first — files.list missed
+       Chapter 374's first upload of the same hash. Threads are
+       returned even when the png cannot be downloaded, so a miss
+       does not post a second {hash}.txt. */
     fun findExisting(hash: String, knownThreads: Collection<String> = emptyList()): Existing {
         val known = knownThreads.filter { it.isNotEmpty() }
         if (!shouldListChannel(known)) return findInThreads(hash, known)
@@ -650,8 +645,6 @@ class SlackPoster(
         }
         return Catalog(msgs, files, readError)
     }
-
-    fun findImage(hash: String, threads: Collection<String>): ByteArray? = findPng(hash, threads)?.bytes
 
     private fun findPng(hash: String, threads: Collection<String>): FoundPng? {
         val known = threads.filter { it.isNotEmpty() }
