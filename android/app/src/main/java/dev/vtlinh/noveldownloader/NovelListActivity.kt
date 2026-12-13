@@ -785,6 +785,9 @@ class NovelListActivity : AppCompatActivity() {
         val key = Ownership.normKey(rec.slug)
         val cover = DownloadEngine.coverFile(this, rec.slug)
         val coverThere = cover.exists()
+        /* Decode here, off the main thread, so the row's bind only
+           reads the cache. */
+        if (coverThere) Covers.thumb(this, rec.slug)
         return LibraryRow.Model(
             slug = rec.slug,
             title = row.display,
