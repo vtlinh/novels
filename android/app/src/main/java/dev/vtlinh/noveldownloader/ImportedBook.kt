@@ -242,7 +242,7 @@ object ImportedBook {
                     val file = path.substringAfterLast('/')
                     if (images.isNotEmpty() && file.contains("cover", ignoreCase = true)) "Cover" else ""
                 }
-            docs.add(HtmlDoc(text, heading, doc.body(), images, take, toc[path].orEmpty()))
+            docs.add(HtmlDoc(text, heading, doc.body(), images, take, toc[path.lowercase()].orEmpty()))
         }
         if (docs.isEmpty()) throw CannotRead(NO_TEXT)
         val split = if (docs.size == 1) {
@@ -256,8 +256,11 @@ object ImportedBook {
             if (byPage) {
                 Split(kept.mapIndexed { i, d -> Chapter(headingOf(d.text) ?: "Page ${i + 1}", d.text, d.images) }, true)
             } else {
+                /* With no table of contents the spine is all there is: each
+                   file stays a chapter, short ones too. */
                 val pieces = kept.flatMap { tocPieces(it) }
-                Split(foldShort(if (toc.isEmpty()) pieces else joinUntitled(pieces)), false)
+                val chapters = if (toc.isEmpty()) pieces.map { it.chapter } else foldShort(joinUntitled(pieces))
+                Split(chapters, false)
             }
         }
         if (split.chapters.isEmpty()) throw CannotRead(NO_TEXT)
@@ -320,8 +323,15 @@ object ImportedBook {
         val out = LinkedHashMap<String, MutableList<TocEntry>>()
         for ((href, title) in links) {
             if (title.isEmpty()) continue
-            out.getOrPut(resolvePath(dir, href)) { ArrayList() }
-                .add(TocEntry(href.substringAfter('#', ""), title))
+            val fragment = href.substringAfter('#', "").let {
+                try {
+                    java.net.URLDecoder.decode(it.replace("+", "%2B"), "UTF-8")
+                } catch (e: Exception) {
+                    it
+                }
+            }
+            /* by lower-case path: files are found in the zip ignoring case */
+            out.getOrPut(resolvePath(dir, href).lowercase()) { ArrayList() }.add(TocEntry(fragment, title))
         }
         return out
     }
@@ -331,25 +341,32 @@ object ImportedBook {
        an id; without the cut they read as one chapter. Each piece takes
        the title of the last entry pointing at its start (the most
        specific: "A Scandal in Bohemia", not the collection above it). */
-    private fun tocPieces(d: HtmlDoc): List<Chapter> {
+    private fun tocPieces(d: HtmlDoc): List<Piece> {
         val first = d.body.firstElementChild()
-        val top = d.toc.lastOrNull { it.fragment.isEmpty() || d.body.getElementById(it.fragment) == first }
-            ?.title ?: d.heading
+        /* a cut lands on the paragraph holding the anchor, so an anchor in
+           the middle of a line never splits that line between chapters */
+        fun cutAt(id: String): Element? {
+            var el = d.body.getElementById(id) ?: return null
+            while (el.parent() != null && el.parent() != d.body && el.normalName() !in BLOCK) el = el.parent()!!
+            return el
+        }
+        val topEntry = d.toc.lastOrNull { it.fragment.isEmpty() || cutAt(it.fragment) == first }
         val cuts = LinkedHashMap<Element, String>()
         for (e in d.toc) {
             if (e.fragment.isEmpty()) continue
-            val el = d.body.getElementById(e.fragment) ?: continue
+            val el = cutAt(e.fragment) ?: continue
             if (el == first) continue
             cuts[el] = e.title
         }
-        if (cuts.isEmpty()) return listOf(Chapter(top, d.text, d.images))
-        val out = ArrayList<Chapter>()
-        var title = top
+        if (cuts.isEmpty()) return listOf(Piece(Chapter(topEntry?.title ?: d.heading, d.text, d.images), topEntry != null))
+        val out = ArrayList<Piece>()
+        var title = topEntry?.title ?: d.heading
+        var listed = topEntry != null
         val buf = StringBuilder()
         val images = ArrayList<Fig>()
         fun flush() {
             val text = cleanText(buf.toString())
-            if (letters(text) > 0 || images.isNotEmpty()) out.add(Chapter(title, text, images.toList()))
+            if (letters(text) > 0 || images.isNotEmpty()) out.add(Piece(Chapter(title, text, images.toList()), listed))
             buf.clear()
             images.clear()
         }
@@ -358,6 +375,7 @@ object ImportedBook {
                 cuts[node]?.let {
                     flush()
                     title = it
+                    listed = true
                 }
                 val name = node.normalName()
                 if (name == "img" || name == "image") {
@@ -384,12 +402,12 @@ object ImportedBook {
     /* In a book with a table of contents, a file with no entry and no
        heading of its own carries on the chapter before it: converters
        split long chapters into files at arbitrary points. */
-    private fun joinUntitled(pieces: List<Chapter>): List<Chapter> {
-        val out = ArrayList<Chapter>()
+    private fun joinUntitled(pieces: List<Piece>): List<Piece> {
+        val out = ArrayList<Piece>()
         for (p in pieces) {
             val last = out.lastOrNull()
-            if (p.title.isEmpty() && last != null) {
-                out[out.lastIndex] = Chapter(last.title, last.text + "\n" + p.text, last.images + p.images)
+            if (!p.listed && p.chapter.title.isEmpty() && last != null) {
+                out[out.lastIndex] = Piece(joined(last.chapter, p.chapter, last.chapter.title), last.listed)
             } else {
                 out.add(p)
             }
@@ -397,23 +415,31 @@ object ImportedBook {
         return out
     }
 
+    /* A spine piece, and whether the table of contents names its start. */
+    private class Piece(val chapter: Chapter, val listed: Boolean)
+
+    private fun joined(a: Chapter, b: Chapter, title: String) = Chapter(
+        title,
+        listOf(a.text, b.text).filter { it.isNotEmpty() }.joinToString("\n"),
+        a.images + b.images,
+    )
+
     /* A piece too short to read on its own — a title page split one line
-       per file, a part page, a bare "Chapter 6" whose text is in the next
-       file — opens the chapter after it instead of standing alone. The
-       chapter keeps the later piece's title; the short piece's words stay
-       at its top. */
-    private fun foldShort(pieces: List<Chapter>): List<Chapter> {
+       per file, a bare "Chapter 6" whose text is in the next file — opens
+       the chapter after it instead of standing alone. That chapter keeps
+       its own title; the short piece's words stay at its top. A piece the
+       table of contents names folds only when it is a line or so: some
+       contents list every title-page line, but a short poem is short on
+       purpose and stays its own chapter. */
+    private fun foldShort(pieces: List<Piece>): List<Chapter> {
         val out = ArrayList<Chapter>()
         var carry: Chapter? = null
         for (p in pieces) {
             val c = carry
-            val merged = if (c == null) p else Chapter(
-                p.title.ifEmpty { c.title },
-                listOf(c.text, p.text).filter { it.isNotEmpty() }.joinToString("\n"),
-                c.images + p.images,
-            )
+            val merged = if (c == null) p.chapter else joined(c, p.chapter, p.chapter.title.ifEmpty { c.title })
             carry = null
-            if (letters(merged.text) < FOLD_LETTERS) carry = merged else out.add(merged)
+            val scrap = letters(merged.text) < if (p.listed) FOLD_LISTED_LETTERS else FOLD_LETTERS
+            if (scrap) carry = merged else out.add(merged)
         }
         carry?.let { out.add(it) }
         return out
@@ -1990,5 +2016,8 @@ object ImportedBook {
     private val NEWLINE_RUN = Regex("\\n{3,}")
 
     private const val MIN_CHAPTER = 20
+    /* about two lines of prose: under it, an unnamed piece is a scrap */
     private const val FOLD_LETTERS = 200
+    /* a title-page line or a bare chapter number */
+    private const val FOLD_LISTED_LETTERS = 60
 }
