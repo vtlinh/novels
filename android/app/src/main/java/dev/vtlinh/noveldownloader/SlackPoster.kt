@@ -20,14 +20,6 @@ class SlackPoster(
 
     class ApiException(val code: String) : IOException(describe(code))
 
-    /* Set once any files.info call on this poster failed. fileInfo
-       still answers an empty object then, so a look reads as an
-       ordinary answer with no picture or no description; a caller that
-       records "Slack has answered" checks this first. */
-    @Volatile
-    var fileInfoFailed = false
-        private set
-
     data class Post(val hash: String, val threadTs: String?)
     data class Existing(
         val png: ByteArray?,
@@ -36,6 +28,15 @@ class SlackPoster(
         val alt: String = "",
         val txtSeen: Boolean = false,
         val knownThreadsGone: Boolean = false,
+        /* False when a files.info call failed while this answer was
+           built, here or while loading the catalog it was read from.
+           The answer then reads as an ordinary one with no picture or
+           no description, and nothing says which file was cut short;
+           a caller that records "Slack has answered" checks this. It
+           belongs to the answer, not the poster: the catalog outlives
+           the poster that loaded it, and one poster serves every novel
+           of a pass. */
+        val complete: Boolean = true,
     )
     /* Downloaded {hash}.png plus the Slack file's own description. */
     data class FoundPng(val bytes: ByteArray, val alt: String = "")
@@ -392,6 +393,10 @@ class SlackPoster(
         val hist: List<HistoryMsg>,
         val files: List<CatFile>,
         val readError: String? = null,
+        /* A files.info call failed while the catalog was loaded, so
+           some file may be missing its name or link. Kept with the
+           cached catalog: every answer read from it is incomplete. */
+        val incomplete: Boolean = false,
     ) {
         /* Each file's lowercase name and title to its places in
            `files`, built once per catalog. A burst matches every
@@ -549,6 +554,7 @@ class SlackPoster(
         var alt = ""
         var readError: String? = null
         var txtSeen = false
+        var complete = true
         val knownLive = mutableSetOf<String>()
         val knownGone = mutableSetOf<String>()
         for (ts in known) {
@@ -557,7 +563,7 @@ class SlackPoster(
                 knownLive.add(ts)
                 txtSeen = true
                 if (png == null) {
-                    val got = pickImage(hash, files)
+                    val got = pickImage(hash, files) { complete = false }
                     if (got != null) {
                         png = got.bytes
                         alt = got.alt
@@ -577,7 +583,7 @@ class SlackPoster(
         val knownThreadsGone = known.isNotEmpty() &&
             knownLive.isEmpty() &&
             knownGone.containsAll(known)
-        return Existing(png, known.toList(), readError, alt, txtSeen, knownThreadsGone)
+        return Existing(png, known.toList(), readError, alt, txtSeen, knownThreadsGone, complete)
     }
 
     fun findExisting(
@@ -592,6 +598,7 @@ class SlackPoster(
         var alt = ""
         var readError = catalog.readError
         var txtSeen = hit.txtSeen
+        var complete = !catalog.incomplete
         val known = knownThreads.filter { it.isNotEmpty() }.toSet()
         val knownLive = mutableSetOf<String>()
         val knownGone = mutableSetOf<String>()
@@ -600,7 +607,7 @@ class SlackPoster(
                 fileMatchesHash(hash, it.name, it.title)
             }
             if (file != null) {
-                val full = withDescription(file.file)
+                val full = withDescription(file.file) { complete = false }
                 png = download(full)
                 alt = fileAlt(full)
             }
@@ -611,7 +618,7 @@ class SlackPoster(
                     val files = replies(ts)
                     if (ts in known) knownLive.add(ts)
                     txtSeen = true
-                    val got = pickImage(hash, files)
+                    val got = pickImage(hash, files) { complete = false }
                     if (got != null) {
                         png = got.bytes
                         alt = got.alt
@@ -632,7 +639,7 @@ class SlackPoster(
         val knownThreadsGone = known.isNotEmpty() &&
             knownLive.isEmpty() &&
             knownGone.containsAll(known)
-        return Existing(png, hit.threads, readError, alt, txtSeen, knownThreadsGone)
+        return Existing(png, hit.threads, readError, alt, txtSeen, knownThreadsGone, complete)
     }
 
     fun catalog(): Catalog {
@@ -663,10 +670,11 @@ class SlackPoster(
         hist.error?.let { remember(it) }
         val msgs = hist.msgs.map { historyMsgOf(it) }
         val files = mutableListOf<CatFile>()
+        var incomplete = false
         try {
             val listed = listedFilesAll()
             for (stub in listed) {
-                val file = hydrate(stub)
+                val file = hydrate(stub) { incomplete = true }
                 val name = file.optString("name")
                 val title = file.optString("title")
                 val ts = threadTsOf(file).orEmpty()
@@ -678,7 +686,7 @@ class SlackPoster(
             remember(e.code)
             if (e.code != "missing_scope") throw e
         }
-        return Catalog(msgs, files, readError)
+        return Catalog(msgs, files, readError, incomplete)
     }
 
     private fun findPng(hash: String, threads: Collection<String>): FoundPng? {
@@ -700,18 +708,23 @@ class SlackPoster(
         return null
     }
 
-    private fun pickImage(hash: String, files: List<JSONObject>): FoundPng? {
+    /* `failed` hears of each files.info call that failed on the way. */
+    private fun pickImage(
+        hash: String,
+        files: List<JSONObject>,
+        failed: () -> Unit = {},
+    ): FoundPng? {
         val seen = mutableSetOf<String>()
         for (stub in files) {
             val id = stub.optString("id")
             if (id.isNotEmpty() && !seen.add(id)) continue
-            val file = hydrate(stub)
+            val file = hydrate(stub, failed)
             val name = file.optString("name")
             val title = file.optString("title")
             if (!fileMatchesHash(hash, name, title)) {
                 continue
             }
-            val full = withDescription(file)
+            val full = withDescription(file, failed)
             download(full)?.let { return FoundPng(it, fileAlt(full)) }
             log("pick $id $name download empty")
         }
@@ -721,24 +734,27 @@ class SlackPoster(
     /* Fill name / url_private when the list or reply only had an id.
        Title alone is not enough to skip — Slack often invents a caption
        while leaving name blank. Does not fetch alt_txt: files.list
-       already has name+url, and catalog hydrate runs on every file. */
-    private fun hydrate(file: JSONObject): JSONObject {
+       already has name+url, and catalog hydrate runs on every file.
+       A failed files.info answers `file` as it was and calls `failed`. */
+    private fun hydrate(file: JSONObject, failed: () -> Unit): JSONObject {
         val url = file.optString("url_private_download").ifEmpty {
             file.optString("url_private")
         }
         if (file.optString("name").isNotEmpty() && url.isNotEmpty()) return file
         val id = file.optString("id")
         if (id.isEmpty()) return file
-        return fileInfo(id).optJSONObject("file") ?: file
+        val info = fileInfoOrNull(id) ?: return file.also { failed() }
+        return info.optJSONObject("file") ?: file
     }
 
     /* files.list omits Image description (alt_txt). After we have
-       matched {hash}.png, ask files.info for that one file. */
-    private fun withDescription(file: JSONObject): JSONObject {
+       matched {hash}.png, ask files.info for that one file. A failed
+       files.info answers `file` as it was and calls `failed`. */
+    private fun withDescription(file: JSONObject, failed: () -> Unit): JSONObject {
         if (!needsFileInfo(file)) return file
         val id = file.optString("id")
-        val info = fileInfo(id).optJSONObject("file") ?: return file
-        return info
+        val info = fileInfoOrNull(id) ?: return file.also { failed() }
+        return info.optJSONObject("file") ?: file
     }
 
     private fun replies(threadTs: String): List<JSONObject> {
@@ -868,7 +884,10 @@ class SlackPoster(
         }
     }
 
-    private fun fileInfo(fileId: String): JSONObject {
+    private fun fileInfo(fileId: String): JSONObject = fileInfoOrNull(fileId) ?: JSONObject()
+
+    /* null when the call failed, which an empty answer cannot tell apart. */
+    private fun fileInfoOrNull(fileId: String): JSONObject? {
         return try {
             apiForm(
                 "files.info",
@@ -877,8 +896,7 @@ class SlackPoster(
         } catch (e: Exception) {
             val why = if (e is ApiException) e.code else e.message
             if (why != "ratelimited") log("files.info $fileId $why")
-            fileInfoFailed = true
-            JSONObject()
+            null
         }
     }
 

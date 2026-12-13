@@ -387,4 +387,17 @@ class SlackPosterTest {
             SlackPoster.catalogHit(emptyList(), some, hash),
         )
     }
+
+    /* A catalog is cached for every poster for two minutes: an answer
+       read from one loaded while a files.info call failed is partial,
+       whichever poster reads it. */
+    @Test
+    fun `an answer read from an incomplete catalog is incomplete`() {
+        val hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        val poster = SlackPoster("token", "channel")
+        val short = SlackPoster.Catalog(emptyList(), emptyList(), incomplete = true)
+        val whole = SlackPoster.Catalog(emptyList(), emptyList())
+        assertFalse(poster.findExisting(hash, emptyList(), short).complete)
+        assertTrue(poster.findExisting(hash, emptyList(), whole).complete)
+    }
 }

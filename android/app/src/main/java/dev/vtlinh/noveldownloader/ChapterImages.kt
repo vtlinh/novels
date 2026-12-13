@@ -597,10 +597,6 @@ object ChapterImages {
             report("$dirName: could not read Slack (${e.message})")
             return
         }
-        /* A files.info call that failed inside the look left some
-           answer without its picture or description, and nothing says
-           which one. */
-        val degraded = slack.fileInfoFailed
         var saved = 0
         var missing = 0
         var denied = false
@@ -632,7 +628,7 @@ object ChapterImages {
                 }
             }
             captionLookEntries[chapter]?.let { entry ->
-                if (captionLookSpent(ex, saveFailed, degraded)) spent.add(entry)
+                if (captionLookSpent(ex, saveFailed)) spent.add(entry)
             }
         }
         /* The answers read before a denial are still answers. */
@@ -656,6 +652,21 @@ object ChapterImages {
         synchronized(captionLookedLock) {
             val next = HashSet(captionLooked(ctx, slug))
             if (!next.addAll(spent)) return
+            ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
+                .putStringSet(captionLookedKey(slug), next)
+                .apply()
+        }
+    }
+
+    /* A new png for `chapter` usually takes its old picture's file
+       name (Scenes.freeImageName), so its entry would read as already
+       looked and the new picture would never get its own look. Every
+       save of a new png therefore forgets the chapter's looks. */
+    private fun forgetCaptionLooks(ctx: Context, slug: String, chapter: String) {
+        synchronized(captionLookedLock) {
+            val looked = captionLooked(ctx, slug)
+            val next = looked.filterTo(HashSet()) { !captionLookOfChapter(it, chapter) }
+            if (next.size == looked.size) return
             ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
                 .putStringSet(captionLookedKey(slug), next)
                 .apply()
@@ -1501,26 +1512,39 @@ object ChapterImages {
 
     /* The automatic passes ask Slack for a missing caption once per
        picture: once Slack has answered for `image`, it is left alone,
-       caption or not. A replaced picture is a different image path, so
-       it gets its own look. The user's own taps are not limited. */
+       caption or not. A replaced picture usually keeps its old file
+       name, so what gives it its own look is the save forgetting the
+       chapter's looks (forgetCaptionLooks), not a different path. The
+       user's own taps are not limited. */
     fun captionLookDue(chapter: String, image: String, storedAlt: String, looked: Set<String>): Boolean =
         needsAltRefresh(image.isNotEmpty(), storedAlt) && captionLookEntry(chapter, image) !in looked
 
-    /* '/' cannot occur in a file name, so the first one ends the
-       chapter name; the image path after it may hold more. */
-    fun captionLookEntry(chapter: String, image: String): String = "$chapter/$image"
+    /* The chapter's file name, then the picture's file name only: the
+       set lives in the shared "app" preferences, rewritten whole on
+       every write of any key, and a full document id per picture is
+       three times the bytes for nothing. A renumbered chapter (its row
+       moves, its png keeps its name) is due once more, which is right.
+       '/' cannot occur in a file name, so the first one ends the
+       chapter name. */
+    fun captionLookEntry(chapter: String, image: String): String {
+        val slash = image.lastIndexOf('/')
+        val name = if (slash >= 0) image.substring(slash + 1) else image.substringAfterLast(':')
+        return "$chapter/$name"
+    }
+
+    fun captionLookOfChapter(entry: String, chapter: String): Boolean = entry.startsWith("$chapter/")
 
     /* Whether an automatic pass spends a picture's caption look.
        Slack answered for this picture, description or not: a picture
        Slack simply has no description for stays blank for ever, and
        every automatic pass walked its threads and downloaded the png
-       again to find that out. Not spent when Slack did not answer,
-       refused to let the app read, the png it had could not be saved,
-       or a files.info call failed during the look (`degraded`) — the
-       answer may be missing its description, and only a tap would
-       have looked again. */
-    fun captionLookSpent(answer: SlackPoster.Existing?, saveFailed: Boolean, degraded: Boolean): Boolean =
-        answer != null && !degraded && !saveFailed &&
+       again to find that out. Not spent when Slack refused to let the
+       app read, the png it had could not be saved, or the answer is
+       not complete (a files.info call failed while it, or the catalog
+       it was read from, was built) — the answer may be missing its
+       description, and only a tap would have looked again. */
+    fun captionLookSpent(answer: SlackPoster.Existing, saveFailed: Boolean): Boolean =
+        answer.complete && !saveFailed &&
             !SlackPoster.lookDenied(answer.png, answer.readError)
 
     /* Chapter filenames whose row already has a picture path.
@@ -1922,6 +1946,7 @@ object ChapterImages {
         }
         if (saved.isNotEmpty()) {
             store.setChapterPictures(folder, slug, chapter, saved)
+            forgetCaptionLooks(ctx, slug, chapter)
             try { store.forgetDiskBytes(folder, slug) } catch (e: Exception) {}
         }
     }
@@ -1965,6 +1990,7 @@ object ChapterImages {
             throw IOException("Could not save the image.")
         }
         store.setChapterImage(folder, slug, chapter, docId, alt)
+        forgetCaptionLooks(ctx, slug, chapter)
         report("${describe(dirName, chapter)} — saved (${sizeLabel(bytes.size)})")
         try { store.forgetDiskBytes(folder, slug) } catch (e: Exception) {}
     }
