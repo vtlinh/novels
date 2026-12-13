@@ -1,7 +1,9 @@
 package dev.vtlinh.noveldownloader
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReadingSpotTest {
@@ -20,6 +22,17 @@ class ReadingSpotTest {
     fun `a name holding a bar splits at the first bar`() {
         assertEquals(Pair("A", 0), ReadingSpot.parse(ReadingSpot.encode("A|B.txt", 3)))
         assertEquals(Pair("A", 3), ReadingSpot.parse("A|3"))
+    }
+
+    @Test
+    fun `a save is skipped only when the spot and the chapter both stand`() {
+        assertTrue(ReadingSpot.unchanged("Chapter 5.txt|3", "Chapter 5.txt", "Chapter 5.txt", 3))
+        assertFalse("next paragraph", ReadingSpot.unchanged("Chapter 5.txt|3", "Chapter 5.txt", "Chapter 5.txt", 4))
+        assertFalse(
+            "scrolling elsewhere moved where-I-left-off",
+            ReadingSpot.unchanged("Chapter 5.txt|3", "Chapter 8.txt", "Chapter 5.txt", 3),
+        )
+        assertFalse("nothing stored yet", ReadingSpot.unchanged(null, null, "Chapter 5.txt", 3))
     }
 
     @Test

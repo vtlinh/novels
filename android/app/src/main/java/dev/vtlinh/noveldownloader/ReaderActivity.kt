@@ -395,14 +395,16 @@ class ReaderActivity : AppCompatActivity() {
 
     /* remember the chapter being read, per novel — the chapter list reopens
        scrolled to (and highlighting) it */
-    private fun saveLastChapter(idx: Int) {
+    /* Given an editor, only puts into it and leaves the apply to the caller,
+       so saveTtsPos rewrites the preferences file once, not twice. */
+    private fun saveLastChapter(idx: Int, editor: android.content.SharedPreferences.Editor? = null) {
         if (!spotWritable()) return
         intent.getStringExtra("slug")?.let { slug ->
             chapters?.ordered?.getOrNull(idx)?.let { name ->
-                prefs.edit()
-                    .putString(ReadingSpot.LAST_CH + slug, name)
+                val e = editor ?: prefs.edit()
+                e.putString(ReadingSpot.LAST_CH + slug, name)
                     .putLong(ReadingSpot.LAST_CH_AT + slug, System.currentTimeMillis())
-                    .apply()
+                if (editor == null) e.apply()
             }
         }
     }
@@ -2026,6 +2028,15 @@ class ReaderActivity : AppCompatActivity() {
         val ch = loadedChapters.getOrNull(place.row) ?: return
         val name = chapters?.ordered?.getOrNull(ch.idx) ?: return
         val para = ReaderText.paragraphIndex(ch.body, place.off)
+        /* Once per paragraph, not per sentence: the spot and the chapter
+           saveLastChapter would store are what is already there, so the
+           timestamps and the paragraph text wait for the next paragraph. */
+        if (ReadingSpot.unchanged(
+                prefs.getString(ReadingSpot.TTS_POS + slug, null),
+                prefs.getString(ReadingSpot.LAST_CH + slug, null),
+                name, para,
+            )
+        ) return
         val pStart = ReaderText.paraStartOf(ch.body, place.off)
         val pEnd = ReaderText.paraEndOf(ch.body, pStart)
         /* The paragraph INDEX alone is positional and can't detect that it
@@ -2033,14 +2044,14 @@ class ReaderActivity : AppCompatActivity() {
            too: the restore verifies against it and re-finds the paragraph if
            the index doesn't line up. */
         val paraText = ch.body.subSequence(pStart, pEnd).toString()
-        prefs.edit().putString(ReadingSpot.TTS_POS + slug, ReadingSpot.encode(name, para))
+        val e = prefs.edit().putString(ReadingSpot.TTS_POS + slug, ReadingSpot.encode(name, para))
             .putLong(ReadingSpot.TTS_POS_AT + slug, System.currentTimeMillis())
             .putString(ReadingSpot.TTS_PARA_TEXT + slug, paraText)
             .putString("lastTtsPara", paraText)
-            .apply()
         /* keep "where I left off" pointing at the chapter being spoken, so
            reopening the novel lands on the chapter this position belongs to */
-        saveLastChapter(ch.idx)
+        saveLastChapter(ch.idx, e)
+        e.apply()
     }
 
     /* pause replays the interrupted sentence on resume */
