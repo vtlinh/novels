@@ -19,6 +19,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -250,13 +251,22 @@ class NovelListActivity : AppCompatActivity() {
             startActivity(Intent(this, BrowserActivity::class.java))
             return
         }
-        lifecycleScope.launch {
-            val empty = withContext(Dispatchers.IO) {
-                try { rows().isEmpty() } catch (e: Exception) { true }
-            }
-            if (empty && !isFinishing) {
-                startActivity(Intent(this@NovelListActivity, BrowserActivity::class.java))
-            }
+        /* Answered by the first render, which lists the library anyway.
+           Listing it here as well ran the whole row query twice at the same
+           moment as onResume's render — and on a new folder, both copies
+           walked the root for the one-time scan. */
+        openBrowserIfEmpty = true
+    }
+
+    /* set on a cold start with nothing to resume; the first render that
+       learns whether the library is empty clears it */
+    private var openBrowserIfEmpty = false
+
+    private fun handOffIfEmpty(empty: Boolean) {
+        if (!openBrowserIfEmpty) return
+        openBrowserIfEmpty = false
+        if (empty && !isFinishing) {
+            startActivity(Intent(this, BrowserActivity::class.java))
         }
     }
 
@@ -581,9 +591,26 @@ class NovelListActivity : AppCompatActivity() {
        calling render() looked right and was unobservable: render overwrites
        the status twice in the same main-thread turn, so no frame ever
        carried the message, and the one it erased was the warning that the
-       auto-downloads a check queued were refused. */
+       auto-downloads a check queued were refused.
+
+       One render at a time. Each call used to launch its own listing with
+       nothing to stop two overlapping, and one Download tap moves two flows,
+       so the whole query set ran twice. A newer render replaces the one in
+       flight — and takes over its `finalStatus`, or a plain render arriving
+       a moment after the sweep's would erase that message all over again. */
+    private var renderJob: Job? = null
+    private var pendingFinalStatus: String? = null
+
     private fun render(finalStatus: String? = null) {
         if (importing && finalStatus == null) return
+        if (finalStatus != null) pendingFinalStatus = finalStatus
+        /* Cancelling cannot stop a listing halfway: rows() has no suspension
+           point, so its one-time scan and duplicate merge always run to the
+           end, and the cancelled render just never draws. The next one waits
+           for it (join below) so two listings never run at once. */
+        val previous = renderJob
+        previous?.cancel()
+        renderJob = null
         val list = findViewById<LinearLayout>(R.id.novelList)
         val status = findViewById<TextView>(R.id.statusText)
         /* onResume always follows onCreate, so the instruction set there was
@@ -591,45 +618,63 @@ class NovelListActivity : AppCompatActivity() {
            "No novels found. ()", empty parens and all, instead of being told
            a folder is needed. */
         if (folderKey == null) {
+            pendingFinalStatus = null
             clearList(list)
             status.text = "Pick a download folder first."
             return
         }
         val stillGranted = Saf.hasGrant(contentResolver, folderKey ?: return)
         if (!stillGranted) {
+            pendingFinalStatus = null
             clearList(list)
             status.text = "The download folder is no longer available — pick it again in Settings."
+            /* nothing is listed on this path, so the cold-start question
+               still needs its own answer — the registry is readable without
+               the folder */
+            if (openBrowserIfEmpty) renderJob = lifecycleScope.launch {
+                previous?.join()
+                val empty = withContext(Dispatchers.IO) {
+                    try { rows().isEmpty() } catch (e: Exception) { true }
+                }
+                handOffIfEmpty(empty)
+            }
             return
         }
         status.text = "Loading…"
         val wantRead = showingRead
-        lifecycleScope.launch {
+        renderJob = lifecycleScope.launch {
+            previous?.join()
             val listing = try {
                 withContext(Dispatchers.IO) { listing(wantRead) }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                pendingFinalStatus = null
                 status.text = "List error: ${e.message}"
+                handOffIfEmpty(true)
                 return@launch
             }
+            handOffIfEmpty(listing.all.isEmpty())
             /* a slower listing finishing after a tab tap would paint the
                other side's rows under this tab's header */
             if (showingRead != wantRead) return@launch
+            val message = pendingFinalStatus
+            pendingFinalStatus = null
             if (listing.all.isEmpty()) {
                 clearList(list)
                 /* explain WHICH source came up empty instead of a blank shrug.
                    A message from adding a book has to survive an empty list,
                    or the failure is replaced by "No novels found". */
-                status.text = finalStatus ?: "No novels found. ($sourceInfo)"
+                status.text = message ?: "No novels found. ($sourceInfo)"
                 return@launch
             }
             fetchCovers(listing.all)
             if (listing.shownCount == 0) {
                 clearList(list)
-                status.text = finalStatus ?: if (showingRead) "No novels marked as read" else "No novels"
+                status.text = message ?: if (showingRead) "No novels marked as read" else "No novels"
                 return@launch
             }
-            status.text = finalStatus ?: "${listing.shownCount} novel(s)"
+            status.text = message ?: "${listing.shownCount} novel(s)"
             paint(list, Painted(listing.recent, listing.others))
         }
     }
