@@ -84,6 +84,11 @@ object Folder {
            still show it. */
         translated.keys.retainAll(source.keys + truncated)
 
+        val ordered = order(source.keys + truncated, siteOrder)
+        return Contents(ordered, source, translated, truncated)
+    }
+
+    fun order(names: Collection<String>, siteOrder: Map<String, Int>): List<String> {
         /* The site's listing sequence is the order, and it has to be: a site
            can name chapters after their titles rather than number them, so the
            number in a filename is only as good as what could be parsed out of
@@ -100,12 +105,11 @@ object Folder {
             val prev = ordinalByNumber[n]
             if (prev == null || ord < prev) ordinalByNumber[n] = ord
         }
-        val listable = source.keys + truncated
         /* (slot, tie-break), computed once rather than on every compare. A
            listed chapter ties at 0, so an unlisted one sharing its slot
            follows it and both stay ahead of the next listed chapter. */
-        val rank = HashMap<String, Pair<Int, Int>>(listable.size)
-        for (name in listable) {
+        val rank = HashMap<String, Pair<Int, Int>>(names.size)
+        for (name in names) {
             val listed = siteOrder[name]
             rank[name] = if (listed != null) {
                 Pair(listed, 0)
@@ -115,7 +119,7 @@ object Folder {
                 else Pair(ordinalByNumber.floorEntry(n)?.value ?: -1, n)
             }
         }
-        val ordered = listable.sortedWith(
+        return names.sortedWith(
             compareBy(
                 { rank[it]?.first ?: Int.MAX_VALUE },
                 { rank[it]?.second ?: Int.MAX_VALUE },
@@ -123,7 +127,22 @@ object Folder {
                 { it },
             ),
         )
-        return Contents(ordered, source, translated, truncated)
+    }
+
+    /* A listing the caller already holds, with chapters saved since it was
+       taken folded in — the same order resolve would give the folder they
+       were saved into, without walking it again. A name that is not a
+       chapter, or one already listed, adds nothing; with nothing to add the
+       listing comes back as it is, not re-sorted. */
+    fun withSaved(
+        ordered: List<String>,
+        saved: Collection<String>,
+        siteOrder: Map<String, Int>,
+    ): List<String> {
+        val all = LinkedHashSet(ordered)
+        var grew = false
+        for (name in saved) if (RE.matches(name) && all.add(name)) grew = true
+        return if (grew) order(all, siteOrder) else ordered
     }
 
     /* What the folder looked like when its listing was cached: the novel's own

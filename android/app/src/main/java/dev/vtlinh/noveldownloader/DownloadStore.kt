@@ -341,9 +341,13 @@ class DownloadStore private constructor(context: Context) :
         return CachedChapterList(ordered, source, translated, stamp)
     }
 
-    private fun bumpChlistEpoch(folder: String, slug: String) {
+    /* Every change to a listing but a saved chapter also starts LiveSaves
+       over: an open chapter list folds saved names into the listing it
+       holds, and only add's change is one a name can describe. */
+    private fun bumpChlistEpoch(folder: String, slug: String, saved: Boolean = false) {
         val k = epochKey(folder, slug)
         chlistEpochs[k] = (chlistEpochs[k] ?: 0L) + 1
+        if (!saved) LiveSaves.reset(folder, slug)
     }
 
     fun clearChapterList(folder: String, slug: String) {
@@ -376,6 +380,7 @@ class DownloadStore private constructor(context: Context) :
            and here that is the whole library's worth of stale document ids,
            which is the one thing this call exists to get rid of. */
         chlistEpochAll.incrementAndGet()
+        LiveSaves.resetAll()
         writableDatabase.delete("chlist", "folder=?", arrayOf(folder))
     }
 
@@ -1543,7 +1548,7 @@ class DownloadStore private constructor(context: Context) :
            the cached listing is deleted. The four writes then commit once —
            this runs per saved chapter from up to 50 coroutines, and four
            autocommits each made a 2,000-chapter download 8,000 commits. */
-        bumpChlistEpoch(folder, slug)
+        bumpChlistEpoch(folder, slug, saved = true)
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -1561,6 +1566,9 @@ class DownloadStore private constructor(context: Context) :
         } finally {
             db.endTransaction()
         }
+        /* After the commit, never before: an open chapter list shows this
+           name straight away, and a row that failed to commit must not be. */
+        LiveSaves.added(folder, slug, filename)
     }
 
     fun addAll(folder: String, slug: String, items: List<Pair<String, String>>) {
