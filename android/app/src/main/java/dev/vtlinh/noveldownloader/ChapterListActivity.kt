@@ -33,6 +33,10 @@ class ChapterListActivity : AppCompatActivity() {
         private const val EXPAND_BY = 50
         private const val EXPAND_NEAR = 10
 
+        /* Slugs whose novel page was already asked for its details in this
+           process, whatever the answer. Main thread only. */
+        private val infoTried = HashSet<String>()
+
         private const val STATE_ON_INFO_TAB = "onInfoTab"
         private const val STATE_TAB_SLUG = "tabSlug"
 
@@ -47,30 +51,14 @@ class ChapterListActivity : AppCompatActivity() {
             val pictured: Set<String> = emptySet(),  // filenames with a picture on the row
         )
 
-        /* does this docId still resolve? one single-row query — the cheap
-           validity check for the cached listing */
-        private fun docExists(
-            cr: android.content.ContentResolver,
-            treeUri: Uri,
-            docId: String,
-        ): Boolean = try {
-            cr.query(
-                android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docId),
-                arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID),
-                null, null, null,
-            )?.use { it.moveToFirst() } == true
-        } catch (e: Exception) {
-            false
-        }
-
         /* is this cached ref still backed by something on disk? */
         private fun refUsable(
             cr: android.content.ContentResolver,
             treeUri: Uri,
             ref: String,
         ): Boolean = when {
-            Zips.isGzRef(ref) -> docExists(cr, treeUri, Zips.gzDocId(ref))
-            else -> docExists(cr, treeUri, ref)
+            Zips.isGzRef(ref) -> Saf.exists(cr, treeUri, Zips.gzDocId(ref))
+            else -> Saf.exists(cr, treeUri, ref)
         }
 
         /* The chapters of one novel dir, with refs for both languages —
@@ -92,7 +80,7 @@ class ChapterListActivity : AppCompatActivity() {
         ): Chapters {
             val cr = context.contentResolver
             val folder = treeUri.toString()
-            val store = if (slug != null) DownloadStore(context) else null
+            val store = if (slug != null) DownloadStore.of(context) else null
             /* Same chapter rows the listing already keys off. The
                picture mark is the image column — do not wait for the
                synopsis-grid thumbs. */
@@ -136,7 +124,7 @@ class ChapterListActivity : AppCompatActivity() {
                listing that never had that chapter, and nothing clears it
                again once the download ends. */
             val epoch = if (store != null && slug != null) store.chapterListEpoch(folder, slug) else -1L
-            val dirs = Saf.children(cr, treeUri, Saf.rootId(treeUri))
+            val dirs = Saf.children(cr, treeUri, Saf.rootId(treeUri), includeSize = false)
             val dir = dirs.firstOrNull { it.isDir && it.name == dirName }
                 ?: return Chapters(emptyList(), emptyMap(), emptyMap(), pictured)
             /* The rules for what a folder holds live in Folder, which has no
@@ -327,7 +315,7 @@ class ChapterListActivity : AppCompatActivity() {
 
     /* Novel-page info behind ℹ: cover, ranking, full synopsis.
        Fills from the store first; if description (or everything) is still
-       blank, fetches the novel page once to fill in. */
+       blank, fetches the novel page once per process to fill in. */
     private fun bindNovelInfo() {
         val card = findViewById<android.widget.LinearLayout>(R.id.novelCard)
         val panel = findViewById<android.widget.LinearLayout>(R.id.novelInfo)
@@ -343,19 +331,26 @@ class ChapterListActivity : AppCompatActivity() {
         bindCover(slug, intent.getStringExtra("title").orEmpty())
         lifecycleScope.launch {
             var rec = withContext(Dispatchers.IO) {
-                try { DownloadStore(this@ChapterListActivity).novel(folder, slug) } catch (e: Exception) { null }
+                try { DownloadStore.of(this@ChapterListActivity).novel(folder, slug) } catch (e: Exception) { null }
             }
+            /* What is stored shows at once. Rendering only after the fetch
+               left the card holding just the cover for up to the connect
+               timeout on every open of a novel whose site was slow. */
+            renderNovelInfo(card, panel, rec, slug, prefs)
             /* Old downloads only have author (if that). Pull the rest when the
                synopsis or the site's rating is still missing and we know
-               where the novel lives. */
+               where the novel lives — once per process. A failed fetch (offline,
+               a challenge-protected novel) or a page with no synopsis leaves
+               the condition true for good, since setNovelInfo skips blank
+               fields, and the site was asked again on every open. */
             if (rec != null && (rec.description.isEmpty() || rec.siteRating < 0) &&
-                rec.url.isNotEmpty()
+                rec.url.isNotEmpty() && infoTried.add(slug)
             ) {
                 val url = rec.url
                 val fetched = withContext(Dispatchers.IO) {
                     try {
                         val info = NovelPageInfo.fetch(url) ?: return@withContext null
-                        DownloadStore(this@ChapterListActivity).setNovelInfo(
+                        DownloadStore.of(this@ChapterListActivity).setNovelInfo(
                             folder, slug,
                             author = info.author,
                             altNames = info.altNames,
@@ -370,11 +365,11 @@ class ChapterListActivity : AppCompatActivity() {
                 }
                 if (fetched != null) {
                     rec = withContext(Dispatchers.IO) {
-                        try { DownloadStore(this@ChapterListActivity).novel(folder, slug) } catch (e: Exception) { rec }
+                        try { DownloadStore.of(this@ChapterListActivity).novel(folder, slug) } catch (e: Exception) { rec }
                     }
+                    renderNovelInfo(card, panel, rec, slug, prefs)
                 }
             }
-            renderNovelInfo(card, panel, rec, slug, prefs)
             /* A file added to the library has no site cover. Look one up
                from its title and author, then show it. */
             val info = rec
@@ -407,15 +402,7 @@ class ChapterListActivity : AppCompatActivity() {
         findViewById<android.widget.FrameLayout>(R.id.coverWrap).clipToOutline = true
         val img = findViewById<android.widget.ImageView>(R.id.coverImage)
         val letter = findViewById<TextView>(R.id.coverLetter)
-        val file = DownloadEngine.coverFile(this, slug)
-        val bmp = if (file.exists()) {
-            try {
-                android.graphics.BitmapFactory.decodeFile(
-                    file.path,
-                    android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 },
-                )
-            } catch (e: Exception) { null }
-        } else null
+        val bmp = Covers.thumb(this, slug)
         if (bmp != null) {
             img.setImageBitmap(bmp)
             img.visibility = android.view.View.VISIBLE
@@ -581,8 +568,12 @@ class ChapterListActivity : AppCompatActivity() {
                 },
             )
         }
-        bindSceneGrid()
+        /* The picture grid is not drawn here: onResume, which follows every
+           onCreate, already does it. Drawing it here too ran two full passes
+           on every open, each decoding every thumbnail. */
     }
+
+    private var sceneJob: kotlinx.coroutines.Job? = null
 
     /* Pictures under the synopsis, chapter number ascending. Rows come
        from the chapter image column — not a listing of scenes/. A tap
@@ -600,7 +591,10 @@ class ChapterListActivity : AppCompatActivity() {
             grid.visibility = android.view.View.GONE
             return
         }
-        lifecycleScope.launch {
+        /* one pass at a time: an older one finishing last would put back
+           the grid it read */
+        sceneJob?.cancel()
+        sceneJob = lifecycleScope.launch {
             val cols = 3
             val edge = ((resources.displayMetrics.widthPixels - dp(12 + 12 + 14 + 14)) / cols)
                 .coerceAtLeast(dp(80))
@@ -726,6 +720,15 @@ class ChapterListActivity : AppCompatActivity() {
 
     private var loadedOnce = false
     private var loading = false
+    /* a load asked for while one was running, and whether every such
+       request was a live refresh that keeps the scroll */
+    private var reloadWanted = false
+    private var reloadKeepsScroll = false
+    /* the picture sweep runs once per open of this screen, not on every
+       reload — see load() */
+    private var swept = false
+    /* the sort direction the bound adapter was built in */
+    private var shownNewestFirst = false
 
     /* how many rows the last FULL listing had, so a live refresh can tell how
        many chapters arrived and which way they shifted the indices */
@@ -943,8 +946,15 @@ class ChapterListActivity : AppCompatActivity() {
         val folder = getSharedPreferences("app", MODE_PRIVATE).getString("tree", null) ?: return finish()
 
         /* a live refresh landing on top of an in-flight one would just walk
-           the folder twice — let the running one finish */
-        if (loading) return
+           the folder twice — let the running one finish, then run once more.
+           Dropping it outright lost the sort tap or settings close that
+           asked while a slow walk was in flight: that walk then finished
+           in the old order. */
+        if (loading) {
+            reloadKeepsScroll = if (reloadWanted) reloadKeepsScroll && preserveScroll else preserveScroll
+            reloadWanted = true
+            return
+        }
         loading = true
         if (!loadedOnce) status.text = "Loading…"
         loadedOnce = true
@@ -965,7 +975,7 @@ class ChapterListActivity : AppCompatActivity() {
           try {
             val chapters = withContext(Dispatchers.IO) {
                 val order = slug?.let {
-                    try { DownloadStore(this@ChapterListActivity).getChapterOrder(folder, it) } catch (e: Exception) { null }
+                    try { DownloadStore.of(this@ChapterListActivity).getChapterOrder(folder, it) } catch (e: Exception) { null }
                 } ?: emptyMap()
                 /* the provider throws when the persisted grant is gone or a
                    cursor window overflows, and this coroutine has no handler:
@@ -978,9 +988,11 @@ class ChapterListActivity : AppCompatActivity() {
                 showContinue(false)
                 return@launch
             }
+            val shownPictured = pictured
             pictured = chapters.pictured
+            val desc = prefs.getBoolean(descKey, false)
             val ordered = chapters.ordered.let {
-                if (prefs.getBoolean(descKey, false)) it.reversed() else it
+                if (desc) it.reversed() else it
             }
             if (ordered.isEmpty()) {
                 status.text = "None found"
@@ -989,10 +1001,16 @@ class ChapterListActivity : AppCompatActivity() {
                 return@launch
             }
             status.text = if (ordered.size == 1) "1 chapter" else "${ordered.size} chapters"
-            if (!slug.isNullOrEmpty()) {
+            /* Once per open. Every reload swept — including the live refresh
+               every 5 s while this novel downloads — and each sweep is two
+               queries per chapter plus a Slack lookup, uncoalesced, so on a
+               long novel they piled up on top of each other. A different
+               novel recreates this activity (onNewIntent), which resets it. */
+            if (!slug.isNullOrEmpty() && !swept) {
+                swept = true
                 ChapterImages.autoSweep(
                     this@ChapterListActivity, folder, dirName, slug,
-                    chapters.ordered, lifecycleScope,
+                    chapters.ordered,
                 )
             }
             val lastRenderedCount = renderedCount
@@ -1028,19 +1046,52 @@ class ChapterListActivity : AppCompatActivity() {
                number that arrived, visibly jumping every few seconds for
                the length of a download. Shift by how many appeared. */
             val grew = ordered.size - lastRenderedCount
-            val shift = if (grew > 0 && prefs.getBoolean(descKey, false)) grew else 0
+            val shift = if (grew > 0 && desc) grew else 0
 
-            allOrdered = ordered
-            currentPos = newCurrent
             val crumbs = slug?.let { SleepCrumbs.load(prefs, it) }
-            sleepRows = crumbs?.let { (from, to) -> SleepCrumbs.range(ordered, from, to) }
+            val newSleepRows = crumbs?.let { (from, to) -> SleepCrumbs.range(ordered, from, to) }
             val sleepNote = findViewById<TextView>(R.id.sleepNote)
-            if (crumbs != null && sleepRows != null) {
+            if (crumbs != null && newSleepRows != null) {
                 sleepNote.text = SleepCrumbs.note(crumbs.first, crumbs.second)
                 sleepNote.visibility = android.view.View.VISIBLE
             } else {
                 sleepNote.visibility = android.view.View.GONE
             }
+
+            /* A live refresh during a download usually finds nothing new, or
+               chapters added at the end. Rebuilding the adapter for either
+               swapped every row and re-seated the scroll every 5 s — a visible
+               flicker for the length of the download. Every row field getView
+               reads (allOrdered, currentPos, sleepRows, pictured, winStart) is
+               either unchanged here or updated below before any row redraws. */
+            val adapter = listAdapter
+            val sameShape = preserveScroll && adapter != null && allOrdered.isNotEmpty() &&
+                desc == shownNewestFirst && newCurrent == currentPos && newSleepRows == sleepRows
+            if (sameShape && ordered == allOrdered && chapters.pictured == shownPictured) {
+                return@launch
+            }
+            /* Ascending only: newest-first puts new chapters at the top,
+               which moves every index, so that takes the full path. */
+            if (sameShape && !desc && adapter != null &&
+                ChapterListFocus.appended(allOrdered, ordered) > 0
+            ) {
+                /* The window [winStart, winEnd) still names the same rows of
+                   the longer list, so the adapter's labels stay true. */
+                allOrdered = ordered
+                val endBefore = winEnd
+                val nearEnd =
+                    listView.lastVisiblePosition + 1 >= adapter.count - EXPAND_NEAR
+                if (nearEnd && ChapterListFocus.mayGrow(settling)) expandDown(listView)
+                if (winEnd == endBefore && chapters.pictured != shownPictured) {
+                    adapter.notifyDataSetChanged()
+                }
+                return@launch
+            }
+
+            allOrdered = ordered
+            currentPos = newCurrent
+            sleepRows = newSleepRows
+            shownNewestFirst = desc
             /* keepPos is relative to the visible window. When newest-first
                prepends, slide the window by the same shift so the relative
                position still points at the same rows. */
@@ -1065,6 +1116,10 @@ class ChapterListActivity : AppCompatActivity() {
             )
           } finally {
             loading = false
+            if (reloadWanted) {
+                reloadWanted = false
+                load(preserveScroll = reloadKeepsScroll)
+            }
           }
         }
     }

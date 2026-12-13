@@ -1,6 +1,7 @@
 package dev.vtlinh.noveldownloader
 
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONArray
@@ -97,7 +98,7 @@ data class ChapterImage(
     val ord: Int = 0,
 )
 
-class DownloadStore(context: Context) :
+class DownloadStore private constructor(context: Context) :
     SQLiteOpenHelper(context.applicationContext, "downloads.db", null, Schema.VERSION) {
 
     /* Same file the activities use, so a growth stamp written here is the
@@ -106,10 +107,26 @@ class DownloadStore(context: Context) :
 
     companion object {
         private const val RETAIN_MS = 29L * 24 * 60 * 60 * 1000   // Anthropic keeps batch results 29 days
-        /* Process-wide, because every screen builds its own helper over the
-           same database — a per-instance counter would miss the clear the
-           download service just did. Keyed per novel: a single counter meant
-           any chapter saved anywhere in the library invalidated the walk of
+
+        /* One helper for the whole process. Every caller used to build its
+           own — dozens of sites, several per call inside hot helpers — and
+           each was a fresh SQLiteOpenHelper with its own connection that
+           nothing ever closed. Separate connections on one (non-WAL) file can
+           meet as "database is locked", which most callers swallow, so a
+           read or write could quietly fail. The helper holds nothing but
+           the app-wide prefs, so sharing it changes no result. */
+        @Volatile private var shared: DownloadStore? = null
+
+        fun of(context: Context): DownloadStore =
+            shared ?: synchronized(this) {
+                shared ?: DownloadStore(context.applicationContext).also { shared = it }
+            }
+
+        /* Process-wide, not per instance: the helper is shared today, but the
+           download service, the screens and the image helpers all reach this
+           database, and a counter tied to any one helper would miss the clear
+           the download service just did. Keyed per novel: a single counter
+           meant any chapter saved anywhere in the library invalidated the walk of
            the novel you were looking at, so its listing could never be cached
            while any download ran — a full SAF walk of a 7k-file folder every
            five seconds, thrown away each time. */
@@ -122,7 +139,23 @@ class DownloadStore(context: Context) :
            having lived here before. */
         private const val STAMP_POS = -1
 
+        /* The cached folder size and its stamp, forgotten: the next Library
+           pass re-measures the folder. A constant so the statement can run
+           against a real SQLite in SchemaTest without this Android class. */
+        internal const val FORGET_DISK_BYTES_SQL =
+            "UPDATE novels SET disk_bytes=-1, disk_stamp_dir='', disk_stamp_tr='' " +
+                "WHERE folder=? AND slug=?"
+
         private fun epochKey(folder: String, slug: String) = "$folder\u0000$slug"
+
+        /* How many of a novel's cached listing rows are chapters the site's
+           order names. Binds folder, slug. One copy for saveChapterList's
+           disk_count write and chapterListCount, which must count alike —
+           see chapterListCount. */
+        private const val LISTED_COUNT_SQL =
+            "SELECT COUNT(*) FROM chlist c JOIN chapter_order o " +
+                "ON o.folder=c.folder AND o.slug=c.slug AND o.filename=c.name " +
+                "WHERE c.folder=? AND c.slug=? AND c.pos>=0"
     }
 
     /* The statements themselves live in Schema, which has no Android in it, so
@@ -232,13 +265,8 @@ class DownloadStore(context: Context) :
                there made a 700-chapter novel read "0 chapters" after one
                status check, and auto-download re-fetched the whole thing. */
             db.execSQL(
-                "UPDATE novels SET disk_count = CASE WHEN (" +
-                    "SELECT COUNT(*) FROM chlist c JOIN chapter_order o " +
-                    "ON o.folder=c.folder AND o.slug=c.slug AND o.filename=c.name " +
-                    "WHERE c.folder=? AND c.slug=? AND c.pos>=0) > 0 " +
-                    "THEN (SELECT COUNT(*) FROM chlist c JOIN chapter_order o " +
-                    "ON o.folder=c.folder AND o.slug=c.slug AND o.filename=c.name " +
-                    "WHERE c.folder=? AND c.slug=? AND c.pos>=0) " +
+                "UPDATE novels SET disk_count = CASE WHEN (" + LISTED_COUNT_SQL + ") > 0 " +
+                    "THEN (" + LISTED_COUNT_SQL + ") " +
                     "ELSE ? END WHERE folder=? AND slug=?",
                 arrayOf(folder, slug, folder, slug, list.ordered.size, folder, slug),
             )
@@ -277,12 +305,8 @@ class DownloadStore(context: Context) :
            had the Library read "0 chapters" over a full novel and
            auto-download re-fetch all of it. */
         readableDatabase.rawQuery(
-            "SELECT CASE WHEN (SELECT COUNT(*) FROM chlist c JOIN chapter_order o " +
-                "ON o.folder=c.folder AND o.slug=c.slug AND o.filename=c.name " +
-                "WHERE c.folder=? AND c.slug=? AND c.pos>=0) > 0 " +
-                "THEN (SELECT COUNT(*) FROM chlist c JOIN chapter_order o " +
-                "ON o.folder=c.folder AND o.slug=c.slug AND o.filename=c.name " +
-                "WHERE c.folder=? AND c.slug=? AND c.pos>=0) " +
+            "SELECT CASE WHEN (" + LISTED_COUNT_SQL + ") > 0 " +
+                "THEN (" + LISTED_COUNT_SQL + ") " +
                 "ELSE (SELECT COUNT(*) FROM chlist WHERE folder=? AND slug=? AND pos>=0) END",
             arrayOf(folder, slug, folder, slug, folder, slug),
         ).use { c -> if (c.moveToNext()) return c.getInt(0) }
@@ -327,8 +351,14 @@ class DownloadStore(context: Context) :
            database round-trip in which a walk could finish, read the old
            epoch, pass the check and restore exactly what the delete removed. */
         bumpChlistEpoch(folder, slug)
-        writableDatabase.delete("chlist", "folder=? AND slug=?", arrayOf(folder, slug))
-        forgetDiskBytes(folder, slug)
+        dropChapterList(writableDatabase, folder, slug)
+    }
+
+    /* clearChapterList's statements, without the epoch bump, so add can run
+       them inside its own transaction after bumping first itself. */
+    private fun dropChapterList(db: SQLiteDatabase, folder: String, slug: String) {
+        db.delete("chlist", "folder=? AND slug=?", arrayOf(folder, slug))
+        db.execSQL(FORGET_DISK_BYTES_SQL, arrayOf(folder, slug))
     }
 
     /* the compress pass rewrites refs across the whole library */
@@ -504,11 +534,7 @@ class DownloadStore(context: Context) :
     }
 
     fun forgetDiskBytes(folder: String, slug: String) {
-        writableDatabase.execSQL(
-            "UPDATE novels SET disk_bytes=-1, disk_stamp_dir='', disk_stamp_tr='' " +
-                "WHERE folder=? AND slug=?",
-            arrayOf(folder, slug),
-        )
+        writableDatabase.execSQL(FORGET_DISK_BYTES_SQL, arrayOf(folder, slug))
     }
 
     fun forgetDiskBytesForDir(folder: String, dirName: String) {
@@ -560,47 +586,48 @@ class DownloadStore(context: Context) :
         db.execSQL("UPDATE novels SET url=? WHERE folder=? AND slug=?", arrayOf(url, folder, slug))
     }
 
+    private val novelColumns = arrayOf(
+        "slug", "url", "title", "started", "total", "complete", "author", "disk_count",
+        "last_dl", "last_read", "auto_dl", "translate",
+        "resume_page", "resume_url", "resume_before",
+        "alt_names", "genres", "source", "description", "status_label",
+        "tts_lang", "marked_complete", "site_rating",
+    )
+
+    /* One `novels` row read with novelColumns, in that order. */
+    private fun readNovel(c: Cursor): NovelRec {
+        val page = c.getInt(12)
+        return NovelRec(
+            c.getString(0), c.getString(1) ?: "", c.getString(2) ?: "",
+            c.getString(6) ?: "",
+            c.getLong(3), c.getInt(4), c.getInt(5) != 0, c.getInt(7), c.getLong(8),
+            c.getLong(9),
+            autoDownload = c.getInt(10) != 0,
+            /* -1 is "follow the app-wide switch", which is not the
+               same as off — see Schema */
+            translate = c.getInt(11).let { if (it < 0) null else it != 0 },
+            resume = if (page > 0) {
+                Resume.Point(page, c.getString(13) ?: "", c.getInt(14))
+            } else {
+                null
+            },
+            altNames = c.getString(15) ?: "",
+            genres = c.getString(16) ?: "",
+            source = c.getString(17) ?: "",
+            description = c.getString(18) ?: "",
+            statusLabel = c.getString(19) ?: "",
+            ttsLang = Voices.pin(c.getString(20)),
+            markedComplete = c.getInt(21) != 0,
+            siteRating = c.getDouble(22),
+        )
+    }
+
     fun novels(folder: String): List<NovelRec> {
         val out = ArrayList<NovelRec>()
         readableDatabase.query(
-            "novels",
-            arrayOf(
-                "slug", "url", "title", "started", "total", "complete", "author", "disk_count",
-                "last_dl", "last_read", "auto_dl", "translate",
-                "resume_page", "resume_url", "resume_before",
-                "alt_names", "genres", "source", "description", "status_label",
-                "tts_lang", "marked_complete", "site_rating",
-            ),
-            "folder=?", arrayOf(folder), null, null, null,
+            "novels", novelColumns, "folder=?", arrayOf(folder), null, null, null,
         ).use { c ->
-            while (c.moveToNext()) {
-                val page = c.getInt(12)
-                out.add(
-                    NovelRec(
-                        c.getString(0), c.getString(1) ?: "", c.getString(2) ?: "",
-                        c.getString(6) ?: "",
-                        c.getLong(3), c.getInt(4), c.getInt(5) != 0, c.getInt(7), c.getLong(8),
-                        c.getLong(9),
-                        autoDownload = c.getInt(10) != 0,
-                        /* -1 is "follow the app-wide switch", which is not the
-                           same as off — see Schema */
-                        translate = c.getInt(11).let { if (it < 0) null else it != 0 },
-                        resume = if (page > 0) {
-                            Resume.Point(page, c.getString(13) ?: "", c.getInt(14))
-                        } else {
-                            null
-                        },
-                        altNames = c.getString(15) ?: "",
-                        genres = c.getString(16) ?: "",
-                        source = c.getString(17) ?: "",
-                        description = c.getString(18) ?: "",
-                        statusLabel = c.getString(19) ?: "",
-                        ttsLang = Voices.pin(c.getString(20)),
-                        markedComplete = c.getInt(21) != 0,
-                        siteRating = c.getDouble(22),
-                    ),
-                )
-            }
+            while (c.moveToNext()) out.add(readNovel(c))
         }
         return out
     }
@@ -615,11 +642,15 @@ class DownloadStore(context: Context) :
        the user marked "never translate" to the app-wide switch. Ownership
        and the Library's duplicate merge already compare slugs this way; a
        lookup that doesn't is one of the two halves drifting. */
+    /* The exact match is one indexed row — (folder, slug) is the primary
+       key — so the reader open, download start and status save that call
+       this read one row, not every novel's description; only a miss pays
+       for the full scan the normKey match needs. */
     fun novel(folder: String, slug: String): NovelRec? =
-        novels(folder).let { all ->
-            all.firstOrNull { it.slug == slug }
-                ?: all.firstOrNull { Ownership.normKey(it.slug) == Ownership.normKey(slug) }
-        }
+        readableDatabase.query(
+            "novels", novelColumns, "folder=? AND slug=?", arrayOf(folder, slug), null, null, null,
+        ).use { c -> if (c.moveToFirst()) readNovel(c) else null }
+            ?: novels(folder).firstOrNull { Ownership.normKey(it.slug) == Ownership.normKey(slug) }
 
     /* ---- per-novel settings ---- */
 
@@ -811,7 +842,7 @@ class DownloadStore(context: Context) :
         image: String,
         alt: String = "",
     ) {
-        /* A blank alt keeps whatever is already stored — adoptDiskImage
+        /* A blank alt keeps whatever is already stored — keepImage
            rewrites the image path and must not wipe a caption saved from
            Slack. The Slack thread is dropped once the disk path is set:
            the file is the record, and we must not list Slack for it. */
@@ -982,8 +1013,25 @@ class DownloadStore(context: Context) :
         }
     }
 
-    fun clearImageReqs(folder: String, slug: String, chapter: String) {
-        clearChapterSlack(folder, slug, chapter)
+    /* chapterImage and chapterImageAlt for every chapter of a novel
+       that has a picture, in one query: chapter file name to
+       (image, alt). */
+    fun linkedImagesAndAlts(folder: String, slug: String): Map<String, Pair<String, String>> {
+        val out = HashMap<String, Pair<String, String>>()
+        readableDatabase.query(
+            "chapters", arrayOf("filename", "image", "image_alt"),
+            "folder=? AND slug=? AND image<>''",
+            arrayOf(folder, slug),
+            null, null, null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val chapter = c.getString(0).orEmpty()
+                val image = c.getString(1).orEmpty()
+                if (chapter.isEmpty() || image.isEmpty() || chapter in out) continue
+                out[chapter] = image to c.getString(2).orEmpty()
+            }
+        }
+        return out
     }
 
     fun clearChapterImage(folder: String, slug: String, chapter: String) {
@@ -1025,13 +1073,14 @@ class DownloadStore(context: Context) :
         statusLabel: String? = null,
         siteRating: Double? = null,
     ) {
-        val db = writableDatabase
+        /* One UPDATE for every field that is set, not one per field: this
+           runs once per download and per status check. */
+        val cols = ArrayList<String>()
+        val args = ArrayList<Any>()
         fun put(col: String, v: String?) {
             if (!v.isNullOrBlank()) {
-                db.execSQL(
-                    "UPDATE novels SET $col=? WHERE folder=? AND slug=?",
-                    arrayOf(v.trim(), folder, slug),
-                )
+                cols.add("$col=?")
+                args.add(v.trim())
             }
         }
         put("author", author)
@@ -1041,11 +1090,16 @@ class DownloadStore(context: Context) :
         put("description", description)
         put("status_label", statusLabel)
         if (siteRating != null) {
-            db.execSQL(
-                "UPDATE novels SET site_rating=? WHERE folder=? AND slug=?",
-                arrayOf(siteRating.coerceIn(0.0, 10.0), folder, slug),
-            )
+            cols.add("site_rating=?")
+            args.add(siteRating.coerceIn(0.0, 10.0))
         }
+        if (cols.isEmpty()) return
+        args.add(folder)
+        args.add(slug)
+        writableDatabase.execSQL(
+            "UPDATE novels SET ${cols.joinToString(", ")} WHERE folder=? AND slug=?",
+            args.toTypedArray(),
+        )
     }
 
     fun updateNovelCheck(folder: String, slug: String, total: Int, complete: Boolean) {
@@ -1484,16 +1538,29 @@ class DownloadStore(context: Context) :
         /* INSERT OR REPLACE would drop the row and wipe the picture path
            and Slack thread. Insert only what's missing, then update the
            location — the same shape as addAll. */
-        writableDatabase.execSQL(
-            "INSERT OR IGNORE INTO chapters(folder,slug,filename,uri,url) VALUES(?,?,?,?,?)",
-            arrayOf(folder, slug, filename, uri, url),
-        )
-        writableDatabase.execSQL(
-            "UPDATE chapters SET uri=?, url=CASE WHEN ?='' THEN url ELSE ? END " +
-                "WHERE folder=? AND slug=? AND filename=?",
-            arrayOf(uri, url, url, folder, slug, filename),
-        )
-        clearChapterList(folder, slug)   // listing changed
+        /* The listing changed. Bump FIRST and outside the transaction, for
+           the reason clearChapterList states: the epoch has to move before
+           the cached listing is deleted. The four writes then commit once —
+           this runs per saved chapter from up to 50 coroutines, and four
+           autocommits each made a 2,000-chapter download 8,000 commits. */
+        bumpChlistEpoch(folder, slug)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL(
+                "INSERT OR IGNORE INTO chapters(folder,slug,filename,uri,url) VALUES(?,?,?,?,?)",
+                arrayOf(folder, slug, filename, uri, url),
+            )
+            db.execSQL(
+                "UPDATE chapters SET uri=?, url=CASE WHEN ?='' THEN url ELSE ? END " +
+                    "WHERE folder=? AND slug=? AND filename=?",
+                arrayOf(uri, url, url, folder, slug, filename),
+            )
+            dropChapterList(db, folder, slug)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun addAll(folder: String, slug: String, items: List<Pair<String, String>>) {

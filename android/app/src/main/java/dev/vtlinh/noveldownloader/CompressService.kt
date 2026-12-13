@@ -109,14 +109,14 @@ class CompressService : Service() {
                        only empty case left is documents-only (or a query
                        failure, which must not be treated as empty). */
                     val owned = try {
-                        DownloadStore(this@CompressService).ownedDirNames(treeStr)
+                        DownloadStore.of(this@CompressService).ownedDirNames(treeStr)
                     } catch (e: Exception) {
                         /* A failed query is not "no novels". Standing aside
                            keeps the job flag set so the next start retries. */
                         break
                     }
                     val allDirs = try {
-                        Saf.children(cr, treeUri, Saf.rootId(treeUri))
+                        Saf.children(cr, treeUri, Saf.rootId(treeUri), includeSize = false)
                     } catch (e: Exception) {
                         emptyList()
                     }
@@ -141,7 +141,7 @@ class CompressService : Service() {
                             changedAny = true
                             novelsChanged = true
                             try {
-                                DownloadStore(this@CompressService)
+                                DownloadStore.of(this@CompressService)
                                     .forgetDiskBytesForDir(treeStr, d.name)
                             } catch (e: Exception) {}
                         }
@@ -182,7 +182,7 @@ class CompressService : Service() {
                        listings are stale across the library */
                     if (novelsChanged) {
                         try {
-                            DownloadStore(this@CompressService).clearAllChapterLists(treeStr)
+                            DownloadStore.of(this@CompressService).clearAllChapterLists(treeStr)
                         } catch (e: Exception) {}
                     }
                     /* converged: a whole pass changed nothing and the target

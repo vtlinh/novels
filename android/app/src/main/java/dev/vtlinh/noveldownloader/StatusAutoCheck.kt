@@ -59,7 +59,7 @@ object StatusAutoCheck {
     }
 
     private suspend fun runSweep(context: Context, folder: String) {
-        val store = DownloadStore(context)
+        val store = DownloadStore.of(context)
         val engine = DownloadEngine(
             context,
             { line -> DownloadService.appendLog(line) },
@@ -102,9 +102,7 @@ object StatusAutoCheck {
         store: DownloadStore,
         folder: String,
     ): List<NovelCheck.Target> {
-        val garbage = prefs(context)
-            .getStringSet(NovelListActivity.GARBAGE_KEY, emptySet())
-            ?: emptySet()
+        val garbage = Garbage.all(prefs(context))
         val out = ArrayList<NovelCheck.Target>()
         for (rec in store.novels(folder)) {
             val key = Ownership.normKey(rec.slug)
@@ -112,7 +110,7 @@ object StatusAutoCheck {
             if (ImportedBook.isImported(rec.url)) continue
             if (DownloadService.isBusy(key)) continue
             val local = NovelCheck.localCount(store, folder, rec)
-            val done = rec.complete && rec.total > 0 && local == rec.total
+            val done = LibraryRow.settled(rec.complete, rec.total, local)
             if (done && store.chapterOrderCount(folder, rec.slug) > 0) continue
             val display = Extractor.stripAuthor(
                 store.getTitle(folder, rec.slug) ?: rec.title.ifEmpty { rec.slug },

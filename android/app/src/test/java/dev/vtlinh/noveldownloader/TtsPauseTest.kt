@@ -1,8 +1,6 @@
 package dev.vtlinh.noveldownloader
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /* Which pause a gap between two spoken sentences asks for, and how the
@@ -32,14 +30,6 @@ class TtsPauseTest {
     fun `a chapter separator is the chapter pause, not the paragraph one`() {
         assertEquals(TtsPause.Level.CHAPTER, TtsPause.level("\n\n⁂\n\n", crossesChapter = false))
         assertEquals(TtsPause.Level.CHAPTER, TtsPause.level("\n", crossesChapter = true))
-    }
-
-    @Test
-    fun `a chapter start between the two sentences is a chapter crossing`() {
-        assertTrue(TtsPause.crossesChapter(98, 105, listOf(0, 105)))
-        assertFalse(TtsPause.crossesChapter(98, 105, listOf(0)))
-        assertFalse("the chapter we are already in is not a crossing", TtsPause.crossesChapter(10, 40, listOf(0)))
-        assertFalse("a later chapter is not this gap", TtsPause.crossesChapter(10, 40, listOf(0, 200)))
     }
 
     @Test

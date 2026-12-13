@@ -8,8 +8,9 @@ import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -69,25 +70,18 @@ object ChapterImages {
     private const val AUTO_LAST_KEY = "autoImageLastAt"
     private val inflight = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val autoLock = Any()
+    private val requestLocks = KeyedLocks()
     /* Polls and auto posts must outlive the chapter list: opening the
        reader finishes that screen and would cancel a lifecycle-scoped
        wait. The process-wide loop owns each look; this scope is only
        the short adopt-on-open pass. */
     private val work = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    /* One novel the auto pass can post for. lastRead is 0 if the
-       reader has never opened it — those sit after every book that
-       has been read. */
-    data class AutoNovel(
-        val slug: String,
-        val lastRead: Long,
-        val from: Int,
-        val every: Int,
-        val chapters: List<String> = emptyList(),
-        val last: Int = 0,
-    )
-
-    data class AutoPick(val slug: String, val chapter: String)
+    /* Cuts the loop's sleep short. The sleep is up to a day long, and
+       turning automatic pictures on while it ran did nothing until it
+       ended, though Settings says the first picture is asked for right
+       away. Waking early cannot post early: the pass still checks the
+       gap since the last automatic post. */
+    private val wake = Channel<Unit>(Channel.CONFLATED)
 
     /* A finished novel always gets pictures for its ending, whatever
        Every / Starting from say. */
@@ -207,22 +201,6 @@ object ChapterImages {
         return null
     }
 
-    /* First due chapter across novels already in last-read order.
-       A novel whose next due chapter is not downloaded yet is
-       skipped until that file arrives. */
-    fun nextAuto(
-        novels: List<AutoNovel>,
-        skip: (slug: String, chapter: String) -> Boolean,
-    ): AutoPick? {
-        for (novel in byLastRead(novels, { it.lastRead }, { it.slug })) {
-            val chapter = nextDueName(novel.chapters, novel.from, novel.every, novel.last) { ch ->
-                skip(novel.slug, ch)
-            } ?: continue
-            return AutoPick(novel.slug, chapter)
-        }
-        return null
-    }
-
     private fun log(msg: String) {
         DownloadService.appendLog("image: $msg")
     }
@@ -337,7 +315,6 @@ object ChapterImages {
     fun autoEnabledKey(slug: String) = "autoImage:$slug"
     fun autoEveryKey(slug: String) = "autoImageEvery:$slug"
     fun autoFromKey(slug: String) = "autoImageFrom:$slug"
-    fun autoLastKey() = AUTO_LAST_KEY
 
     fun clampGapMinutes(minutes: Int): Int =
         minutes.coerceIn(AUTO_GAP_MINUTES_MIN, AUTO_GAP_MINUTES_MAX)
@@ -390,11 +367,13 @@ object ChapterImages {
 
     fun setAuto(ctx: Context, slug: String, enabled: Boolean, every: Int, from: Int) {
         if (slug.isEmpty()) return
+        val wasOn = autoEnabled(ctx, slug)
         ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
             .putBoolean(autoEnabledKey(slug), enabled)
             .putInt(autoEveryKey(slug), every.coerceAtLeast(1))
             .putInt(autoFromKey(slug), from.coerceAtLeast(0))
             .commit()
+        if (enabled && !wasOn) wake.trySend(Unit)
         if (enabled) ImageService.start(ctx) else ImageService.startIfNeeded(ctx)
     }
 
@@ -480,6 +459,8 @@ object ChapterImages {
         readingOnly: Boolean = false,
         gapMinutes: Int = AUTO_GAP_MINUTES_DEFAULT,
     ) {
+        val wasOn = globalEnabled(ctx) || readingOnly(ctx)
+        val oldGap = globalGapMinutes(ctx)
         ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
             .putBoolean(GLOBAL_ON_KEY, enabled)
             .putInt(GLOBAL_EVERY_KEY, every.coerceAtLeast(1))
@@ -489,6 +470,10 @@ object ChapterImages {
             .putBoolean(GLOBAL_READING_KEY, readingOnly)
             .putInt(GLOBAL_GAP_MINUTES_KEY, clampGapMinutes(gapMinutes))
             .commit()
+        /* The loop's sleep is measured from the gap, so a new gap
+           wakes it to measure again. */
+        val nowOn = enabled || readingOnly
+        if ((nowOn && !wasOn) || clampGapMinutes(gapMinutes) != oldGap) wake.trySend(Unit)
         if (enabled || readingOnly) ImageService.start(ctx) else ImageService.startIfNeeded(ctx)
     }
 
@@ -525,7 +510,7 @@ object ChapterImages {
         val folder = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
             .getString("tree", "") ?: ""
         if (folder.isEmpty()) return emptyMap()
-        val recs = try { DownloadStore(ctx).novels(folder) } catch (e: Exception) { emptyList() }
+        val recs = try { DownloadStore.of(ctx).novels(folder) } catch (e: Exception) { emptyList() }
         return recs.associate { it.slug to it.lastRead }
     }
 
@@ -547,20 +532,20 @@ object ChapterImages {
             globalFrom = globalFrom(ctx),
         )
 
-    private fun slackReady(ctx: Context): Boolean {
-        val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-        val token = (prefs.getString("slackBotToken", "") ?: "").trim()
-        val channel = (prefs.getString("slackChannelId", "") ?: "").trim()
-        return token.isNotEmpty() && channel.isNotEmpty()
-    }
-
-    private fun slackPoster(ctx: Context): SlackPoster? {
+    /* The Slack bot token and channel from Settings, trimmed; null
+       when either is missing. */
+    fun slackCredentials(ctx: Context): Pair<String, String>? {
         val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
         val token = (prefs.getString("slackBotToken", "") ?: "").trim()
         val channel = (prefs.getString("slackChannelId", "") ?: "").trim()
         if (token.isEmpty() || channel.isEmpty()) return null
-        return SlackPoster(token, channel)
+        return token to channel
     }
+
+    private fun slackReady(ctx: Context): Boolean = slackCredentials(ctx) != null
+
+    private fun slackPoster(ctx: Context): SlackPoster? =
+        slackCredentials(ctx)?.let { (token, channel) -> SlackPoster(token, channel) }
 
     /* One Slack history + files.list, then match every missing chapter
        against that catalog. Saves any png already there so later
@@ -573,11 +558,12 @@ object ChapterImages {
         slug: String,
         chapters: List<String>,
     ) {
-        val store = DownloadStore(ctx)
+        val store = DownloadStore.of(ctx)
+        val novel = NovelChapters(ctx, folder, dirName, slug)
         val looks = mutableListOf<Triple<String, String, List<String>>>()
         for (chapter in chapters.distinct()) {
             if (chapter.isEmpty()) continue
-            val onDisk = adoptDiskImage(ctx, folder, dirName, slug, chapter) != null
+            val onDisk = linkedImage(ctx, folder, slug, chapter) != null
             if (onDisk && !needsAltRefresh(true, linkedAlt(ctx, folder, slug, chapter))) continue
             val reqs = try { store.imageReqs(folder, slug, chapter) } catch (e: Exception) {
                 emptyList()
@@ -586,7 +572,7 @@ object ChapterImages {
                 ""
             }
             val hash = reqs.firstOrNull { it.hash.isNotEmpty() }?.hash
-                ?: chapterText(ctx, folder, dirName, slug, chapter)?.let { Scenes.contentHash(it) }
+                ?: novel.text(chapter)?.let { Scenes.contentHash(it) }
                 ?: continue
             looks.add(
                 Triple(
@@ -650,6 +636,32 @@ object ChapterImages {
             .putLong(AUTO_LAST_KEY, at).apply()
     }
 
+    /* Chapters with a saved picture and no caption, in `chapters`'
+       order — worth a Slack look for the description. One query for
+       the whole novel, not two per chapter. */
+    private fun blankCaptions(
+        ctx: Context,
+        folder: String,
+        slug: String,
+        chapters: List<String>,
+    ): List<String> {
+        if (folder.isEmpty() || slug.isEmpty()) return emptyList()
+        val linked = try { DownloadStore.of(ctx).linkedImagesAndAlts(folder, slug) } catch (e: Exception) {
+            emptyMap()
+        }
+        return blankCaptions(chapters, linked)
+    }
+
+    /* `linked` is chapter file name to (image, alt), rows with an
+       image only. */
+    fun blankCaptions(
+        chapters: List<String>,
+        linked: Map<String, Pair<String, String>>,
+    ): List<String> = chapters.filter { ch ->
+        val row = linked[ch]
+        ch.isNotEmpty() && row != null && needsAltRefresh(true, row.second)
+    }
+
     /* Opening a novel (list or reader) asks Slack for pictures that
        are already there, including a description on a png we already
        saved with a blank caption. Auto-generate itself runs in this
@@ -662,7 +674,6 @@ object ChapterImages {
         dirName: String,
         slug: String,
         chapters: List<String>,
-        scope: CoroutineScope,
     ) {
         if (slug.isEmpty() || folder.isEmpty() || dirName.isEmpty()) return
         if (!slackReady(ctx)) return
@@ -671,7 +682,7 @@ object ChapterImages {
         val from = cadence.from
         val app = ctx.applicationContext
         work.launch {
-            val rec = try { DownloadStore(app).novel(folder, slug) } catch (e: Exception) { null }
+            val rec = try { DownloadStore.of(app).novel(folder, slug) } catch (e: Exception) { null }
             val autoOn = autoOnFor(app, slug, rec?.siteRating ?: -1.0)
             slackPoster(app)?.let { slack ->
                 val dueCh = if (autoOn) {
@@ -679,11 +690,10 @@ object ChapterImages {
                 } else {
                     emptyList()
                 }
-                val blankAlt = chapters.filter { ch ->
-                    linkedImage(app, folder, slug, ch) != null &&
-                        needsAltRefresh(true, linkedAlt(app, folder, slug, ch))
-                }
-                adoptFromSlack(app, slack, folder, dirName, slug, (dueCh + blankAlt).distinct())
+                adoptFromSlack(
+                    app, slack, folder, dirName, slug,
+                    (dueCh + blankCaptions(app, folder, slug, chapters)).distinct(),
+                )
             }
             ImageService.startIfNeeded(app)
         }
@@ -696,7 +706,7 @@ object ChapterImages {
        to post or fetch is the end of this run. */
     fun hasBackgroundWork(ctx: Context): Boolean {
         if (!slackReady(ctx)) return false
-        val store = try { DownloadStore(ctx) } catch (e: Exception) { return false }
+        val store = try { DownloadStore.of(ctx) } catch (e: Exception) { return false }
         val waiting = try { store.waitingImageReqs() } catch (e: Exception) { emptyList() }
         if (waiting.isNotEmpty()) return true
         val folder = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
@@ -717,6 +727,9 @@ object ChapterImages {
        and sitting on it delayed every later request. */
     suspend fun runBackground(ctx: Context) {
         val app = ctx.applicationContext
+        /* A wake sent while no loop was asleep is spent: this run
+           starts with a pass anyway. */
+        wake.tryReceive()
         while (true) {
             if (!slackReady(app)) return
             report("Saving chapter pictures that Slack already finished")
@@ -729,7 +742,7 @@ object ChapterImages {
             )
             if (wait <= 0L) return
             report("Waiting ${waitLabel(wait)} before making the next picture")
-            delay(wait)
+            withTimeoutOrNull(wait) { wake.receive() }
         }
     }
 
@@ -742,13 +755,9 @@ object ChapterImages {
             if (chapters.isEmpty()) continue
             slack?.let {
                 val dueCh = dueChapters(chapters, novel.from, novel.every, novel.last)
-                val blankAlt = chapters.filter { ch ->
-                    linkedImage(app, novel.folder, novel.slug, ch) != null &&
-                        needsAltRefresh(true, linkedAlt(app, novel.folder, novel.slug, ch))
-                }
                 adoptFromSlack(
                     app, it, novel.folder, novel.dirName, novel.slug,
-                    (dueCh + blankAlt).distinct(),
+                    (dueCh + blankCaptions(app, novel.folder, novel.slug, chapters)).distinct(),
                 )
             }
             if (autoTakeOne(
@@ -776,7 +785,7 @@ object ChapterImages {
         val folder = app.getSharedPreferences("app", Context.MODE_PRIVATE)
             .getString("tree", "") ?: ""
         if (folder.isEmpty()) return emptyList()
-        val store = try { DownloadStore(app) } catch (e: Exception) { return emptyList() }
+        val store = try { DownloadStore.of(app) } catch (e: Exception) { return emptyList() }
         val recs = try { store.novels(folder) } catch (e: Exception) { return emptyList() }
         val prefs = app.getSharedPreferences("app", Context.MODE_PRIVATE)
         val globalOn = globalEnabled(app)
@@ -822,7 +831,7 @@ object ChapterImages {
         dirName: String,
         slug: String,
     ): List<String> {
-        val order = try { DownloadStore(app).getChapterOrder(folder, slug) } catch (e: Exception) {
+        val order = try { DownloadStore.of(app).getChapterOrder(folder, slug) } catch (e: Exception) {
             emptyMap()
         }
         val ch = try {
@@ -845,7 +854,7 @@ object ChapterImages {
         last: Int,
     ): Boolean {
         val chapter = nextDueName(chapters, from, every, last) { ch ->
-            if (hasLocalImage(app, folder, dirName, ch, slug)) return@nextDueName true
+            if (hasLocalImage(app, folder, ch, slug)) return@nextDueName true
             if (alreadyRequested(app, folder, dirName, slug, ch)) {
                 markAutoTried(app, slug, ch)
                 return@nextDueName true
@@ -868,12 +877,38 @@ object ChapterImages {
             }
             markAutoLast(app)
         }
-        markAutoTried(app, slug, chapter)
         report("${describe(dirName, chapter)} — asking Slack to make a picture")
-        try {
-            request(app, folder, dirName, slug, chapter, wait = false)
+        val failure = try {
+            request(app, folder, dirName, slug, chapter, wait = false).exceptionOrNull()
         } catch (e: Exception) {
             report("${describe(dirName, chapter)} — could not ask Slack (${e.message})")
+            e
+        }
+        if (autoAttemptSpent(failure)) markAutoTried(app, slug, chapter)
+        return true
+    }
+
+    /* Whether an automatic attempt used up that chapter's one try.
+       Not when Slack could not be reached at all: the tried mark is
+       never cleared, so a pass that woke while the phone was offline
+       spent the chapter for good, and every later offline pass spent
+       the next one. Such a chapter is simply tried again one gap
+       later. Everything else is spent, an IOException included:
+       "This chapter is empty." and Slack's own errors are IOExceptions
+       too, and leaving those untried would block the queue on one
+       chapter for ever. */
+    fun autoAttemptSpent(failure: Throwable?): Boolean {
+        var e = failure
+        var depth = 0
+        while (e != null && depth < 8) {
+            if (e is java.net.UnknownHostException ||
+                e is java.net.ConnectException ||
+                e is java.net.NoRouteToHostException ||
+                e is java.net.SocketTimeoutException ||
+                e is javax.net.ssl.SSLException
+            ) return false
+            e = e.cause?.takeIf { it !== e }
+            depth++
         }
         return true
     }
@@ -905,7 +940,7 @@ object ChapterImages {
             return ImageAction.GENERATE
         }
         importLegacyWaits(ctx)
-        val store = DownloadStore(ctx)
+        val store = DownloadStore.of(ctx)
         return imageAction(
             hasImage = linkedImage(ctx, folder, slug, chapter) != null,
             hasReq = store.chapterSlack(folder, slug, chapter).isNotEmpty() ||
@@ -926,9 +961,6 @@ object ChapterImages {
         return imageAction(ctx, folder, dirName, slug, chapter) != ImageAction.GENERATE
     }
 
-    fun lockGenerate(hasImage: Boolean, hasReq: Boolean): Boolean =
-        imageAction(hasImage, hasReq) != ImageAction.GENERATE
-
     /* A chapter that already has a Slack {hash}.txt must not get another.
        "No png downloaded" is not "nothing posted" — Chapter 374 posted
        the same hash twice after files.list missed the first upload. */
@@ -944,7 +976,7 @@ object ChapterImages {
         threadTs: String?,
         startedAt: Long = System.currentTimeMillis(),
     ) {
-        DownloadStore(ctx).rememberImageReq(
+        DownloadStore.of(ctx).rememberImageReq(
             folder, slug, chapter, hash, threadTs.orEmpty(), startedAt,
         )
     }
@@ -958,11 +990,9 @@ object ChapterImages {
         postIfMissing: Boolean = true,
         wait: Boolean = true,
     ): Result<Boolean> {
-        val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-        val token = (prefs.getString("slackBotToken", "") ?: "").trim()
-        val channel = (prefs.getString("slackChannelId", "") ?: "").trim()
+        val (token, channel) = slackCredentials(ctx) ?: ("" to "")
         importLegacyWaits(ctx)
-        val store = DownloadStore(ctx)
+        val store = DownloadStore.of(ctx)
         val where = describe(dirName, chapter)
         return try {
             val onDisk = linkedImage(ctx, folder, slug, chapter) != null
@@ -975,55 +1005,72 @@ object ChapterImages {
                 return Result.failure(IOException("Set Slack in Settings."))
             }
             val slack = SlackPoster(token, channel)
-            val reqs = store.imageReqs(folder, slug, chapter)
-            val threads = storedThreads(
-                store.chapterSlack(folder, slug, chapter),
-                reqs.map { it.threadTs },
-            )
-            val text = chapterText(ctx, folder, dirName, slug, chapter)
-            if (text == null) {
-                report("$where — could not read this chapter")
-                return Result.failure(IOException("Could not read this chapter."))
-            }
-            if (text.isEmpty()) {
-                report("$where — this chapter is empty")
-                return Result.failure(IOException("This chapter is empty."))
-            }
-            var hash = reqs.firstOrNull { it.hash.isNotEmpty() }?.hash
-                ?: Scenes.contentHash(text)
-            report("$where — checking Slack for a picture already made")
-            val found = slack.findExisting(hash, threads)
-            deniedLook(dirName, chapter, found)?.let { return it }
-            if (found.png != null) {
-                keepImage(ctx, folder, dirName, slug, chapter, found.png, found.alt)
-                return Result.success(true)
-            }
-            if (onDisk) {
-                report("$where — already on this phone")
-                return Result.success(true)
-            }
-            if (dropSlackIfGone(ctx, folder, slug, chapter, found)) {
-                report("$where — Slack no longer has this chapter posted")
-            }
-            if (!found.knownThreadsGone) {
-                for (ts in found.threads) {
-                    if (ts.isNotEmpty()) markRequested(ctx, folder, slug, chapter, hash, ts)
+            /* From the first read of the request rows to the row a post
+               writes, one caller per chapter. The Generate button and
+               the automatic pass both ran this at once on the same
+               chapter, both read "nothing posted", and both posted:
+               one picture paid for twice. With the lock, the second
+               caller reads the first one's row and takes the "already
+               asked" path. The minutes-long wait for the png, and the
+               last look, stay outside it. */
+            var lastLookThreads: Collection<String>? = null
+            val hash = requestLocks.withLock("$folder\u0000$slug\u0000$chapter") {
+                val reqs = store.imageReqs(folder, slug, chapter)
+                val threads = storedThreads(
+                    store.chapterSlack(folder, slug, chapter),
+                    reqs.map { it.threadTs },
+                )
+                val text = chapterText(ctx, folder, dirName, slug, chapter)
+                if (text == null) {
+                    report("$where — could not read this chapter")
+                    return Result.failure(IOException("Could not read this chapter."))
                 }
-            }
-            val posted = threads.isNotEmpty() || found.threads.isNotEmpty()
-            if (posted && SlackPoster.lookTopLevelMissing(found)) {
-                return lastLook(ctx, slack, folder, dirName, slug, chapter, hash, threads + found.threads)
-            }
-            val live = store.imageReqs(folder, slug, chapter).filter { !expired(it.startedAt) }
-            if (live.isEmpty()) {
-                if (!shouldPost(postIfMissing, posted)) {
-                    report("$where — Slack already has this chapter posted — checking one last time")
-                    return lastLook(ctx, slack, folder, dirName, slug, chapter, hash, threads + found.threads)
+                if (text.isEmpty()) {
+                    report("$where — this chapter is empty")
+                    return Result.failure(IOException("This chapter is empty."))
                 }
-                report("$where — asking Slack to make a picture")
-                val post = slack.postChapter(text)
-                hash = post.hash
-                markRequested(ctx, folder, slug, chapter, hash, post.threadTs)
+                var reqHash = reqs.firstOrNull { it.hash.isNotEmpty() }?.hash
+                    ?: Scenes.contentHash(text)
+                report("$where — checking Slack for a picture already made")
+                val found = slack.findExisting(reqHash, threads)
+                deniedLook(dirName, chapter, found)?.let { return it }
+                if (found.png != null) {
+                    keepImage(ctx, folder, dirName, slug, chapter, found.png, found.alt)
+                    return Result.success(true)
+                }
+                if (onDisk) {
+                    report("$where — already on this phone")
+                    return Result.success(true)
+                }
+                if (dropSlackIfGone(ctx, folder, slug, chapter, found)) {
+                    report("$where — Slack no longer has this chapter posted")
+                }
+                if (!found.knownThreadsGone) {
+                    for (ts in found.threads) {
+                        if (ts.isNotEmpty()) markRequested(ctx, folder, slug, chapter, reqHash, ts)
+                    }
+                }
+                val posted = threads.isNotEmpty() || found.threads.isNotEmpty()
+                if (posted && SlackPoster.lookTopLevelMissing(found)) {
+                    lastLookThreads = threads + found.threads
+                    return@withLock reqHash
+                }
+                val live = store.imageReqs(folder, slug, chapter).filter { !expired(it.startedAt) }
+                if (live.isEmpty()) {
+                    if (!shouldPost(postIfMissing, posted)) {
+                        report("$where — Slack already has this chapter posted — checking one last time")
+                        lastLookThreads = threads + found.threads
+                        return@withLock reqHash
+                    }
+                    report("$where — asking Slack to make a picture")
+                    val post = slack.postChapter(text)
+                    reqHash = post.hash
+                    markRequested(ctx, folder, slug, chapter, reqHash, post.threadTs)
+                }
+                reqHash
+            }
+            lastLookThreads?.let {
+                return lastLook(ctx, slack, folder, dirName, slug, chapter, hash, it)
             }
             val all = store.imageReqs(folder, slug, chapter)
             val poll = all.map { it.threadTs }.filter { it.isNotEmpty() }
@@ -1068,16 +1115,12 @@ object ChapterImages {
         }
     }
 
-    fun resumeWaiting(ctx: Context, scope: CoroutineScope) {
-        ImageService.startIfNeeded(ctx)
-    }
-
     /* Waiting downloads first, novels last-read first, then the next
        auto post. Called from the loop so a backgrounded listen still
        finishes a png that landed after we left. */
     private fun resumeWaitingNow(ctx: Context) {
         importLegacyWaits(ctx)
-        val store = DownloadStore(ctx)
+        val store = DownloadStore.of(ctx)
         val waiting = try { store.waitingImageReqs() } catch (e: Exception) { emptyList() }
         if (waiting.isEmpty()) return
         val app = ctx.applicationContext
@@ -1096,13 +1139,20 @@ object ChapterImages {
             if (ordered.size == 1) "Finishing 1 picture Slack already started"
             else "Finishing ${ordered.size} pictures Slack already started",
         )
+        /* Each waiting novel's folder, looked up once for both
+           walks below. */
+        val dirs = HashMap<Pair<String, String>, Result<Pair<String, String>?>>()
+        fun resumeDir(folder: String, slug: String): Result<Pair<String, String>?> =
+            dirs.getOrPut(folder to slug) {
+                try { Result.success(store.imageResumeDir(folder, slug)) } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
         slackPoster(app)?.let { slack ->
             val byNovel = linkedMapOf<String, MutableList<String>>()
             val loc = mutableMapOf<String, Triple<String, String, String>>()
             for (w in ordered) {
-                val found = try { store.imageResumeDir(w.folder, w.slug) } catch (e: Exception) {
-                    null
-                } ?: continue
+                val found = resumeDir(w.folder, w.slug).getOrNull() ?: continue
                 val (folder, dir) = found
                 val key = "${folder}\u0000${w.slug}\u0000${dir}"
                 loc[key] = Triple(folder, dir, w.slug)
@@ -1117,7 +1167,7 @@ object ChapterImages {
         for (w in ordered) {
             val key = "${w.folder}\u0000${w.slug}\u0000${w.chapter}"
             if (!seen.add(key)) continue
-            val found = try { store.imageResumeDir(w.folder, w.slug) } catch (e: Exception) {
+            val found = resumeDir(w.folder, w.slug).getOrElse { e ->
                 report("${w.chapter} — could not find this novel's folder (${e.message})")
                 null
             }
@@ -1141,7 +1191,7 @@ object ChapterImages {
         val raw = prefs.getString(WAIT_KEY, "") ?: ""
         if (raw.isEmpty()) return
         val arr = try { JSONArray(raw.ifEmpty { "[]" }) } catch (e: Exception) { JSONArray() }
-        val store = DownloadStore(ctx)
+        val store = DownloadStore.of(ctx)
         for (i in 0 until arr.length()) {
             val w = arr.optJSONObject(i) ?: continue
             val folder = w.optString("folder")
@@ -1167,9 +1217,7 @@ object ChapterImages {
         slug: String,
         chapter: String,
     ): Result<Boolean> {
-        val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-        val token = (prefs.getString("slackBotToken", "") ?: "").trim()
-        val channel = (prefs.getString("slackChannelId", "") ?: "").trim()
+        val (token, channel) = slackCredentials(ctx) ?: ("" to "")
         importLegacyWaits(ctx)
         val where = describe(dirName, chapter)
         report("$where — checking Slack again")
@@ -1182,7 +1230,7 @@ object ChapterImages {
             report("$where — Slack is not set in Settings")
             return Result.failure(IOException("Set Slack in Settings."))
         }
-        val store = DownloadStore(ctx)
+        val store = DownloadStore.of(ctx)
         val reqs = store.imageReqs(folder, slug, chapter)
         val threads = storedThreads(
             store.chapterSlack(folder, slug, chapter),
@@ -1259,7 +1307,7 @@ object ChapterImages {
         }
         val gone = SlackPoster.lookTopLevelMissing(found)
         val missing = SlackPoster.lookMissing(found.png, found.readError)
-        val store = DownloadStore(ctx)
+        val store = DownloadStore.of(ctx)
         val started = store.imageReqs(folder, slug, chapter)
             .minOfOrNull { it.startedAt } ?: 0L
         if (gone || (missing && expired(started))) {
@@ -1288,18 +1336,37 @@ object ChapterImages {
         dirName: String,
         slug: String,
         chapter: String,
-    ): String? {
-        val treeUri = Uri.parse(folder)
-        val store = DownloadStore(ctx)
-        val order = try { store.getChapterOrder(folder, slug) } catch (e: Exception) { emptyMap() }
-        val ch = try {
-            ChapterListActivity.chapterNames(ctx, treeUri, dirName, order, slug)
-        } catch (e: Exception) { null } ?: return null
-        val ref = ch.translated[chapter] ?: ch.source[chapter] ?: return null
-        return try {
-            if (Zips.isGzRef(ref)) Zips.readGz(ctx.contentResolver, treeUri, Zips.gzDocId(ref))
-            else Saf.readText(ctx.contentResolver, treeUri, ref)
-        } catch (e: Exception) { null }
+    ): String? = NovelChapters(ctx, folder, dirName, slug).text(chapter)
+
+    /* One novel's chapter files, listed once on the first text() and
+       reused after. A loop over a novel's chapters used to resolve
+       the site order and the whole listing again for every chapter
+       it asked about — thousands of reads per pass on a long book.
+       Build one per novel per loop; a loop that writes chapter files
+       the listing would then include must not reuse one. */
+    private class NovelChapters(
+        private val ctx: Context,
+        private val folder: String,
+        private val dirName: String,
+        private val slug: String,
+    ) {
+        private val treeUri = Uri.parse(folder)
+        private val names by lazy {
+            val store = DownloadStore.of(ctx)
+            val order = try { store.getChapterOrder(folder, slug) } catch (e: Exception) { emptyMap() }
+            try {
+                ChapterListActivity.chapterNames(ctx, treeUri, dirName, order, slug)
+            } catch (e: Exception) { null }
+        }
+
+        fun text(chapter: String): String? {
+            val ch = names ?: return null
+            val ref = ch.translated[chapter] ?: ch.source[chapter] ?: return null
+            return try {
+                if (Zips.isGzRef(ref)) Zips.readGz(ctx.contentResolver, treeUri, Zips.gzDocId(ref))
+                else Saf.readText(ctx.contentResolver, treeUri, ref)
+            } catch (e: Exception) { null }
+        }
     }
 
     data class Saved(
@@ -1401,7 +1468,7 @@ object ChapterImages {
     fun picturedChapters(ctx: Context, folder: String, slug: String): Set<String> {
         if (folder.isEmpty() || slug.isEmpty()) return emptySet()
         return try {
-            picturedChapters(DownloadStore(ctx).chapterImages(folder, slug))
+            picturedChapters(DownloadStore.of(ctx).chapterImages(folder, slug))
         } catch (e: Exception) {
             emptySet()
         }
@@ -1419,7 +1486,7 @@ object ChapterImages {
         if (folder.isEmpty() || dirName.isEmpty() || slug.isEmpty()) return emptyList()
         val tree = Uri.parse(folder)
         val rootId = Saf.rootId(tree)
-        val rows = try { DownloadStore(ctx).chapterImages(folder, slug) } catch (e: Exception) {
+        val rows = try { DownloadStore.of(ctx).chapterImages(folder, slug) } catch (e: Exception) {
             emptyList()
         }
         val out = mutableListOf<Saved>()
@@ -1463,7 +1530,7 @@ object ChapterImages {
             return emptyMap()
         }
         val treeUri = Uri.parse(folder)
-        val store = DownloadStore(ctx)
+        val store = DownloadStore.of(ctx)
         val order = try { store.getChapterOrder(folder, slug) } catch (e: Exception) { emptyMap() }
         val ch = try {
             ChapterListActivity.chapterNames(ctx, treeUri, dirName, order, slug)
@@ -1532,111 +1599,9 @@ object ChapterImages {
     fun startImageChapter(pictured: List<String>, from: String): String? =
         startImageChapter(pictured, pictured, from)
 
-    /* A row above the picture we opened grew as it loaded.
-       Shift the list by that extra height so the opened picture
-       stays where it was. Growth below it does not move the view. */
-    fun scrollShiftWhenAboveGrows(
-        aboveStart: Boolean,
-        oldHeight: Int,
-        newHeight: Int,
-    ): Int = if (aboveStart) newHeight - oldHeight else 0
-
-    /* The picture list starts with a few neighbours, then adds more
-       when the reader reaches the first or last one on screen. */
-    const val GALLERY_BEFORE = 2
-    const val GALLERY_AFTER = 2
+    /* How many pictures the picture list lays out ahead of the
+       screen. */
     const val GALLERY_BATCH = 5
-
-    data class GallerySpan(val low: Int, val high: Int) {
-        val isEmpty: Boolean get() = low > high
-    }
-
-    fun galleryOpenWindow(
-        start: Int,
-        size: Int,
-        before: Int = GALLERY_BEFORE,
-        after: Int = GALLERY_AFTER,
-    ): GallerySpan {
-        if (size <= 0 || start !in 0 until size) return GallerySpan(1, 0)
-        return GallerySpan(
-            (start - before).coerceAtLeast(0),
-            (start + after).coerceAtMost(size - 1),
-        )
-    }
-
-    fun galleryExtendUp(low: Int, batch: Int = GALLERY_BATCH): GallerySpan {
-        if (low <= 0 || batch < 1) return GallerySpan(1, 0)
-        return GallerySpan((low - batch).coerceAtLeast(0), low - 1)
-    }
-
-    fun galleryExtendDown(
-        high: Int,
-        size: Int,
-        batch: Int = GALLERY_BATCH,
-    ): GallerySpan {
-        if (batch < 1 || size <= 0 || high >= size - 1) return GallerySpan(1, 0)
-        return GallerySpan(high + 1, (high + batch).coerceAtMost(size - 1))
-    }
-
-    fun galleryShouldExtendUp(low: Int, atListTop: Boolean): Boolean =
-        low > 0 && atListTop
-
-    fun galleryShouldExtendDown(
-        high: Int,
-        size: Int,
-        atListBottom: Boolean,
-    ): Boolean = size > 0 && high < size - 1 && atListBottom
-
-    /* Load more only after the reader has actually reached the
-       end of what is already on the list — not as soon as the
-       first or last picture peeks into view. */
-    fun galleryAtListTop(scrollY: Int, slop: Int = 0): Boolean =
-        scrollY <= slop.coerceAtLeast(0)
-
-    fun galleryAtListBottom(
-        scrollY: Int,
-        viewH: Int,
-        contentH: Int,
-        slop: Int = 0,
-    ): Boolean {
-        if (viewH <= 0) return false
-        if (contentH <= viewH) return true
-        return scrollY + viewH >= contentH - slop.coerceAtLeast(0)
-    }
-
-    fun galleryRowOnScreen(
-        rowTop: Int,
-        rowBottom: Int,
-        scrollY: Int,
-        viewH: Int,
-    ): Boolean {
-        if (viewH <= 0 || rowBottom <= rowTop) return false
-        return rowBottom > scrollY && rowTop < scrollY + viewH
-    }
-
-    /* New rows inserted above must push the list down by their
-       height so the picture that was on screen stays put. */
-    fun galleryPrependShift(addedHeight: Int): Int = addedHeight.coerceAtLeast(0)
-
-    fun galleryScrollAfterPrepend(oldY: Int, addedH: Int): Int =
-        (oldY + addedH.coerceAtLeast(0)).coerceAtLeast(0)
-
-    /* How far the kept row sits from the top of the viewport.
-       After new rows land above it, scroll so that distance
-       is unchanged. */
-    fun galleryFromTop(anchorTop: Int, scrollY: Int): Int = anchorTop - scrollY
-
-    fun galleryAnchorScrollY(anchorTop: Int, fromTop: Int): Int =
-        (anchorTop - fromTop).coerceAtLeast(0)
-
-    /* Inserting above shifts every later row. Do not do that
-       while a finger is down or the list is still sliding. */
-    fun galleryMayPrepend(
-        fingerDown: Boolean,
-        idle: Boolean,
-        atTop: Boolean,
-        hasMore: Boolean,
-    ): Boolean = !fingerDown && idle && atTop && hasMore
 
     /* Empty box the picture later fills. Capped to the row width
        so a tall screen does not leave a hole under the picture
@@ -1684,7 +1649,7 @@ object ChapterImages {
         found: SlackPoster.Existing,
     ): Boolean {
         if (!shouldClearSlack(found.knownThreadsGone, imageSaved = false)) return false
-        try { DownloadStore(ctx).clearChapterSlack(folder, slug, chapter) } catch (e: Exception) {}
+        try { DownloadStore.of(ctx).clearChapterSlack(folder, slug, chapter) } catch (e: Exception) {}
         return true
     }
 
@@ -1697,7 +1662,7 @@ object ChapterImages {
     ): Boolean {
         val gone = (e as? SlackPoster.ApiException)?.let { SlackPoster.threadGone(it.code) } == true
         if (!shouldClearSlack(gone, imageSaved = false)) return false
-        try { DownloadStore(ctx).clearChapterSlack(folder, slug, chapter) } catch (ex: Exception) {}
+        try { DownloadStore.of(ctx).clearChapterSlack(folder, slug, chapter) } catch (ex: Exception) {}
         return true
     }
 
@@ -1715,20 +1680,6 @@ object ChapterImages {
 
     fun sortSaved(items: List<Saved>): List<Saved> =
         items.sortedWith(compareBy<Saved> { it.number }.thenBy { it.chapter }.thenBy { it.ord })
-
-    /* What tapping a synopsis-grid picture does. Expand — never
-       open the chapter. */
-    enum class SynopsisTap { EXPAND, OPEN_CHAPTER }
-
-    fun synopsisTap(): SynopsisTap = SynopsisTap.EXPAND
-
-    /* Next or previous picture in the full-screen gallery.
-       Does not wrap — first and last stay put. */
-    fun neighborSaved(index: Int, size: Int, delta: Int): Int? {
-        if (size <= 0 || delta == 0 || index !in 0 until size) return null
-        val next = index + delta
-        return next.takeIf { it in 0 until size }
-    }
 
     fun indexOfSaved(items: List<Saved>, chapter: String): Int =
         items.indexOfFirst { it.chapter == chapter }
@@ -1781,47 +1732,30 @@ object ChapterImages {
     ): List<ChapterImage> {
         if (folder.isEmpty() || slug.isEmpty() || chapter.isEmpty()) return emptyList()
         return try {
-            DownloadStore(ctx).chapterPictures(folder, slug, chapter)
+            DownloadStore.of(ctx).chapterPictures(folder, slug, chapter)
         } catch (e: Exception) {
             emptyList()
         }
     }
 
+    /* The chapter row is the record. Do not walk scenes/ or drop a
+       path because a document query failed. */
     fun linkedImage(ctx: Context, folder: String, slug: String, chapter: String): String? {
         if (folder.isEmpty() || slug.isEmpty() || chapter.isEmpty()) return null
-        return try { DownloadStore(ctx).chapterImage(folder, slug, chapter) } catch (e: Exception) { null }
+        return try { DownloadStore.of(ctx).chapterImage(folder, slug, chapter) } catch (e: Exception) { null }
     }
 
     fun linkedAlt(ctx: Context, folder: String, slug: String, chapter: String): String {
         if (folder.isEmpty() || slug.isEmpty() || chapter.isEmpty()) return ""
-        return try { DownloadStore(ctx).chapterImageAlt(folder, slug, chapter) } catch (e: Exception) { "" }
+        return try { DownloadStore.of(ctx).chapterImageAlt(folder, slug, chapter) } catch (e: Exception) { "" }
     }
 
     fun hasLocalImage(
         ctx: Context,
         folder: String,
-        dirName: String,
         chapter: String,
         slug: String = "",
     ): Boolean = linkedImage(ctx, folder, slug, chapter) != null
-
-    /* The chapter row is the record. Do not walk scenes/ or drop a
-       path because a document query failed. */
-    fun adoptDiskImage(
-        ctx: Context,
-        folder: String,
-        dirName: String,
-        slug: String,
-        chapter: String,
-    ): String? = linkedImage(ctx, folder, slug, chapter)
-
-    fun imageOnDisk(ctx: Context, folder: String, dirName: String, image: String): Boolean {
-        if (folder.isEmpty() || dirName.isEmpty() || image.isEmpty()) return false
-        val tree = Uri.parse(folder)
-        return try {
-            Saf.exists(ctx.contentResolver, tree, resolveImageDocId(Saf.rootId(tree), dirName, image))
-        } catch (e: Exception) { false }
-    }
 
     fun imageDocId(rootId: String, dirName: String, image: String): String {
         val base = "$rootId/$dirName/${Scenes.DIR}"
@@ -1847,11 +1781,6 @@ object ChapterImages {
         return DocumentsContract.buildDocumentUriUsingTree(
             tree, resolveImageDocId(Saf.rootId(tree), dirName, name),
         )
-    }
-
-    fun forgetMissingImage(ctx: Context, folder: String, slug: String, chapter: String) {
-        log("${chapter}: dropped the saved-picture row — the file is gone")
-        try { DownloadStore(ctx).clearChapterImage(folder, slug, chapter) } catch (e: Exception) {}
     }
 
     fun thumb(ctx: Context, uri: Uri, edgePx: Int): android.graphics.Bitmap? {
@@ -1884,7 +1813,7 @@ object ChapterImages {
     ) {
         val existing = linkedImage(ctx, folder, slug, chapter)
         if (!existing.isNullOrEmpty()) {
-            DownloadStore(ctx).setChapterImage(folder, slug, chapter, existing, alt)
+            DownloadStore.of(ctx).setChapterImage(folder, slug, chapter, existing, alt)
             if (altText(alt).isNotEmpty()) {
                 report("${describe(dirName, chapter)} — saved the picture's description")
             }
@@ -1906,7 +1835,7 @@ object ChapterImages {
     ) {
         if (images.isEmpty()) return
         val dir = scenesDir(ctx, folder, dirName, create = true) ?: return
-        val store = DownloadStore(ctx)
+        val store = DownloadStore.of(ctx)
         val used = HashSet<String>()
         val saved = ArrayList<Pair<String, String>>()
         for ((bytes, alt) in images) {
@@ -1955,7 +1884,7 @@ object ChapterImages {
     ) {
         val dir = scenesDir(ctx, folder, dirName, create = true)
             ?: throw IOException("Could not create scenes/.")
-        val store = DownloadStore(ctx)
+        val store = DownloadStore.of(ctx)
         val name = Scenes.freeImageName(chapter) { n ->
             val f = dir.findFile(n) ?: return@freeImageName false
             val id = try { DocumentsContract.getDocumentId(f.uri) } catch (e: Exception) { n }
@@ -1984,8 +1913,6 @@ object ChapterImages {
         return novel.createDirectory(Scenes.DIR)
     }
 
-    /* Write under a name nothing adopts, then rename — a kill mid-write
-       otherwise leaves a short file treated as the finished image. */
     private fun writeBytes(
         ctx: Context,
         dir: DocumentFile,
@@ -1995,23 +1922,10 @@ object ChapterImages {
     ): String? {
         return try {
             dir.findFile(name)?.delete()
-            val f = dir.createFile(mime, Zips.partName(name)) ?: return null
-            try {
-                ctx.contentResolver.openOutputStream(f.uri)?.use { it.write(bytes) }
-                    ?: throw IOException("could not open $name")
-                val done = DocumentsContract.renameDocument(ctx.contentResolver, f.uri, name)
-                    ?: throw IOException("could not name $name")
-                val got = Zips.docName(ctx.contentResolver, done)
-                if (got != null && got != name) {
-                    try { DocumentsContract.deleteDocument(ctx.contentResolver, done) } catch (e: Exception) {}
-                    return null
-                }
-                try { DocumentsContract.getDocumentId(done) } catch (e: Exception) { name }
-            } catch (e: Exception) {
-                log("could not write $name (${e.message})")
-                try { f.delete() } catch (e2: Exception) {}
-                null
+            val done = Zips.writeUnder(ctx.contentResolver, dir.uri, Zips.partName(name), name, mime) {
+                it.write(bytes)
             }
+            try { DocumentsContract.getDocumentId(done) } catch (e: Exception) { name }
         } catch (e: Exception) {
             log("could not write $name (${e.message})")
             null

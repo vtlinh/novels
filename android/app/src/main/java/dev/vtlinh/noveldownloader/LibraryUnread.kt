@@ -57,7 +57,7 @@ object LibraryUnread {
         if (siteTotal > 0) siteTotal else onDisk
 
     private fun markerName(ttsPos: String?): String? =
-        ttsPos?.substringBefore('|')?.trim()?.takeIf { it.isNotEmpty() }
+        ReadingSpot.parse(ttsPos)?.first?.trim()?.takeIf { it.isNotEmpty() }
 
     private fun startingChapter(ttsPos: String?): Int? {
         val name = markerName(ttsPos) ?: return null

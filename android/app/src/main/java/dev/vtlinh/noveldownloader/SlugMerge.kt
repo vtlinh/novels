@@ -9,9 +9,7 @@ object SlugMerge {
        novelRating is the personal star ranking; dropping it made a rated
        folder-scan novel look unrated the moment the site row appeared, and
        the library now sorts by those stars. */
-    val PREF_PREFIXES = listOf(
-        "lastCh:", "lastChAt:", "readPos:", "readParaText:",
-        "ttsPos:", "ttsPosAt:", "ttsParaText:",
+    val PREF_PREFIXES = ReadingSpot.PER_NOVEL + listOf(
         "novelRead:",
         LibraryUnread.ADDED_PREFIX,
         NovelRating.PREF_PREFIX,

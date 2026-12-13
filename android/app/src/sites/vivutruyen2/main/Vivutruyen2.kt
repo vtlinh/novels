@@ -92,8 +92,11 @@ object Vivutruyen2 : Site {
         val marker = "/$slug/"
         val i = path.indexOf(marker)
         return i >= 0 && path.length > i + marker.length &&
-            !Regex("/page/\\d+").containsMatchIn(path)
+            !pageRe.containsMatchIn(path)
     }
+
+    private val pageRe = Regex("/page/\\d+")
+    private val chuongNumRe = Regex("(^|-)chuong-(\\d+)")
 
     /* The number is read off the chapter's OWN segment — the last in the url
        — where it appears at most once: "chuong-2", "full-chuong-5", or
@@ -105,7 +108,7 @@ object Vivutruyen2 : Site {
     override fun chapterNumFromUrl(url: String): Int? {
         val path = try { URI(url.trim()).path.orEmpty() } catch (e: Exception) { url }
         val seg = path.trimEnd('/').substringAfterLast('/')
-        return Regex("(^|-)chuong-(\\d+)").find(seg)?.groupValues?.get(2)?.toIntOrNull()
+        return chuongNumRe.find(seg)?.groupValues?.get(2)?.toIntOrNull()
     }
 
     override fun maxPage(doc: Document, slug: String) = 1

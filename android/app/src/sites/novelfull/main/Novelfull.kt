@@ -38,8 +38,11 @@ object Novelfull : Site {
     /* fallback only — outside the chapter list the "latest chapters" widget
        has this same URL shape, so insist on a numbered slug */
     override fun isChapterPath(path: String, slug: String) =
-        path.contains("/$slug/") &&
-            Regex("chapter-\\d+", RegexOption.IGNORE_CASE).containsMatchIn(path)
+        path.contains("/$slug/") && chapterRe.containsMatchIn(path)
+
+    private val chapterRe = Regex("chapter-\\d+", RegexOption.IGNORE_CASE)
+    private val chapterNumRe = Regex("chapter-(\\d+)", RegexOption.IGNORE_CASE)
+    private val leadNumRe = Regex("^(\\d+)")
 
     /* Chapters are named after their title, not numbered: "/1-ren.html",
        "/2-going-to-zone-a.html". Only a minority carry a "chapter-N" slug, so
@@ -71,9 +74,9 @@ object Novelfull : Site {
     override fun chapterNumFromUrl(url: String): Int? {
         val seg = url.substringBefore('?').trimEnd('/')
             .substringAfterLast('/').removeSuffix(".html")
-        return Regex("chapter-(\\d+)", RegexOption.IGNORE_CASE)
+        return chapterNumRe
             .findAll(url).firstOrNull()?.groupValues?.get(1)?.toIntOrNull()
-            ?: Regex("^(\\d+)").find(seg)?.groupValues?.get(1)?.toIntOrNull()
+            ?: leadNumRe.find(seg)?.groupValues?.get(1)?.toIntOrNull()
     }
 
     /* novel page: <h3>Status:</h3><a href=".../status/Completed">Completed</a> */

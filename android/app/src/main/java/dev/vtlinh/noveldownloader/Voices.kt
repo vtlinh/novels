@@ -80,7 +80,7 @@ object Voices {
     /* Which language a novel should be spoken in: the pin when there is
        one, otherwise the chapter. Null when there is still nothing to
        judge — same contract as detect, so the caller can wait. */
-    fun langFor(override: String?, sample: String?): String? =
+    fun langFor(override: String?, sample: CharSequence?): String? =
         pin(override) ?: detect(sample ?: "")
 
     /* Google's voice names end in how they are synthesised: "en-us-x-iob-local"
@@ -171,7 +171,7 @@ object Voices {
        English profile — latching it. The voice sheet then said "TTS — English"
        over a Vietnamese chapter for the rest of the session. An absence of
        evidence is not evidence: say so, and let the caller wait for text. */
-    fun detect(sample: String): String? {
+    fun detect(sample: CharSequence): String? {
         var letters = 0
         var plain = 0
         var cyrillic = 0

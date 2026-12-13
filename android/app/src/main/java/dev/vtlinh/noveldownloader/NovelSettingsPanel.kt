@@ -42,7 +42,7 @@ class NovelSettingsPanel(
     }
 
     private val prefs = host.getSharedPreferences("app", android.content.Context.MODE_PRIVATE)
-    private val store by lazy { DownloadStore(host) }
+    private val store by lazy { DownloadStore.of(host) }
     private val folder: String? = prefs.getString("tree", null)
 
     val view: View = host.layoutInflater.inflate(R.layout.view_novel_settings, null)
@@ -66,6 +66,9 @@ class NovelSettingsPanel(
     private var rec: NovelRec? = null
     private var local = 0
     private var busy = false
+    /* what sampleLanguage measured, kept across loads; written off the main
+       thread by readState. Cleared wherever this panel replaces the chapters. */
+    @Volatile private var knownLanguage: String? = null
 
     /* Help text behind each help icon. Some change with novel state (finished,
        already English); bindHelp shows whatever is current. Everyday words
@@ -197,8 +200,14 @@ class NovelSettingsPanel(
                 },
             )
         }
+        /* The language of the first chapters does not change while this
+           panel is open, and measuring it reads up to five whole chapters —
+           on every load, which runs after each tick and action here. "Nothing
+           readable yet" (null) is not kept: the next load may find chapters. */
+        val language = knownLanguage
+            ?: sampleLanguage(folder, ch)?.also { knownLanguage = it }
         return State(
-            rec, local, summary, ordered.size, translated, sampleLanguage(folder, ch),
+            rec, local, summary, ordered.size, translated, language,
         )
     }
 
@@ -244,9 +253,7 @@ class NovelSettingsPanel(
         autoCheck.setOnCheckedChangeListener { _, checked ->
             saveAutoImage()
             if (checked) {
-                val token = (prefs.getString("slackBotToken", "") ?: "").trim()
-                val channel = (prefs.getString("slackChannelId", "") ?: "").trim()
-                if (token.isEmpty() || channel.isEmpty()) {
+                if (ChapterImages.slackCredentials(host) == null) {
                     status("Set Slack in Settings, or no images will be generated.")
                 }
             }
@@ -548,6 +555,7 @@ class NovelSettingsPanel(
                    novel's folder. */
                 val recorded = try { store.dirNameFor(folder, slug) } catch (e: Exception) { null }
                 val dirNow = recorded ?: dirName
+                knownLanguage = null
                 val wiped = deleteChapters(folder, dirNow)
                 var started = false
                 if (wiped.dir) {
@@ -642,7 +650,7 @@ class NovelSettingsPanel(
     private fun deleteChapters(folder: String, dirNow: String): Deleted {
         val treeUri = Uri.parse(folder)
         val dir = try {
-            Saf.children(host.contentResolver, treeUri, Saf.rootId(treeUri))
+            Saf.children(host.contentResolver, treeUri, Saf.rootId(treeUri), includeSize = false)
                 .firstOrNull { it.isDir && it.name == dirNow }
         } catch (e: Exception) { null } ?: return Deleted(false, 0, 0)
         val kids = try {

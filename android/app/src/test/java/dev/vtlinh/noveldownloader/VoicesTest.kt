@@ -224,6 +224,12 @@ class VoicesTest {
         assertEquals("ru", Voices.detect(russianChapter))
     }
 
+    /* The reader asks of the chapter's own buffer, not a String copy. */
+    @Test
+    fun `a chapter buffer is judged like its text`() {
+        assertEquals("vi", Voices.detect(StringBuilder(vietnameseChapter)))
+    }
+
     /* Russian is told by its alphabet. Measured: no captured page of any
        site is more than 0.3% Cyrillic, and the least Cyrillic stretch of any
        Russian book on Gutenberg is 78.7%. These pin the line at half, and

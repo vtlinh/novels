@@ -65,7 +65,6 @@ class ChapterImagesTest {
     @Test
     fun `auto-generate waits 30 minutes between chapters`() {
         val start = 1_000_000L
-        assertEquals("autoImageLastAt", ChapterImages.autoLastKey())
         assertEquals("autoImageGapMinutes", ChapterImages.GLOBAL_GAP_MINUTES_KEY)
         assertEquals(30, ChapterImages.AUTO_GAP_MINUTES_DEFAULT)
         assertEquals(30L * 60L * 1000L, ChapterImages.AUTO_GAP_MS)
@@ -120,39 +119,16 @@ class ChapterImagesTest {
 
     @Test
     fun `auto-generate prefers the novel read most recently`() {
-        val older = ChapterImages.AutoNovel(
-            slug = "older", lastRead = 10, from = 1, every = 20,
-            chapters = listOf("Chapter 1.txt", "Chapter 21.txt"),
-        )
-        val newer = ChapterImages.AutoNovel(
-            slug = "newer", lastRead = 50, from = 1, every = 20,
-            chapters = listOf("Chapter 1.txt", "Chapter 21.txt"),
-        )
-        val unread = ChapterImages.AutoNovel(
-            slug = "unread", lastRead = 0, from = 1, every = 20,
-            chapters = listOf("Chapter 1.txt"),
-        )
+        val older = "older" to 10L
+        val newer = "newer" to 50L
+        val unread = "unread" to 0L
         assertEquals(
             listOf("newer", "older", "unread"),
             ChapterImages.byLastRead(
                 listOf(unread, older, newer),
-                { it.lastRead },
-                { it.slug },
-            ).map { it.slug },
-        )
-        assertEquals(
-            ChapterImages.AutoPick("newer", "Chapter 1.txt"),
-            ChapterImages.nextAuto(listOf(unread, older, newer)) { _, _ -> false },
-        )
-        assertEquals(
-            ChapterImages.AutoPick("older", "Chapter 1.txt"),
-            ChapterImages.nextAuto(listOf(unread, older, newer)) { slug, _ -> slug == "newer" },
-        )
-        assertEquals(
-            ChapterImages.AutoPick("newer", "Chapter 21.txt"),
-            ChapterImages.nextAuto(listOf(older, newer)) { _, chapter ->
-                chapter == "Chapter 1.txt"
-            },
+                { it.second },
+                { it.first },
+            ).map { it.first },
         )
     }
 
@@ -229,83 +205,32 @@ class ChapterImagesTest {
     }
 
     @Test
-    fun `a never-read novel waits behind every novel that has been read`() {
-        val read = ChapterImages.AutoNovel(
-            slug = "read", lastRead = 1, from = 5, every = 1,
-            chapters = listOf("Chapter 5.txt"),
-        )
-        val unread = ChapterImages.AutoNovel(
-            slug = "unread", lastRead = 0, from = 1, every = 1,
-            chapters = listOf("Chapter 1.txt"),
-        )
-        assertEquals(
-            ChapterImages.AutoPick("read", "Chapter 5.txt"),
-            ChapterImages.nextAuto(listOf(unread, read)) { _, _ -> false },
-        )
-    }
-
-    @Test
     fun `auto-generate waits when the starting chapter is not downloaded yet`() {
-        val laterOnly = ChapterImages.AutoNovel(
-            slug = "later", lastRead = 9, from = 1, every = 20,
-            chapters = listOf("Chapter 21.txt", "Chapter 41.txt"),
-        )
-        assertEquals(null, ChapterImages.nextDueName(laterOnly.chapters, 1, 20) { false })
-        assertEquals(null, ChapterImages.nextAuto(listOf(laterOnly)) { _, _ -> false })
-        val notYet = ChapterImages.AutoNovel(
-            slug = "not-yet", lastRead = 8, from = 100, every = 20,
-            chapters = listOf("Chapter 1.txt", "Chapter 80.txt", "Chapter 120.txt"),
-        )
-        assertEquals(null, ChapterImages.nextDueName(notYet.chapters, 100, 20) { false })
-        assertEquals(null, ChapterImages.nextAuto(listOf(notYet)) { _, _ -> false })
-        val ready = ChapterImages.AutoNovel(
-            slug = "ready", lastRead = 7, from = 100, every = 20,
-            chapters = listOf("Chapter 80.txt", "Chapter 100.txt", "Chapter 120.txt"),
-        )
-        assertEquals("Chapter 100.txt", ChapterImages.nextDueName(ready.chapters, 100, 20) { false })
-        assertEquals(
-            ChapterImages.AutoPick("ready", "Chapter 100.txt"),
-            ChapterImages.nextAuto(listOf(laterOnly, notYet, ready)) { _, _ -> false },
-        )
-        val firstDone = ChapterImages.AutoNovel(
-            slug = "first-done", lastRead = 6, from = 1, every = 20,
-            chapters = listOf("Chapter 1.txt", "Chapter 21.txt"),
-        )
+        val laterOnly = listOf("Chapter 21.txt", "Chapter 41.txt")
+        assertEquals(null, ChapterImages.nextDueName(laterOnly, 1, 20) { false })
+        val notYet = listOf("Chapter 1.txt", "Chapter 80.txt", "Chapter 120.txt")
+        assertEquals(null, ChapterImages.nextDueName(notYet, 100, 20) { false })
+        val ready = listOf("Chapter 80.txt", "Chapter 100.txt", "Chapter 120.txt")
+        assertEquals("Chapter 100.txt", ChapterImages.nextDueName(ready, 100, 20) { false })
+        val firstDone = listOf("Chapter 1.txt", "Chapter 21.txt")
         assertEquals(
             "Chapter 21.txt",
-            ChapterImages.nextDueName(firstDone.chapters, 1, 20) { it == "Chapter 1.txt" },
-        )
-        val waiting = ChapterImages.AutoNovel(
-            slug = "waiting", lastRead = 90, from = 100, every = 20,
-            chapters = listOf("Chapter 1.txt", "Chapter 50.txt"),
-        )
-        val available = ChapterImages.AutoNovel(
-            slug = "available", lastRead = 20, from = 1, every = 20,
-            chapters = listOf("Chapter 1.txt"),
-        )
-        assertEquals(
-            ChapterImages.AutoPick("available", "Chapter 1.txt"),
-            ChapterImages.nextAuto(listOf(waiting, available)) { _, _ -> false },
+            ChapterImages.nextDueName(firstDone, 1, 20) { it == "Chapter 1.txt" },
         )
     }
 
     @Test
     fun `auto-generate picks nothing when every due chapter is already done`() {
-        val novel = ChapterImages.AutoNovel(
-            slug = "done", lastRead = 9, from = 1, every = 20,
-            chapters = listOf("Chapter 1.txt", "Chapter 2.txt", "Chapter 21.txt"),
-        )
+        val chapters = listOf("Chapter 1.txt", "Chapter 2.txt", "Chapter 21.txt")
         assertEquals(
             null,
-            ChapterImages.nextAuto(listOf(novel)) { _, chapter ->
-                chapter == "Chapter 1.txt" || chapter == "Chapter 21.txt"
+            ChapterImages.nextDueName(chapters, 1, 20) {
+                it == "Chapter 1.txt" || it == "Chapter 21.txt"
             },
         )
         assertEquals(
             null,
-            ChapterImages.nextAuto(
-                listOf(novel.copy(chapters = listOf("Chapter 2.txt", "notes.txt"))),
-            ) { _, _ -> false },
+            ChapterImages.nextDueName(listOf("Chapter 2.txt", "notes.txt"), 1, 20) { false },
         )
     }
 
@@ -357,14 +282,6 @@ class ChapterImagesTest {
         assertEquals(
             "Chapter 44.txt",
             ChapterImages.nextDueName(chapters, 100, 20, 5) { false },
-        )
-        val novel = ChapterImages.AutoNovel(
-            slug = "finished", lastRead = 9, from = 1, every = 20,
-            chapters = chapters, last = 5,
-        )
-        assertEquals(
-            ChapterImages.AutoPick("finished", "Chapter 48.txt"),
-            ChapterImages.nextAuto(listOf(novel)) { _, ch -> ch != "Chapter 48.txt" },
         )
     }
 
@@ -606,9 +523,6 @@ class ChapterImagesTest {
         assertEquals(ChapterImages.ImageAction.HIDE, ChapterImages.imageAction(true, true))
         assertEquals(ChapterImages.ImageAction.POLL, ChapterImages.imageAction(false, true))
         assertEquals(ChapterImages.ImageAction.GENERATE, ChapterImages.imageAction(false, false))
-        assertTrue(ChapterImages.lockGenerate(true, false))
-        assertTrue(ChapterImages.lockGenerate(false, true))
-        assertFalse(ChapterImages.lockGenerate(false, false))
     }
 
     @Test
@@ -656,21 +570,7 @@ class ChapterImagesTest {
     }
 
     @Test
-    fun `synopsis grid tap expands the picture instead of opening the chapter`() {
-        assertEquals(ChapterImages.SynopsisTap.EXPAND, ChapterImages.synopsisTap())
-        assertNotEquals(ChapterImages.SynopsisTap.OPEN_CHAPTER, ChapterImages.synopsisTap())
-    }
-
-    @Test
     fun `full-screen swipe steps to the next or previous picture`() {
-        assertEquals(1, ChapterImages.neighborSaved(0, 3, 1))
-        assertEquals(2, ChapterImages.neighborSaved(1, 3, 1))
-        assertEquals(null, ChapterImages.neighborSaved(2, 3, 1))
-        assertEquals(0, ChapterImages.neighborSaved(1, 3, -1))
-        assertEquals(null, ChapterImages.neighborSaved(0, 3, -1))
-        assertEquals(null, ChapterImages.neighborSaved(0, 1, 1))
-        assertEquals(null, ChapterImages.neighborSaved(0, 0, 1))
-        assertEquals(null, ChapterImages.neighborSaved(-1, 3, 1))
         assertEquals(1, ChapterImages.swipeDelta(-120f, 10f, -400f, 80f, 100f))
         assertEquals(-1, ChapterImages.swipeDelta(120f, -8f, 400f, 80f, 100f))
         assertEquals(null, ChapterImages.swipeDelta(-20f, 4f, -400f, 80f, 100f))
@@ -687,73 +587,7 @@ class ChapterImagesTest {
     }
 
     @Test
-    fun `a picture loading above the opened one keeps the scroll on it`() {
-        assertEquals(400, ChapterImages.scrollShiftWhenAboveGrows(true, 80, 480))
-        assertEquals(0, ChapterImages.scrollShiftWhenAboveGrows(false, 80, 480))
-        assertEquals(0, ChapterImages.scrollShiftWhenAboveGrows(true, 480, 480))
-        assertEquals(-20, ChapterImages.scrollShiftWhenAboveGrows(true, 100, 80))
-    }
-
-    @Test
-    fun `the picture list opens two neighbours and later loads five at a time`() {
-        val mid = ChapterImages.galleryOpenWindow(10, 40)
-        assertEquals(8, mid.low)
-        assertEquals(12, mid.high)
-        val head = ChapterImages.galleryOpenWindow(0, 40)
-        assertEquals(0, head.low)
-        assertEquals(2, head.high)
-        val tail = ChapterImages.galleryOpenWindow(39, 40)
-        assertEquals(37, tail.low)
-        assertEquals(39, tail.high)
-        assertTrue(ChapterImages.galleryOpenWindow(0, 0).isEmpty)
-        assertTrue(ChapterImages.galleryOpenWindow(-1, 10).isEmpty)
-
-        val up = ChapterImages.galleryExtendUp(8)
-        assertEquals(3, up.low)
-        assertEquals(7, up.high)
-        val upNearStart = ChapterImages.galleryExtendUp(3)
-        assertEquals(0, upNearStart.low)
-        assertEquals(2, upNearStart.high)
-        assertTrue(ChapterImages.galleryExtendUp(0).isEmpty)
-
-        val down = ChapterImages.galleryExtendDown(12, 40)
-        assertEquals(13, down.low)
-        assertEquals(17, down.high)
-        val downNearEnd = ChapterImages.galleryExtendDown(37, 40)
-        assertEquals(38, downNearEnd.low)
-        assertEquals(39, downNearEnd.high)
-        assertTrue(ChapterImages.galleryExtendDown(39, 40).isEmpty)
-
-        assertTrue(ChapterImages.galleryShouldExtendUp(8, true))
-        assertFalse(ChapterImages.galleryShouldExtendUp(8, false))
-        assertFalse(ChapterImages.galleryShouldExtendUp(0, true))
-        assertTrue(ChapterImages.galleryShouldExtendDown(12, 40, true))
-        assertFalse(ChapterImages.galleryShouldExtendDown(12, 40, false))
-        assertFalse(ChapterImages.galleryShouldExtendDown(39, 40, true))
-
-        assertTrue(ChapterImages.galleryAtListTop(0))
-        assertTrue(ChapterImages.galleryAtListTop(8, 16))
-        assertFalse(ChapterImages.galleryAtListTop(80, 16))
-        assertTrue(ChapterImages.galleryAtListBottom(0, 800, 800))
-        assertTrue(ChapterImages.galleryAtListBottom(1200, 800, 2000))
-        assertFalse(ChapterImages.galleryAtListBottom(200, 800, 2000))
-
-        assertTrue(ChapterImages.galleryRowOnScreen(800, 1400, 900, 800))
-        assertFalse(ChapterImages.galleryRowOnScreen(800, 1400, 0, 800))
-        assertFalse(ChapterImages.galleryRowOnScreen(800, 800, 0, 800))
-        assertEquals(600, ChapterImages.galleryPrependShift(600))
-        assertEquals(0, ChapterImages.galleryPrependShift(-20))
-        assertEquals(1400, ChapterImages.galleryScrollAfterPrepend(800, 600))
-        assertEquals(800, ChapterImages.galleryScrollAfterPrepend(800, -20))
-        assertEquals(18, ChapterImages.galleryFromTop(18, 0))
-        assertEquals(-200, ChapterImages.galleryFromTop(800, 1000))
-        assertEquals(2000, ChapterImages.galleryAnchorScrollY(2018, 18))
-        assertEquals(0, ChapterImages.galleryAnchorScrollY(10, 40))
-        assertTrue(ChapterImages.galleryMayPrepend(false, true, true, true))
-        assertFalse(ChapterImages.galleryMayPrepend(true, true, true, true))
-        assertFalse(ChapterImages.galleryMayPrepend(false, false, true, true))
-        assertFalse(ChapterImages.galleryMayPrepend(false, true, false, true))
-        assertFalse(ChapterImages.galleryMayPrepend(false, true, true, false))
+    fun `the picture slot and its placeholder keep the list from jumping`() {
         assertEquals(1100, ChapterImages.galleryImageSlot(2000, 120))
         assertEquals(800, ChapterImages.galleryImageSlot(2000, 120, 800))
         assertEquals(1100, ChapterImages.galleryImageSlot(2000, 120, 2000))
@@ -1007,5 +841,41 @@ class ChapterImagesTest {
         assertEquals("about 23 hours", ChapterImages.waitLabel(23L * 60L * 60L * 1000L))
         assertEquals("about 1 day", ChapterImages.waitLabel(24L * 60L * 60L * 1000L))
         assertEquals("about 30 days", ChapterImages.waitLabel(ChapterImages.GIVE_UP_MS))
+    }
+
+    @Test
+    fun `an automatic attempt is kept only when Slack could not be reached`() {
+        assertTrue(ChapterImages.autoAttemptSpent(null))
+        assertFalse(ChapterImages.autoAttemptSpent(java.net.UnknownHostException("slack.com")))
+        assertFalse(ChapterImages.autoAttemptSpent(java.net.SocketTimeoutException("timeout")))
+        assertFalse(ChapterImages.autoAttemptSpent(javax.net.ssl.SSLException("handshake")))
+        assertFalse(
+            ChapterImages.autoAttemptSpent(
+                java.io.IOException("wrapped", java.net.ConnectException("refused")),
+            ),
+        )
+        /* Not the network: these chapters must not hold the queue. */
+        assertTrue(ChapterImages.autoAttemptSpent(java.io.IOException("This chapter is empty.")))
+        assertTrue(ChapterImages.autoAttemptSpent(SlackPoster.ApiException("invalid_auth")))
+        assertTrue(ChapterImages.autoAttemptSpent(IllegalStateException("closed")))
+    }
+
+    @Test
+    fun `only a saved picture with no caption asks Slack for its description`() {
+        val chapters = listOf(
+            "Chapter 1.txt", "Chapter 2.txt", "Chapter 3.txt", "Chapter 4.txt", "Chapter 5.txt",
+        )
+        val linked = mapOf(
+            "Chapter 5.txt" to ("scenes/5.png" to ""),
+            "Chapter 2.txt" to ("scenes/2.png" to "A ship at dawn"),
+            "Chapter 3.txt" to ("scenes/3.png" to "   "),
+        )
+        /* 1 and 4 have no picture, 2 has a caption, 3 and 5 are blank;
+           the novel's own order wins over the map's. */
+        assertEquals(
+            listOf("Chapter 3.txt", "Chapter 5.txt"),
+            ChapterImages.blankCaptions(chapters, linked),
+        )
+        assertEquals(emptyList<String>(), ChapterImages.blankCaptions(chapters, emptyMap()))
     }
 }

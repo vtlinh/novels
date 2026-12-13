@@ -17,6 +17,11 @@ import kotlinx.coroutines.launch
    prints them inline — open this screen from the drawer. */
 class LogsActivity : AppCompatActivity() {
 
+    companion object {
+        /* lines the view may hold between full rebuilds */
+        private const val MAX_SHOWN = 800
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_logs)
@@ -35,12 +40,27 @@ class LogsActivity : AppCompatActivity() {
             )
         }
 
+        /* A busy download logs several lines a second, and rebuilding the
+           whole 400-line text for each one re-laid-out all of it. Only the
+           new lines are appended; the view is rebuilt when the feed was
+           cleared or replaced, and once it has grown to MAX_SHOWN lines —
+           the feed drops its head at 400, appending never does. */
+        var rendered: List<String> = emptyList()
+        var shownLines = 0
         fun render(lines: List<String>) {
-            text.text = if (lines.isEmpty()) {
-                "Nothing logged yet."
-            } else {
-                lines.joinToString("\n")
+            val k = LogTail.added(rendered, lines)
+            if (rendered.isEmpty() || lines.isEmpty() || k < 0 || shownLines + k > MAX_SHOWN) {
+                text.text = if (lines.isEmpty()) {
+                    "Nothing logged yet."
+                } else {
+                    lines.joinToString("\n")
+                }
+                shownLines = lines.size
+            } else if (k > 0) {
+                text.append(lines.takeLast(k).joinToString("\n", prefix = "\n"))
+                shownLines += k
             }
+            rendered = lines
             scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
         }
 

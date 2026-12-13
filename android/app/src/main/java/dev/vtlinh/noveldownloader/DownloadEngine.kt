@@ -91,10 +91,17 @@ class DownloadEngine(
                 val doc = org.jsoup.Jsoup.connect(url).userAgent(UA).timeout(15000).get()
                 val t = doc.text()
                 if (t.isEmpty()) return@withContext null
-                var eng = 0
-                for (c in t) if (c in 'a'..'z' || c in 'A'..'Z') eng++
-                eng.toDouble() / t.length > 0.5
+                looksEnglish(t)
             } catch (e: Exception) { null }
+        }
+
+        /* already English? more than half the characters are English-alphabet
+           letters (Vietnamese's diacritics push its ratio below that). */
+        private fun looksEnglish(text: String): Boolean {
+            if (text.isEmpty()) return false
+            var eng = 0
+            for (c in text) if (c in 'a'..'z' || c in 'A'..'Z') eng++
+            return eng.toDouble() / text.length > 0.5
         }
     }
 
@@ -519,8 +526,8 @@ class DownloadEngine(
             val key = Ownership.normKey(slug)
             val slugs = p.all.keys.mapNotNullTo(HashSet()) { k ->
                 val s = when {
-                    k.startsWith("lastCh:") -> k.removePrefix("lastCh:")
-                    k.startsWith("ttsPos:") -> k.removePrefix("ttsPos:")
+                    k.startsWith(ReadingSpot.LAST_CH) -> k.removePrefix(ReadingSpot.LAST_CH)
+                    k.startsWith(ReadingSpot.TTS_POS) -> k.removePrefix(ReadingSpot.TTS_POS)
                     else -> null
                 }
                 s?.takeIf { Ownership.normKey(it) == key }
@@ -528,13 +535,15 @@ class DownloadEngine(
             val e = p.edit()
             var any = false
             for (s in slugs) {
-                p.getString("lastCh:$s", null)?.let { cur ->
-                    moves[cur]?.let { e.putString("lastCh:$s", it); any = true }
+                p.getString(ReadingSpot.LAST_CH + s, null)?.let { cur ->
+                    moves[cur]?.let { e.putString(ReadingSpot.LAST_CH + s, it); any = true }
                 }
-                p.getString("ttsPos:$s", null)?.let { cur ->
+                /* Not ReadingSpot.parse: the paragraph half is carried over
+                   as stored, unparsed, so a rename never rewrites it. */
+                p.getString(ReadingSpot.TTS_POS + s, null)?.let { cur ->
                     val name = cur.substringBefore('|')
                     moves[name]?.let {
-                        e.putString("ttsPos:$s", it + "|" + cur.substringAfter('|', ""))
+                        e.putString(ReadingSpot.TTS_POS + s, it + "|" + cur.substringAfter('|', ""))
                         any = true
                     }
                 }
@@ -1035,6 +1044,37 @@ class DownloadEngine(
         val info: NovelPageInfo = NovelPageInfo(author = author),
     )
 
+    /* Fetch these listing pages concurrently, at most `width` at a time, and
+       keep each one's html and HTTP status at its index in `pages`. With
+       `honorStop`, a page whose turn comes after Stop is not fetched and
+       reads as html null, status 0. */
+    private suspend fun fetchListPages(
+        site: Site,
+        base: String,
+        slug: String,
+        pages: List<Int>,
+        width: Int,
+        honorStop: Boolean,
+    ): Pair<Array<String?>, IntArray> {
+        val htmls = arrayOfNulls<String>(pages.size)
+        val codes = IntArray(pages.size)
+        coroutineScope {
+            val sem = Semaphore(width)
+            for ((i, p) in pages.withIndex()) {
+                launch {
+                    sem.withPermit {
+                        if (!honorStop || !stopRequested) {
+                            val r = fetch(site.listPageUrl(base, slug, p))
+                            htmls[i] = r.html
+                            codes[i] = r.status
+                        }
+                    }
+                }
+            }
+        }
+        return htmls to codes
+    }
+
     /* Status probe for the List Novels screen: list the novel's chapters the
        same way run() would and return the site chapter count, finished flag,
        author, and the chapters' filenames in the SITE's order — or null if
@@ -1079,8 +1119,7 @@ class DownloadEngine(
            written out separately here and in run(), which is how the two
            drifted apart. Adding preserves discovery order, which IS the
            site's order and therefore names every file. */
-        fun addLinks(d: org.jsoup.nodes.Document): Int {
-            val found = Listing.collect(d, site, slug)
+        fun addFound(found: Listing.Found): Int {
             if (found.fellBack) fellBack = true
             for (link in found.links) {
                 if (!seen.containsKey(link.url)) {
@@ -1089,6 +1128,7 @@ class DownloadEngine(
             }
             return found.links.size
         }
+        fun addLinks(d: org.jsoup.nodes.Document): Int = addFound(Listing.collect(d, site, slug))
         addLinks(listDoc)
         /* Where this listing ENDS, recorded so the next check can start there
            instead of paging through the whole thing again — see Resume. The
@@ -1098,29 +1138,16 @@ class DownloadEngine(
         var lastChapterPage = 1
         var chaptersBeforePage = 0
         var last = site.maxPage(listDoc, slug)
-        /* Held by page number and parsed in page order, exactly as the
+        /* Held by page number and collected in page order, exactly as the
            download does it: discovery order is the site's order, and the
            site's order is what names every file. */
-        val pageHtml = HashMap<Int, String>()
+        val pageFound = HashMap<Int, Listing.Found>()
         val missed = LinkedHashSet<Int>()
         val gone = HashSet<Int>()
         var fetched = 1
         while (fetched < last) {
             val batch = ((fetched + 1)..last).toList()
-            val htmls = arrayOfNulls<String>(batch.size)
-            val codes = IntArray(batch.size)
-            coroutineScope {
-                val sem = Semaphore(10)
-                for ((i, p) in batch.withIndex()) {
-                    launch {
-                        sem.withPermit {
-                            val r = fetch(site.listPageUrl(base, slug, p))
-                            htmls[i] = r.html
-                            codes[i] = r.status
-                        }
-                    }
-                }
-            }
+            val (htmls, codes) = fetchListPages(site, base, slug, batch, 10, honorStop = false)
             for ((i, html) in htmls.withIndex()) {
                 val p = batch[i]
                 if (html == null) {
@@ -1128,8 +1155,9 @@ class DownloadEngine(
                     if (codes[i] == 404 || codes[i] == 410) gone.add(p)
                     continue
                 }
-                pageHtml[p] = html
-                last = maxOf(last, site.maxPage(Jsoup.parse(html, base), slug))
+                val d = Jsoup.parse(html, base)
+                pageFound[p] = Listing.collect(d, site, slug)
+                last = maxOf(last, site.maxPage(d, slug))
             }
             fetched = batch.last()
         }
@@ -1139,23 +1167,22 @@ class DownloadEngine(
            before forgiving anything — so a page that blips 404 once was
            forgiven here on the spot, the listing came back a page short, and
            the dedupe deleted those chapters with no download to put them
-           back. Before the parse loop, because a page that turns out to be
+           back. Before the collect loop, because a page that turns out to be
            real still has to be read in its own place in the order. */
         /* Every page in range is either read or recorded as missing. A page
            count raised AFTER the fetch loop ended — by this confirm pass, or
            by a retry — leaves pages that were never requested at all, and the
-           parse loop below simply skips what isn't in `pageHtml`. They never
+           collect loop below simply skips what isn't in `pageFound`. They never
            entered `missed`, so the listing read as complete with a page of
            chapters absent and the dedupe deleted them: the hole this whole
            mechanism exists to prevent, re-entered through the code added to
            strengthen it. */
         fun accountForRange() {
-            for (p in 2..last) if (p !in pageHtml && p !in missed) missed.add(p)
+            for (p in 2..last) if (p !in pageFound && p !in missed) missed.add(p)
         }
         accountForRange()
         val tailSuspects = missed.toList()
         if (tailSuspects.isNotEmpty()) {
-            val htmls = arrayOfNulls<String>(tailSuspects.size)
             /* ...and here it matters more than in run(): this pass has no
                retry loop behind it, so whatever `gone` says now is what
                forgiveness decides on — and a status check renames and deletes
@@ -1163,19 +1190,7 @@ class DownloadEngine(
                did not answer 404 this time is no longer evidence of an
                over-read; leaving it in `missed` makes the check refuse the
                novel, which is the safe direction. */
-            val codes = IntArray(tailSuspects.size)
-            coroutineScope {
-                val sem = Semaphore(10)
-                for ((i, p) in tailSuspects.withIndex()) {
-                    launch {
-                        sem.withPermit {
-                            val r = fetch(site.listPageUrl(base, slug, p))
-                            htmls[i] = r.html
-                            codes[i] = r.status
-                        }
-                    }
-                }
-            }
+            val (htmls, codes) = fetchListPages(site, base, slug, tailSuspects, 10, honorStop = false)
             for ((i, html) in htmls.withIndex()) {
                 val p = tailSuspects[i]
                 /* mayMarkMissing = false: this pass confirms EVERY outstanding
@@ -1190,13 +1205,14 @@ class DownloadEngine(
                     )
                 ) continue
                 /* there after all — a real page, not an over-read */
-                pageHtml[p] = html!!
-                last = maxOf(last, site.maxPage(Jsoup.parse(html, base), slug))
+                val d = Jsoup.parse(html!!, base)
+                pageFound[p] = Listing.collect(d, site, slug)
+                last = maxOf(last, site.maxPage(d, slug))
             }
         }
         /* ...and again, since the pages just read can raise the count too */
         accountForRange()
-        missed.removeAll(Listing.forgivableTailPages(missed, gone, pageHtml.keys, last).toSet())
+        missed.removeAll(Listing.forgivableTailPages(missed, gone, pageFound.keys, last).toSet())
         /* Collected in page order — discovery order is the site's order, and
            the site's order is what names every file. Bounded by the first gap,
            the same as the download: the refusal below already stops a holed
@@ -1204,9 +1220,9 @@ class DownloadEngine(
            divergence is what put a private copy of this logic in each of them
            and let them drift apart in the first place. */
         for (p in 2 until Listing.firstGap(missed, last)) {
-            val html = pageHtml[p] ?: continue
+            val found = pageFound[p] ?: continue
             val before = seen.size
-            if (addLinks(Jsoup.parse(html, base)) > 0) {
+            if (addFound(found) > 0) {
                 lastChapterPage = p
                 chaptersBeforePage = before
                 continue
@@ -1214,7 +1230,7 @@ class DownloadEngine(
             /* No chapters on it: not read, whatever it answered — and NOT
                added to `gone`, which means "the site said not there" and is
                the only thing that excuses a page as an over-read. See run(). */
-            pageHtml.remove(p)
+            pageFound.remove(p)
             missed.add(p)
             break
         }
@@ -1248,7 +1264,7 @@ class DownloadEngine(
            tidied by a status check without having to re-download every
            novel to get it. Both passes leave early when there's nothing to
            do, which is the normal case for most novels in a sweep. */
-        val store = DownloadStore(context)
+        val store = DownloadStore.of(context)
         val treeUri = Uri.parse(folderKey)
         val dir = novelDir(treeUri, store, folderKey, slug, doc, site)
         /* Ask again, here. The caller tests "is this novel downloading?"
@@ -1400,20 +1416,7 @@ class DownloadEngine(
         var fetched = if (point.page <= 1) 1 else point.page - 1
         while (fetched < last) {
             val batch = ((fetched + 1)..last).toList()
-            val htmls = arrayOfNulls<String>(batch.size)
-            val codes = IntArray(batch.size)
-            coroutineScope {
-                val sem = Semaphore(10)
-                for ((i, p) in batch.withIndex()) {
-                    launch {
-                        sem.withPermit {
-                            val r = fetch(site.listPageUrl(base, slug, p))
-                            htmls[i] = r.html
-                            codes[i] = r.status
-                        }
-                    }
-                }
-            }
+            val (htmls, codes) = fetchListPages(site, base, slug, batch, 10, honorStop = false)
             for ((i, html) in htmls.withIndex()) {
                 val p = batch[i]
                 if (html == null) {
@@ -1448,7 +1451,7 @@ class DownloadEngine(
         val filenames = (1..total).map { "Chapter $it.txt" }
         if (spliced.added > 0) log("+ $slug: ${spliced.added} new chapter(s) since the last check")
         try {
-            DownloadStore(context).setResumePoint(
+            DownloadStore.of(context).setResumePoint(
                 folderKey, slug,
                 resumePoint(site, base, slug, lastChapterPage, chaptersBeforePage),
             )
@@ -1505,8 +1508,7 @@ class DownloadEngine(
         val seen = LinkedHashMap<String, Chapter>()
         /* see checkStatus */
         var fellBack = false
-        fun addLinks(d: org.jsoup.nodes.Document): Int {
-            val found = Listing.collect(d, site, slug)
+        fun addFound(found: Listing.Found): Int {
             if (found.fellBack) fellBack = true
             for (link in found.links) {
                 if (!seen.containsKey(link.url)) {
@@ -1515,6 +1517,7 @@ class DownloadEngine(
             }
             return found.links.size
         }
+        fun addLinks(d: org.jsoup.nodes.Document): Int = addFound(Listing.collect(d, site, slug))
         addLinks(listDoc)
         /* where the listing ends, for a check that resumes rather than
            re-reading it — see Resume, and checkStatus, which keeps the same
@@ -1523,41 +1526,27 @@ class DownloadEngine(
         var chaptersBeforePage = 0
         var last = site.maxPage(listDoc, slug)
         /* fetch all remaining listing pages in parallel (Semaphore-capped);
-           parse in page order so chapter discovery stays deterministic. A
+           collect in page order so chapter discovery stays deterministic. A
            later page can raise the page count, so loop until none are left. */
         /* Every destructive decision below — which files are surplus, where
            each chapter belongs — reads this listing as the whole truth. A
            page we failed to fetch would make it a LIE by omission: chapters
            beyond the gap look unlisted, and identity-based removal deletes
            them outright. Track it, and refuse to act on a partial answer. */
-        /* Hold each page's HTML rather than parsing as it lands: a page that
-           has to be re-fetched must still be read IN PAGE ORDER, because
+        /* Hold each page's links rather than adding them as it lands: a page
+           that has to be re-fetched must still be read IN PAGE ORDER, because
            discovery order is the site's order and the site's order is what
-           names every file. Parsing a retried page last would move its
-           chapters to the end of the book. */
-        val pageHtml = HashMap<Int, String>()
+           names every file. Adding a retried page last would move its
+           chapters to the end of the book. Each page is parsed once, on
+           arrival; only its links are kept, not the whole page. */
+        val pageFound = HashMap<Int, Listing.Found>()
         val missed = LinkedHashSet<Int>()      // pages that wouldn't load
         val gone = HashSet<Int>()              // ...of those, the ones that said "not there"
         var fetched = 1
         while (fetched < last && !stopRequested) {
             val batch = ((fetched + 1)..last).toList()
             status("Listing chapters: pages ${batch.first()}-${batch.last()} of $last…")
-            val htmls = arrayOfNulls<String>(batch.size)
-            val codes = IntArray(batch.size)
-            coroutineScope {
-                val sem = Semaphore(conc)
-                for ((i, p) in batch.withIndex()) {
-                    launch {
-                        sem.withPermit {
-                            if (!stopRequested) {
-                                val r = fetch(site.listPageUrl(base, slug, p))
-                                htmls[i] = r.html
-                                codes[i] = r.status
-                            }
-                        }
-                    }
-                }
-            }
+            val (htmls, codes) = fetchListPages(site, base, slug, batch, conc, honorStop = true)
             for ((i, html) in htmls.withIndex()) {
                 val p = batch[i]
                 if (html == null) {
@@ -1574,8 +1563,9 @@ class DownloadEngine(
                     if (codes[i] == 404 || codes[i] == 410) gone.add(p)
                     continue
                 }
-                pageHtml[p] = html
-                last = maxOf(last, site.maxPage(Jsoup.parse(html, base), slug))
+                val d = Jsoup.parse(html, base)
+                pageFound[p] = Listing.collect(d, site, slug)
+                last = maxOf(last, site.maxPage(d, slug))
             }
             fetched = batch.last()
         }
@@ -1597,16 +1587,16 @@ class DownloadEngine(
            count raised AFTER the fetch loop ended — by the tail confirmation
            or a retry, both of which read pagination off pages page 1 hadn't
            seen — leaves pages that were never requested at all. The collect
-           loop simply skips what isn't in `pageHtml`, so those pages never
+           loop simply skips what isn't in `pageFound`, so those pages never
            entered `missed`: the listing read as COMPLETE with fifty chapters
            absent, and the dedupe deleted their files. */
         fun accountForRange() {
-            for (p in 2..last) if (p !in pageHtml && p !in missed) missed.add(p)
+            for (p in 2..last) if (p !in pageFound && p !in missed) missed.add(p)
         }
         fun forgiveOverRead() {
             /* the rule itself is in Listing.forgivableTailPages, so it can be
                tested without a network — see ListingTest */
-            val forgivable = Listing.forgivableTailPages(missed, gone, pageHtml.keys, last)
+            val forgivable = Listing.forgivableTailPages(missed, gone, pageFound.keys, last)
             if (forgivable.isNotEmpty()) {
                 missed.removeAll(forgivable.toSet())
                 return
@@ -1627,11 +1617,10 @@ class DownloadEngine(
            be forgiven. */
         accountForRange()
         val tailSuspects = missed.filter { p ->
-            p in gone && p > (pageHtml.keys.maxOrNull() ?: 1)
+            p in gone && p > (pageFound.keys.maxOrNull() ?: 1)
         }
         if (tailSuspects.isNotEmpty() && !stopRequested) {
             status("Confirming ${tailSuspects.size} listing page(s) that report missing…")
-            val htmls = arrayOfNulls<String>(tailSuspects.size)
             /* The status, not just "did it load". This is the LAST word on a
                tail page before forgiveness is decided a few lines below, and
                forgiveness treats the page's chapters as never having existed
@@ -1639,27 +1628,14 @@ class DownloadEngine(
                Throwing the code away meant a page that 404'd once and then
                merely timed out here was forgiven on the strength of the first
                answer, and a timeout is no evidence at all. */
-            val codes = IntArray(tailSuspects.size)
-            coroutineScope {
-                val sem = Semaphore(conc)
-                for ((i, p) in tailSuspects.withIndex()) {
-                    launch {
-                        sem.withPermit {
-                            if (!stopRequested) {
-                                val r = fetch(site.listPageUrl(base, slug, p))
-                                htmls[i] = r.html
-                                codes[i] = r.status
-                            }
-                        }
-                    }
-                }
-            }
+            val (htmls, codes) = fetchListPages(site, base, slug, tailSuspects, conc, honorStop = true)
             for ((i, html) in htmls.withIndex()) {
                 val p = tailSuspects[i]
                 if (!Listing.record(p, Listing.answer(html, codes[i]), gone, missed)) continue
                 /* it was there after all — a real page, not an over-read */
-                pageHtml[p] = html!!
-                last = maxOf(last, site.maxPage(Jsoup.parse(html, base), slug))
+                val d = Jsoup.parse(html!!, base)
+                pageFound[p] = Listing.collect(d, site, slug)
+                last = maxOf(last, site.maxPage(d, slug))
             }
             accountForRange()
         }
@@ -1683,29 +1659,15 @@ class DownloadEngine(
             if (stopRequested) break
             status("Re-fetching ${missed.size} listing page(s) — pass $listPass/3…")
             val retry = missed.toList()
-            val htmls = arrayOfNulls<String>(retry.size)
-            val codes = IntArray(retry.size)
-            coroutineScope {
-                val sem = Semaphore(conc)
-                for ((i, p) in retry.withIndex()) {
-                    launch {
-                        sem.withPermit {
-                            if (!stopRequested) {
-                                val r = fetch(site.listPageUrl(base, slug, p))
-                                htmls[i] = r.html
-                                codes[i] = r.status
-                            }
-                        }
-                    }
-                }
-            }
+            val (htmls, codes) = fetchListPages(site, base, slug, retry, conc, honorStop = true)
             for ((i, html) in htmls.withIndex()) {
                 /* One rule for all three passes — see Listing.answer. `gone`
                    is what forgiveness is granted on, so it has to say what the
                    LAST attempt found rather than what any attempt ever found. */
                 if (!Listing.record(retry[i], Listing.answer(html, codes[i]), gone, missed)) continue
-                pageHtml[retry[i]] = html!!
-                last = maxOf(last, site.maxPage(Jsoup.parse(html, base), slug))
+                val d = Jsoup.parse(html!!, base)
+                pageFound[retry[i]] = Listing.collect(d, site, slug)
+                last = maxOf(last, site.maxPage(d, slug))
             }
             accountForRange()
         }
@@ -1739,14 +1701,14 @@ class DownloadEngine(
            as ones the site no longer lists. */
         var blank = 0
         for (p in 2 until firstGap) {
-            val html = pageHtml[p] ?: continue
+            val found = pageFound[p] ?: continue
             val before = seen.size
-            if (addLinks(Jsoup.parse(html, base)) > 0) {
+            if (addFound(found) > 0) {
                 lastChapterPage = p
                 chaptersBeforePage = before
                 continue
             }
-            pageHtml.remove(p)
+            pageFound.remove(p)
             missed.add(p)
             /* NOT `gone`. That set means "the site said this page is not
                there", which is the only evidence that excuses a page as the
@@ -1782,7 +1744,7 @@ class DownloadEngine(
             )
         }
 
-        val store = DownloadStore(context)
+        val store = DownloadStore.of(context)
         val folderKey = treeUri.toString()
         val chapters = seen.values.toMutableList()
         /* the site's exact order (listing-page sequence): this is where each
@@ -2013,14 +1975,23 @@ class DownloadEngine(
             /* fallback: one folder listing (verify non-empty — files may have
                been copied in from elsewhere), then rebuild the index */
             val rows = ArrayList<Pair<String, String>>()
-            for (f in dir.listFiles()) {
-                val n = f.name ?: continue
+            /* One provider query for the whole folder. DocumentFile asks the
+               provider again for each file's name, size and type — about
+               20,000 calls for a 7,000-file folder. A listing that fails
+               reads as empty and a nameless entry is skipped, both as
+               DocumentFile reads them. */
+            val kids = try {
+                Saf.children(context.contentResolver, treeUri, DocumentsContract.getDocumentId(dir.uri))
+            } catch (e: Exception) { emptyList() }
+            for (e in kids) {
+                val n = e.name.ifEmpty { null } ?: continue
                 /* Half-written files are invisible to every other lister by
                    design; this one indexed them as chapters, so a run killed
                    mid-write left rows pointing at documents the sweep then
                    deleted — a count the Library shows and the ownership check
                    trusts, backed by nothing. */
                 if (Zips.isPartName(n)) continue
+                val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, e.docId).toString()
                 if (Zips.isGzName(n)) {
                     /* A compressed chapter IS that chapter — index it under
                        its plain name against the .gz document. Counting it as
@@ -2034,16 +2005,16 @@ class DownloadEngine(
                        Counting it as present kept it out of every later fetch,
                        so it stayed broken for good — the loose branch has
                        always guarded on length; this one didn't. */
-                    if (f.length() > 0) {
+                    if (e.size > 0) {
                         existing.add(base)
-                        rows.add(base to f.uri.toString())
+                        rows.add(base to uri)
                     }
                     continue
                 }
                 /* translated/ and scenes/ report a size too (4096 on the
                    external-storage provider) and became chapter rows, which
                    pushed the local count past a missing chapter. */
-                if (f.length() > 0 && !f.isDirectory) { existing.add(n); rows.add(n to f.uri.toString()) }
+                if (e.size > 0 && !e.isDir) { existing.add(n); rows.add(n to uri) }
             }
             store.addAll(folderKey, slug, rows)
         }
@@ -2445,15 +2416,6 @@ class DownloadEngine(
         status((if (stopRequested) "Stopped: " else "Done: ") + summary)
     }
 
-    /* already English? more than half the characters are English-alphabet
-       letters (Vietnamese's diacritics push its ratio below that). */
-    private fun looksEnglish(text: String): Boolean {
-        if (text.isEmpty()) return false
-        var eng = 0
-        for (c in text) if (c in 'a'..'z' || c in 'A'..'Z') eng++
-        return eng.toDouble() / text.length > 0.5
-    }
-
     /* With compression on, write the chapter gzipped in the first place
        rather than saving it plain for the post-download pass to read back,
        rewrite and delete — three times the I/O for the same file. Falls
@@ -2527,33 +2489,13 @@ class DownloadEngine(
                     ?.let { return it.toString() }
             }
         }
-        /* Write under a name nothing adopts and rename it into place once the
-           bytes are down — the same protection the compressed path has had.
-           Without it a process killed mid-write leaves a short file that has a
-           length and no recorded page, so the index counts it as the finished
-           chapter and never fetches it again: truncated for good. */
-        val tmp = Zips.partName(name)
-        val f = dir.createFile("text/plain", tmp)
-            ?: throw RuntimeException("could not create $name")
-        try {
-            val out = context.contentResolver.openOutputStream(f.uri)
-                ?: throw RuntimeException("could not open $name")
-            out.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-            val done = DocumentsContract.renameDocument(context.contentResolver, f.uri, name)
-                ?: throw RuntimeException("could not name $name")
-            /* renameDocument does not fail on a taken name — it MINTS one and
-               returns a valid Uri for it. Recording that as the chapter left
-               the real name pointing at whatever was already there, and the
-               file we just wrote under a name nothing in the app matches. */
-            val got = Zips.docName(context.contentResolver, done)
-            if (got != null && Zips.isMinted(name, got)) {
-                try { DocumentsContract.deleteDocument(context.contentResolver, done) } catch (e2: Exception) {}
-                throw RuntimeException("$name is taken")
+        val done = try {
+            Zips.writeUnder(context.contentResolver, dir.uri, Zips.partName(name), name, "text/plain") {
+                it.write(text.toByteArray(Charsets.UTF_8))
             }
-            return done.toString()
-        } catch (e: Exception) {
-            try { f.delete() } catch (e2: Exception) {}
-            throw e
+        } catch (e: java.io.IOException) {
+            throw RuntimeException(e.message)
         }
+        return done.toString()
     }
 }

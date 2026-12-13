@@ -5,6 +5,12 @@
 # (tools/seal-changelog.py).
 
 	Behind the scenes: more careful checks on each change
+1.50.7	A chapter's picture is never asked for twice at once, a picture missed while offline is tried again, and the picture viewer sharpens to the full picture
+1.50.6	Changing the text size keeps your place, the lock screen shows the right chapter after a jump, and a translation already paid for is kept when the network or sign-in fails
+1.50.5	The Library and the chapter list change only the rows that changed, and a novel's details show right away
+1.50.4	Downloading and checking long novels does less work for each chapter and each list page
+1.50.3	Covers load faster, and deleting a novel also clears its saved reading spot and sleep marks
+1.50.2	The Library dot sits to the right of the novel's name
 1.50.1	The Library dot sits beside the novel's name
 1.49.2	Search the list of speech edits
 1.49.1	Say numbers like 300,000 as three hundred thousand
