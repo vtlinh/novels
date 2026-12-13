@@ -73,7 +73,11 @@ object ImportedBook {
 
     class CannotRead(message: String) : Exception(message)
 
-    fun isImported(url: String) = url.startsWith(URL_MARK)
+    /* The novel's chapters came out of one book file — added from the
+       phone, or downloaded whole from a site that serves files — so no
+       site has a chapter list to check it against, and nothing may rename
+       or tidy its chapters as if one did. */
+    fun fromFile(url: String) = url.startsWith(URL_MARK) || Sites.forUrl(url)?.servesFiles == true
 
     fun urlFor(format: Format) = URL_MARK + when (format) {
         Format.PDF -> "pdf"
@@ -136,6 +140,15 @@ object ImportedBook {
         if (suffix.isEmpty()) return "Chapter $n.txt"
         return "Chapter $n - $suffix.txt"
     }
+
+    /* A book downloaded whole from a site: the site's title, author and
+       blurb are the ones its page shows, so they win wherever it has them,
+       and the file's own fill the gaps. The chapters are always the file's. */
+    fun withSiteData(book: Book, title: String?, author: String?, description: String?) = book.copy(
+        title = title?.trim()?.ifEmpty { null } ?: book.title,
+        author = author?.trim()?.ifEmpty { null } ?: book.author,
+        description = description?.trim()?.ifEmpty { null } ?: book.description,
+    )
 
     fun summary(title: String, count: Int, byPage: Boolean): String {
         val unit = when {

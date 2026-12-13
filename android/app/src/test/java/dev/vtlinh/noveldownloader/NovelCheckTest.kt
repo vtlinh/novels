@@ -36,6 +36,16 @@ class NovelCheckTest {
         assertEquals(emptyList<String>(), NovelCheck.candidates("import:kindle", "import-door"))
     }
 
+    /* bdebooks.com serves each book as one EPUB, saved like a file added
+       from the phone: there is no chapter list on the site to check. */
+    @Test
+    fun `a book downloaded as one file is not checked against a site`() {
+        assertEquals(
+            emptyList<String>(),
+            NovelCheck.candidates("https://bdebooks.com/en/books/the-blue-castle/", "the-blue-castle"),
+        )
+    }
+
     @Test
     fun `a novel with no recorded address is tried everywhere`() {
         assertEquals(

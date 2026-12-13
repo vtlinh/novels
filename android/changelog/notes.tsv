@@ -3,8 +3,9 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
+	Books from bdebooks.com can be downloaded: the app saves the site's EPUB with its title, author, description and cover
 
-	Behind the scenes: more careful checks on each change
+1.50.10	Behind the scenes: more careful checks on each change
 1.50.8	While a novel downloads, its open chapter list adds each new chapter without rereading the whole folder
 1.50.7	A chapter's picture is never asked for twice at once, a picture missed while offline is tried again, and the picture viewer sharpens to the full picture
 1.50.6	Changing the text size keeps your place, the lock screen shows the right chapter after a jump, and a translation already paid for is kept when the network or sign-in fails

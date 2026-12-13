@@ -994,6 +994,97 @@ class DownloadEngine(
         return out
     }
 
+    /* The whole book as one EPUB, saved the way a file added from the phone
+       is, with the site's own book data over the file's. Nothing is
+       registered or created until the file is in hand and has been read,
+       so a refused or garbled download leaves the library as it was. Never
+       translated: these sites serve books in English. */
+    private fun saveBookFile(
+        site: Site,
+        base: String,
+        slug: String,
+        author: String?,
+        doc: org.jsoup.nodes.Document,
+        treeUri: Uri,
+    ) {
+        val folderKey = treeUri.toString()
+        val store = DownloadStore.of(context)
+        val key = Ownership.normKey(slug)
+        if (store.novels(folderKey).any { Ownership.normKey(it.slug) == key }) {
+            log("Already in your library — not downloading it again")
+            status("Already in your library")
+            return
+        }
+        val request = site.bookFile(doc)
+        if (request == null) {
+            log("This page offers no EPUB to download")
+            status("Error: no EPUB on this page")
+            return
+        }
+        status("Downloading the book…")
+        val bytes = try {
+            fetchFile(site, request)
+        } catch (e: ImportedBook.CannotRead) {
+            log("Could not download the book — ${e.message}")
+            null
+        }
+        if (bytes == null) {
+            if (!stopRequested) status("Error: could not download the book")
+            return
+        }
+        val fileBook = try {
+            ImportedBook.read("$slug.epub", bytes)
+        } catch (e: ImportedBook.CannotRead) {
+            log("Could not read the downloaded book — ${e.message}")
+            status("Error: could not read the book")
+            return
+        }
+        val title = site.title(doc)?.let { Extractor.stripAuthor(it, author) }
+        val book = ImportedBook.withSiteData(fileBook, title, author, site.description(doc))
+        try {
+            BookImport.save(context, treeUri, book, slug, base) { line -> status(line) }
+        } catch (e: ImportedBook.CannotRead) {
+            log("Could not save the book — ${e.message}")
+            status("Error: ${e.message}")
+            return
+        }
+        store.setNovelInfo(
+            folderKey, slug,
+            altNames = site.alternativeNames(doc),
+            genres = site.genres(doc),
+            source = site.source(doc),
+            statusLabel = site.statusLabel(doc),
+            siteRating = site.rating(doc),
+        )
+        saveCover(slug, doc)
+        if (!coverFile(context, slug).exists()) BookCoverFetch.fromFile(context, slug, bytes, "$slug.epub")
+        log("${book.title} — ${book.chapters.size} chapters, saved from the site's EPUB")
+        status(ImportedBook.summary(book.title, book.chapters.size, book.byPage))
+    }
+
+    /* The POST a FileRequest describes, through the site's Pace gate, read
+       whole up to the size a book file may be. Null when the site would not
+       answer with one. */
+    private fun fetchFile(site: Site, request: FileRequest): ByteArray? {
+        if (!Pace.await(site) { stopRequested }) return null
+        val form = okhttp3.FormBody.Builder().apply {
+            for ((k, v) in request.form) add(k, v)
+        }.build()
+        val call = Request.Builder().url(request.url).header("User-Agent", UA).post(form).build()
+        return try {
+            client.newCall(call).execute().use { r ->
+                if (!r.isSuccessful) {
+                    log("The site answered HTTP ${r.code}")
+                    return null
+                }
+                r.body?.byteStream()?.use { BookImport.readCapped(it) }
+            }
+        } catch (e: java.io.IOException) {
+            log("Network error — ${e.message}")
+            null
+        }
+    }
+
     /* fetch the novel-page cover once into app-private storage (non-fatal) */
     private fun saveCover(slug: String, doc: org.jsoup.nodes.Document) {
         try {
@@ -1089,7 +1180,10 @@ class DownloadEngine(
         folderKey: String,
         expectTitle: String? = null,
     ): SiteStatus? = withContext(Dispatchers.IO) {
-        val site = Sites.forUrl(novelUrl) ?: return@withContext null
+        /* A book saved from one file has no chapter list to check, and the
+           renames and tidying a check leads to would be acting on nothing.
+           Refused here, not only by the callers that filter such books out. */
+        val site = Sites.forUrl(novelUrl)?.takeUnless { it.servesFiles } ?: return@withContext null
         val (base, slug) = site.normalize(novelUrl)
         val first = fetch(base)
         if (first.html == null) return@withContext null
@@ -1341,7 +1435,8 @@ class DownloadEngine(
         point: Resume.Point,
         recorded: List<String>,
     ): SiteStatus? = withContext(Dispatchers.IO) {
-        val site = Sites.forUrl(novelUrl) ?: return@withContext null
+        /* see checkStatus */
+        val site = Sites.forUrl(novelUrl)?.takeUnless { it.servesFiles } ?: return@withContext null
         val (base, slug) = site.normalize(novelUrl)
         /* A list on a page of its own is one page and is read whole; there
            is no tail to resume from, and the splice below reads the novel
@@ -1498,6 +1593,10 @@ class DownloadEngine(
             site.title(doc) ?: slug,
             author,
         )
+        if (site.servesFiles) {
+            saveBookFile(site, base, slug, author, doc, treeUri)
+            return@withContext
+        }
         val listDoc = listingDoc(site, base, slug, doc)
         if (listDoc == null) {
             log("Could not load the chapter list for $base")

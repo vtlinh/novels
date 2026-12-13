@@ -30,6 +30,24 @@ object BookImport {
         for (n in store.novels(folder)) taken.add(Ownership.normKey(n.slug))
         for (s in store.chapterSlugs(folder)) taken.add(Ownership.normKey(s))
         val slug = ImportedBook.uniqueSlug(ImportedBook.slugFor(book.title, displayName), taken)
+        save(ctx, tree, book, slug, ImportedBook.urlFor(book.format), onProgress)
+        return ImportedBook.summary(book.title, book.chapters.size, book.byPage)
+    }
+
+    /* A book already read out of its file, saved as the novel `slug` under
+       `url`: a folder of its own, registered before the chapters are
+       written, and all of it taken back if any chapter fails to save. */
+    fun save(
+        ctx: Context,
+        tree: Uri,
+        book: ImportedBook.Book,
+        slug: String,
+        url: String,
+        onProgress: (String) -> Unit,
+    ) {
+        val cr = ctx.contentResolver
+        val folder = tree.toString()
+        val store = DownloadStore.of(ctx)
         val rootId = Saf.rootId(tree)
         val takenNames = Saf.children(cr, tree, rootId, includeSize = false).map { it.name }.toSet()
         val wanted = ImportedBook.uniqueName(Extractor.folderName(book.title, slug), takenNames)
@@ -39,7 +57,7 @@ object BookImport {
         ) ?: throw ImportedBook.CannotRead(ImportedBook.SAVE)
         val dirId = DocumentsContract.getDocumentId(made)
         val dirName = Zips.docName(cr, made) ?: wanted
-        store.registerNovel(folder, slug, ImportedBook.urlFor(book.format), book.title, System.currentTimeMillis())
+        store.registerNovel(folder, slug, url, book.title, System.currentTimeMillis())
         store.setDirName(folder, slug, dirName)
         store.claimFolderName(folder, dirName, slug)
         try {
@@ -53,7 +71,6 @@ object BookImport {
             if (e is ImportedBook.CannotRead) throw e
             throw ImportedBook.CannotRead(ImportedBook.SAVE)
         }
-        return ImportedBook.summary(book.title, book.chapters.size, book.byPage)
     }
 
     private fun writeChapters(
@@ -120,7 +137,7 @@ object BookImport {
         try { DocumentsContract.deleteDocument(cr, uri) } catch (e: Exception) {}
     }
 
-    private fun readCapped(input: InputStream): ByteArray {
+    fun readCapped(input: InputStream): ByteArray {
         val out = ByteArrayOutputStream()
         val buf = ByteArray(64 * 1024)
         var total = 0

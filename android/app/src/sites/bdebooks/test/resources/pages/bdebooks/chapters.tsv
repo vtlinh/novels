@@ -1,0 +1,3 @@
+# bdebooks.com serves every book as one EPUB, so no chapter page is ever
+# read and none is captured. The file is here because every site owes one.
+site	file	url	novel	which	heading_number	content_chars	novel_max_page	novel_completed

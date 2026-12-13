@@ -12,6 +12,7 @@ rather than against themselves. The three shapes the corpus holds:
   schema.org microdata    itemprop="ratingValue" / "bestRating" / "ratingCount"
   "Rating: X/Y from N"    novelfull's info block
   "X / Y ( N votes )"     freewebnovel's p.vote
+  "X out of Y ... Ratings: N"   bdebooks' p.bkp-score__num and its count
 
 Run from the repository root:  python3 tools/measure-ratings.py
 """
@@ -41,6 +42,11 @@ SHAPES = [
         re.S,
     ),
     re.compile(r'class="vote">\s*' + NUM + r"\s*/\s*([\d.]+)\s*\(\s*" + COUNT + r"\s*votes?", re.S),
+    re.compile(
+        r'class="bkp-score__num">\s*' + NUM + r"\s*<small>\s*out of\s*([\d.]+)\s*</small>.*?"
+        r'class="bkp-score__count">\s*Ratings:\s*' + COUNT,
+        re.S,
+    ),
 ]
 
 
