@@ -25,7 +25,7 @@ object BookImport {
             ?: throw ImportedBook.CannotRead(ImportedBook.OPEN)
         val book = ImportedBook.read(displayName, bytes)
         val folder = tree.toString()
-        val store = DownloadStore(ctx)
+        val store = DownloadStore.of(ctx)
         val taken = HashSet<String>()
         for (n in store.novels(folder)) taken.add(Ownership.normKey(n.slug))
         for (s in store.chapterSlugs(folder)) taken.add(Ownership.normKey(s))
@@ -67,7 +67,7 @@ object BookImport {
         onProgress: (String) -> Unit,
     ) {
         val cr = ctx.contentResolver
-        val store = DownloadStore(ctx)
+        val store = DownloadStore.of(ctx)
         val parent = DocumentsContract.buildDocumentUriUsingTree(tree, dirId)
         val compress = Compression.enabled(ctx)
         val names = ArrayList<String>(book.chapters.size)

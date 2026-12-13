@@ -56,7 +56,7 @@ class NovelListActivity : AppCompatActivity() {
     }
 
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
-    private val store by lazy { DownloadStore(this) }
+    private val store by lazy { DownloadStore.of(this) }
     private var folderKey: String? = null
     private var showingRead = false
 
@@ -90,11 +90,7 @@ class NovelListActivity : AppCompatActivity() {
             val pending = pendingShareUrl
             pendingShareUrl = null
             if (uri != null) {
-                contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
-                prefs.edit().putString("tree", uri.toString()).apply()
+                Saf.adoptTree(this, uri)
                 folderKey = uri.toString()
                 pending?.let { startShareDownload(it) }
             }
@@ -385,11 +381,7 @@ class NovelListActivity : AppCompatActivity() {
            live Download buttons, and the failure only surfaced deep in a
            download log. Confirm we still hold the grant; it's one cheap
            lookup against a list the system already keeps. */
-        val granted = try {
-            contentResolver.persistedUriPermissions.any {
-                it.isReadPermission && it.uri.toString() == folder
-            }
-        } catch (e: Exception) { true }   // can't tell → don't cry wolf
+        val granted = Saf.hasGrant(contentResolver, folder)
         if (!granted) err += " folder-access-lost"
         if (granted && !store.isScanned(folder)) err += scanFolder(folder)
 
@@ -531,45 +523,19 @@ class NovelListActivity : AppCompatActivity() {
        took minutes on big folders). Registers every unaccounted novel folder
        and records on-disk chapter counts, then marks the folder scanned so
        this never runs again. Returns an error tag or "". */
-    /* Fast SAF listing: one ContentResolver query per directory returning
-       (docId, name, isDir) for every child. */
-    private fun children(treeUri: Uri, docId: String): List<Triple<String, String, Boolean>> {
-        val out = ArrayList<Triple<String, String, Boolean>>()
-        val uri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
-        contentResolver.query(
-            uri,
-            arrayOf(
-                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_MIME_TYPE,
-            ),
-            null, null, null,
-        )?.use { c ->
-            while (c.moveToNext()) {
-                out.add(
-                    Triple(
-                        c.getString(0), c.getString(1) ?: "",
-                        c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR,
-                    ),
-                )
-            }
-        }
-        return out
-    }
-
     private fun scanFolder(folder: String): String {
         val treeUri = Uri.parse(folder)
-        fun children(docId: String) = children(treeUri, docId)
+        fun children(docId: String) = Saf.children(contentResolver, treeUri, docId, includeSize = false)
 
         val dirs = try {
             children(DocumentsContract.getTreeDocumentId(treeUri))
-                .filter { it.third }.associate { it.second to it.first }   // name -> docId
+                .filter { it.isDir }.associate { it.name to it.docId }   // name -> docId
         } catch (e: Exception) {
             /* don't mark scanned — retry next open once access is back */
             return " folder-access-lost(${e.message})"
         }
         fun countIn(docId: String): Int = try {
-            children(docId).count { !it.third && ChapterName.isStored(it.second) }
+            children(docId).count { !it.isDir && ChapterName.isStored(it.name) }
         } catch (e: Exception) { 0 }
 
         try {
@@ -645,11 +611,7 @@ class NovelListActivity : AppCompatActivity() {
             status.text = "Pick a download folder first."
             return
         }
-        val stillGranted = try {
-            contentResolver.persistedUriPermissions.any {
-                it.isReadPermission && it.uri.toString() == folderKey
-            }
-        } catch (e: Exception) { true }
+        val stillGranted = Saf.hasGrant(contentResolver, folderKey ?: return)
         if (!stillGranted) {
             list.removeAllViews()
             status.text = "The download folder is no longer available — pick it again in Settings."
@@ -1094,7 +1056,9 @@ class NovelListActivity : AppCompatActivity() {
                 val dirName = try {
                     store.dirNameOrGuess(folder, slug, row.rec.title)
                 } catch (e: Exception) { Extractor.folderName(row.rec.title.ifEmpty { slug }, slug) }
-                val kids = children(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
+                val kids = Saf.children(
+                    contentResolver, treeUri, DocumentsContract.getTreeDocumentId(treeUri), includeSize = false,
+                )
                 /* The recorded name first — it is the only one that can be
                    trusted when two novels' titles sanitise alike. The slug
                    match stays as a FALLBACK for when that name isn't on disk
@@ -1102,13 +1066,13 @@ class NovelListActivity : AppCompatActivity() {
                    danger was being tried alongside the recorded name, where
                    the provider's enumeration order decided which of two
                    colliding novels got deleted. */
-                val dir = kids.firstOrNull { it.third && it.second == dirName }
-                    ?: kids.firstOrNull { it.third && slugify(it.second) == slug }
+                val dir = kids.firstOrNull { it.isDir && it.name == dirName }
+                    ?: kids.firstOrNull { it.isDir && slugify(it.name) == slug }
                 if (dir != null) {
                     /* a refusal is REPORTED, not thrown */
                     deleted = DocumentsContract.deleteDocument(
                         contentResolver,
-                        DocumentsContract.buildDocumentUriUsingTree(treeUri, dir.first),
+                        DocumentsContract.buildDocumentUriUsingTree(treeUri, dir.docId),
                     )
                 } else if (row.local > 0 && filesStillThere(treeUri, folder, slug)) {
                     /* Not found by name, but its chapters still open — so the

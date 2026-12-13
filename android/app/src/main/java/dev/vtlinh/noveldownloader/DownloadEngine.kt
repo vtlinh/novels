@@ -1248,7 +1248,7 @@ class DownloadEngine(
            tidied by a status check without having to re-download every
            novel to get it. Both passes leave early when there's nothing to
            do, which is the normal case for most novels in a sweep. */
-        val store = DownloadStore(context)
+        val store = DownloadStore.of(context)
         val treeUri = Uri.parse(folderKey)
         val dir = novelDir(treeUri, store, folderKey, slug, doc, site)
         /* Ask again, here. The caller tests "is this novel downloading?"
@@ -1448,7 +1448,7 @@ class DownloadEngine(
         val filenames = (1..total).map { "Chapter $it.txt" }
         if (spliced.added > 0) log("+ $slug: ${spliced.added} new chapter(s) since the last check")
         try {
-            DownloadStore(context).setResumePoint(
+            DownloadStore.of(context).setResumePoint(
                 folderKey, slug,
                 resumePoint(site, base, slug, lastChapterPage, chaptersBeforePage),
             )
@@ -1782,7 +1782,7 @@ class DownloadEngine(
             )
         }
 
-        val store = DownloadStore(context)
+        val store = DownloadStore.of(context)
         val folderKey = treeUri.toString()
         val chapters = seen.values.toMutableList()
         /* the site's exact order (listing-page sequence): this is where each

@@ -1,6 +1,8 @@
 package dev.vtlinh.noveldownloader
 
 import android.content.ContentResolver
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 
@@ -47,6 +49,26 @@ object Saf {
     }
 
     fun rootId(treeUri: Uri): String = DocumentsContract.getTreeDocumentId(treeUri)
+
+    /* Do we still hold the grant on the picked folder? A folder the user
+       deleted, an SD card that came out, or a grant revoked in system
+       settings otherwise presents as a healthy library. One lookup against a
+       list the system already keeps. Compared as the string stored in the
+       "tree" pref. A lookup that throws answers true: can't tell → don't cry
+       wolf. */
+    fun hasGrant(cr: ContentResolver, tree: String): Boolean = try {
+        cr.persistedUriPermissions.any { it.isReadPermission && it.uri.toString() == tree }
+    } catch (e: Exception) { true }
+
+    /* Take the folder the user just picked: keep the grant across restarts
+       and make it the app's download folder. */
+    fun adoptTree(ctx: Context, uri: Uri) {
+        ctx.contentResolver.takePersistableUriPermission(
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+        )
+        ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit().putString("tree", uri.toString()).apply()
+    }
 
     /* One document, by id — not a children listing of its parent. */
     fun exists(cr: ContentResolver, treeUri: Uri, docId: String): Boolean = try {

@@ -59,7 +59,7 @@ object StatusAutoCheck {
     }
 
     private suspend fun runSweep(context: Context, folder: String) {
-        val store = DownloadStore(context)
+        val store = DownloadStore.of(context)
         val engine = DownloadEngine(
             context,
             { line -> DownloadService.appendLog(line) },

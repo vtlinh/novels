@@ -47,30 +47,14 @@ class ChapterListActivity : AppCompatActivity() {
             val pictured: Set<String> = emptySet(),  // filenames with a picture on the row
         )
 
-        /* does this docId still resolve? one single-row query — the cheap
-           validity check for the cached listing */
-        private fun docExists(
-            cr: android.content.ContentResolver,
-            treeUri: Uri,
-            docId: String,
-        ): Boolean = try {
-            cr.query(
-                android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docId),
-                arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID),
-                null, null, null,
-            )?.use { it.moveToFirst() } == true
-        } catch (e: Exception) {
-            false
-        }
-
         /* is this cached ref still backed by something on disk? */
         private fun refUsable(
             cr: android.content.ContentResolver,
             treeUri: Uri,
             ref: String,
         ): Boolean = when {
-            Zips.isGzRef(ref) -> docExists(cr, treeUri, Zips.gzDocId(ref))
-            else -> docExists(cr, treeUri, ref)
+            Zips.isGzRef(ref) -> Saf.exists(cr, treeUri, Zips.gzDocId(ref))
+            else -> Saf.exists(cr, treeUri, ref)
         }
 
         /* The chapters of one novel dir, with refs for both languages —
@@ -92,7 +76,7 @@ class ChapterListActivity : AppCompatActivity() {
         ): Chapters {
             val cr = context.contentResolver
             val folder = treeUri.toString()
-            val store = if (slug != null) DownloadStore(context) else null
+            val store = if (slug != null) DownloadStore.of(context) else null
             /* Same chapter rows the listing already keys off. The
                picture mark is the image column — do not wait for the
                synopsis-grid thumbs. */
@@ -136,7 +120,7 @@ class ChapterListActivity : AppCompatActivity() {
                listing that never had that chapter, and nothing clears it
                again once the download ends. */
             val epoch = if (store != null && slug != null) store.chapterListEpoch(folder, slug) else -1L
-            val dirs = Saf.children(cr, treeUri, Saf.rootId(treeUri))
+            val dirs = Saf.children(cr, treeUri, Saf.rootId(treeUri), includeSize = false)
             val dir = dirs.firstOrNull { it.isDir && it.name == dirName }
                 ?: return Chapters(emptyList(), emptyMap(), emptyMap(), pictured)
             /* The rules for what a folder holds live in Folder, which has no
@@ -343,7 +327,7 @@ class ChapterListActivity : AppCompatActivity() {
         bindCover(slug, intent.getStringExtra("title").orEmpty())
         lifecycleScope.launch {
             var rec = withContext(Dispatchers.IO) {
-                try { DownloadStore(this@ChapterListActivity).novel(folder, slug) } catch (e: Exception) { null }
+                try { DownloadStore.of(this@ChapterListActivity).novel(folder, slug) } catch (e: Exception) { null }
             }
             /* Old downloads only have author (if that). Pull the rest when the
                synopsis or the site's rating is still missing and we know
@@ -355,7 +339,7 @@ class ChapterListActivity : AppCompatActivity() {
                 val fetched = withContext(Dispatchers.IO) {
                     try {
                         val info = NovelPageInfo.fetch(url) ?: return@withContext null
-                        DownloadStore(this@ChapterListActivity).setNovelInfo(
+                        DownloadStore.of(this@ChapterListActivity).setNovelInfo(
                             folder, slug,
                             author = info.author,
                             altNames = info.altNames,
@@ -370,7 +354,7 @@ class ChapterListActivity : AppCompatActivity() {
                 }
                 if (fetched != null) {
                     rec = withContext(Dispatchers.IO) {
-                        try { DownloadStore(this@ChapterListActivity).novel(folder, slug) } catch (e: Exception) { rec }
+                        try { DownloadStore.of(this@ChapterListActivity).novel(folder, slug) } catch (e: Exception) { rec }
                     }
                 }
             }
@@ -965,7 +949,7 @@ class ChapterListActivity : AppCompatActivity() {
           try {
             val chapters = withContext(Dispatchers.IO) {
                 val order = slug?.let {
-                    try { DownloadStore(this@ChapterListActivity).getChapterOrder(folder, it) } catch (e: Exception) { null }
+                    try { DownloadStore.of(this@ChapterListActivity).getChapterOrder(folder, it) } catch (e: Exception) { null }
                 } ?: emptyMap()
                 /* the provider throws when the persisted grant is gone or a
                    cursor window overflows, and this coroutine has no handler:

@@ -1,6 +1,7 @@
 package dev.vtlinh.noveldownloader
 
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONArray
@@ -97,7 +98,7 @@ data class ChapterImage(
     val ord: Int = 0,
 )
 
-class DownloadStore(context: Context) :
+class DownloadStore private constructor(context: Context) :
     SQLiteOpenHelper(context.applicationContext, "downloads.db", null, Schema.VERSION) {
 
     /* Same file the activities use, so a growth stamp written here is the
@@ -106,10 +107,26 @@ class DownloadStore(context: Context) :
 
     companion object {
         private const val RETAIN_MS = 29L * 24 * 60 * 60 * 1000   // Anthropic keeps batch results 29 days
-        /* Process-wide, because every screen builds its own helper over the
-           same database — a per-instance counter would miss the clear the
-           download service just did. Keyed per novel: a single counter meant
-           any chapter saved anywhere in the library invalidated the walk of
+
+        /* One helper for the whole process. Every caller used to build its
+           own — dozens of sites, several per call inside hot helpers — and
+           each was a fresh SQLiteOpenHelper with its own connection that
+           nothing ever closed. Separate connections on one (non-WAL) file can
+           meet as "database is locked", which most callers swallow, so a
+           read or write could quietly fail. The helper holds nothing but
+           the app-wide prefs, so sharing it changes no result. */
+        @Volatile private var shared: DownloadStore? = null
+
+        fun of(context: Context): DownloadStore =
+            shared ?: synchronized(this) {
+                shared ?: DownloadStore(context.applicationContext).also { shared = it }
+            }
+
+        /* Process-wide, not per instance: the helper is shared today, but the
+           download service, the screens and the image helpers all reach this
+           database, and a counter tied to any one helper would miss the clear
+           the download service just did. Keyed per novel: a single counter
+           meant any chapter saved anywhere in the library invalidated the walk of
            the novel you were looking at, so its listing could never be cached
            while any download ran — a full SAF walk of a 7k-file folder every
            five seconds, thrown away each time. */
@@ -560,47 +577,48 @@ class DownloadStore(context: Context) :
         db.execSQL("UPDATE novels SET url=? WHERE folder=? AND slug=?", arrayOf(url, folder, slug))
     }
 
+    private val novelColumns = arrayOf(
+        "slug", "url", "title", "started", "total", "complete", "author", "disk_count",
+        "last_dl", "last_read", "auto_dl", "translate",
+        "resume_page", "resume_url", "resume_before",
+        "alt_names", "genres", "source", "description", "status_label",
+        "tts_lang", "marked_complete", "site_rating",
+    )
+
+    /* One `novels` row read with novelColumns, in that order. */
+    private fun readNovel(c: Cursor): NovelRec {
+        val page = c.getInt(12)
+        return NovelRec(
+            c.getString(0), c.getString(1) ?: "", c.getString(2) ?: "",
+            c.getString(6) ?: "",
+            c.getLong(3), c.getInt(4), c.getInt(5) != 0, c.getInt(7), c.getLong(8),
+            c.getLong(9),
+            autoDownload = c.getInt(10) != 0,
+            /* -1 is "follow the app-wide switch", which is not the
+               same as off — see Schema */
+            translate = c.getInt(11).let { if (it < 0) null else it != 0 },
+            resume = if (page > 0) {
+                Resume.Point(page, c.getString(13) ?: "", c.getInt(14))
+            } else {
+                null
+            },
+            altNames = c.getString(15) ?: "",
+            genres = c.getString(16) ?: "",
+            source = c.getString(17) ?: "",
+            description = c.getString(18) ?: "",
+            statusLabel = c.getString(19) ?: "",
+            ttsLang = Voices.pin(c.getString(20)),
+            markedComplete = c.getInt(21) != 0,
+            siteRating = c.getDouble(22),
+        )
+    }
+
     fun novels(folder: String): List<NovelRec> {
         val out = ArrayList<NovelRec>()
         readableDatabase.query(
-            "novels",
-            arrayOf(
-                "slug", "url", "title", "started", "total", "complete", "author", "disk_count",
-                "last_dl", "last_read", "auto_dl", "translate",
-                "resume_page", "resume_url", "resume_before",
-                "alt_names", "genres", "source", "description", "status_label",
-                "tts_lang", "marked_complete", "site_rating",
-            ),
-            "folder=?", arrayOf(folder), null, null, null,
+            "novels", novelColumns, "folder=?", arrayOf(folder), null, null, null,
         ).use { c ->
-            while (c.moveToNext()) {
-                val page = c.getInt(12)
-                out.add(
-                    NovelRec(
-                        c.getString(0), c.getString(1) ?: "", c.getString(2) ?: "",
-                        c.getString(6) ?: "",
-                        c.getLong(3), c.getInt(4), c.getInt(5) != 0, c.getInt(7), c.getLong(8),
-                        c.getLong(9),
-                        autoDownload = c.getInt(10) != 0,
-                        /* -1 is "follow the app-wide switch", which is not the
-                           same as off — see Schema */
-                        translate = c.getInt(11).let { if (it < 0) null else it != 0 },
-                        resume = if (page > 0) {
-                            Resume.Point(page, c.getString(13) ?: "", c.getInt(14))
-                        } else {
-                            null
-                        },
-                        altNames = c.getString(15) ?: "",
-                        genres = c.getString(16) ?: "",
-                        source = c.getString(17) ?: "",
-                        description = c.getString(18) ?: "",
-                        statusLabel = c.getString(19) ?: "",
-                        ttsLang = Voices.pin(c.getString(20)),
-                        markedComplete = c.getInt(21) != 0,
-                        siteRating = c.getDouble(22),
-                    ),
-                )
-            }
+            while (c.moveToNext()) out.add(readNovel(c))
         }
         return out
     }
@@ -615,11 +633,15 @@ class DownloadStore(context: Context) :
        the user marked "never translate" to the app-wide switch. Ownership
        and the Library's duplicate merge already compare slugs this way; a
        lookup that doesn't is one of the two halves drifting. */
+    /* The exact match is one indexed row — (folder, slug) is the primary
+       key — so the reader open, download start and status save that call
+       this read one row, not every novel's description; only a miss pays
+       for the full scan the normKey match needs. */
     fun novel(folder: String, slug: String): NovelRec? =
-        novels(folder).let { all ->
-            all.firstOrNull { it.slug == slug }
-                ?: all.firstOrNull { Ownership.normKey(it.slug) == Ownership.normKey(slug) }
-        }
+        readableDatabase.query(
+            "novels", novelColumns, "folder=? AND slug=?", arrayOf(folder, slug), null, null, null,
+        ).use { c -> if (c.moveToFirst()) readNovel(c) else null }
+            ?: novels(folder).firstOrNull { Ownership.normKey(it.slug) == Ownership.normKey(slug) }
 
     /* ---- per-novel settings ---- */
 

@@ -88,7 +88,7 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
-    private val store by lazy { DownloadStore(this) }
+    private val store by lazy { DownloadStore.of(this) }
 
     private var chapters: ChapterListActivity.Companion.Chapters? = null
     private var treeUri: Uri? = null

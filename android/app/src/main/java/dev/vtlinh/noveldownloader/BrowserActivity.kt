@@ -69,7 +69,7 @@ class BrowserActivity : AppCompatActivity() {
     }
 
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
-    private val store by lazy { DownloadStore(this) }
+    private val store by lazy { DownloadStore.of(this) }
     private var currentUrl: String = "https://truyenfull.today/"
 
     /* Novel URL waiting on a download folder being picked. Kept in prefs, not
@@ -89,11 +89,7 @@ class BrowserActivity : AppCompatActivity() {
             val pending = pendingDownload
             pendingDownload = null
             if (uri != null) {
-                contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
-                prefs.edit().putString("tree", uri.toString()).apply()
+                Saf.adoptTree(this, uri)
                 pending?.let { startDownload(it) }
             }
         }
