@@ -278,4 +278,65 @@ class FolderTest {
         assertEquals(listOf(0), Folder.probePositions(1, 6).filter { it >= 0 }.distinct())
         assertTrue(Folder.cacheValid(listOf("Chapter 1.txt"), mapOf("Chapter 1.txt" to "id"), 6) { true })
     }
+
+    /* An open chapter list folds saved names into the listing it holds
+       instead of walking the folder again. Whatever it folds in has to land
+       exactly where a walk of the folder with those files in it would put
+       them — otherwise the list reorders itself when the download ends. */
+    private val corpus = listOf(
+        f("Chapter 1.txt"),
+        f("Chapter 2.txt.gz", ref = "gz2"),
+        f("Chapter 4.txt"),
+        f("Chapter 5.txt", size = 0L),
+        f("Chapter 7.txt.gz", ref = "gz7"),
+        f("Chapter 8.txt"),
+    )
+    private val corpusOrder = mapOf(
+        "Chapter 1.txt" to 0, "Chapter 2.txt" to 1, "Chapter 3.txt" to 2,
+        "Chapter 4.txt" to 3, "Chapter 5.txt" to 4, "Chapter 7.txt" to 6,
+        "Chapter 8.txt" to 7,
+    )
+    private val corpusTr = listOf(f("Chapter 1.txt"), f("Chapter 4.txt.gz", ref = "trgz4"))
+
+    private fun assertFoldsLikeAWalk(saved: List<String>, order: Map<String, Int>) {
+        val before = resolve(corpus, corpusTr, order).ordered
+        val walked = resolve(corpus + saved.map { f(it) }, corpusTr, order).ordered
+        assertEquals(walked, Folder.withSaved(before, saved, order))
+    }
+
+    @Test
+    fun `saved chapters at the end fold in as a walk would list them`() =
+        assertFoldsLikeAWalk(listOf("Chapter 9.txt", "Chapter 10.txt"), corpusOrder)
+
+    @Test
+    fun `a saved chapter that belongs in the middle lands there`() =
+        assertFoldsLikeAWalk(listOf("Chapter 3.txt", "Chapter 6.txt"), corpusOrder)
+
+    @Test
+    fun `a saved chapter already listed is not added twice`() {
+        assertFoldsLikeAWalk(listOf("Chapter 4.txt", "Chapter 9.txt"), corpusOrder)
+        val before = resolve(corpus, corpusTr, corpusOrder).ordered
+        assertEquals(before, Folder.withSaved(before, listOf("Chapter 5.txt", "Chapter 7.txt"), corpusOrder))
+    }
+
+    @Test
+    fun `a saved name that is not a chapter is ignored`() {
+        val before = resolve(corpus, corpusTr, corpusOrder).ordered
+        assertEquals(before, Folder.withSaved(before, listOf("cover.jpg", "notes.txt"), corpusOrder))
+        assertEquals(
+            resolve(corpus + f("Chapter 9.txt"), corpusTr, corpusOrder).ordered,
+            Folder.withSaved(before, listOf("cover.jpg", "Chapter 9.txt"), corpusOrder),
+        )
+    }
+
+    @Test
+    fun `saved chapters fold in by number when no order is recorded`() =
+        assertFoldsLikeAWalk(listOf("Chapter 3.txt", "Chapter 12.txt", "Chapter 6.txt"), emptyMap())
+
+    @Test
+    fun `with nothing saved the listing comes back as it is`() {
+        val x = resolve(corpus, corpusTr, corpusOrder).ordered
+        assertTrue(Folder.withSaved(x, emptyList(), corpusOrder) === x)
+        assertTrue(Folder.withSaved(x, listOf("Chapter 1.txt"), corpusOrder) === x)
+    }
 }

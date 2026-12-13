@@ -733,6 +733,17 @@ class ChapterListActivity : AppCompatActivity() {
     /* how many rows the last FULL listing had, so a live refresh can tell how
        many chapters arrived and which way they shifted the indices */
     private var renderedCount = 0
+    /* The listing the last load got, in reading order (before newest-first
+       turns it round), with the LiveSaves generation read before it was
+       taken and how many saved names it already accounts for. A live tick
+       builds on it instead of walking — see startLiveRefresh. The count is
+       read before the walk too: a name saved during it may or may not be in
+       the result, so the next tick offers it again, and withSaved ignores a
+       name already listed. Its source/translated refs are the walk's and do
+       not cover names added since; this screen reads neither. */
+    private var keptListing: Chapters? = null
+    private var keptGeneration = 0L
+    private var liveApplied = 0
     private var liveJob: kotlinx.coroutines.Job? = null
 
     /* Full chapter order for this novel (display order already applied). The
@@ -754,9 +765,15 @@ class ChapterListActivity : AppCompatActivity() {
     private var pictured = emptySet<String>()
 
     /* While this novel is downloading, fold newly saved chapters in as they
-       land. Every saved chapter invalidates the listing cache, so a refresh
-       re-walks the folder — hence the interval, the skip while one is still
-       running, and one final pass once the download stops. */
+       land. Every saved chapter invalidates the listing cache, so a tick
+       that walked the folder re-listed all of it every 5 s for the length of
+       the download. A tick now takes the names saved since the listing this
+       screen holds (LiveSaves) and slots them into it: one picture query,
+       plus an order read and a sort only when something arrived. It still
+       walks when it holds no listing yet, when the listing changed in any
+       other way (a new order, a rename, a compress pass), and once more when
+       the download stops — that last pass is an ordinary load, so the screen
+       ends on what is really in the folder. */
     private fun startLiveRefresh() {
         val slug = intent.getStringExtra("slug") ?: return
         val key = Ownership.normKey(slug)
@@ -766,7 +783,7 @@ class ChapterListActivity : AppCompatActivity() {
             while (true) {
                 kotlinx.coroutines.delay(5_000)
                 val busy = DownloadService.isBusy(key)
-                if (busy || wasBusy) load(preserveScroll = true)
+                if (busy || wasBusy) load(preserveScroll = true, liveTick = busy)
                 wasBusy = busy
             }
         }
@@ -939,7 +956,33 @@ class ChapterListActivity : AppCompatActivity() {
         }
     }
 
-    private fun load(preserveScroll: Boolean = false) {
+    /* The kept listing with the chapters saved since folded in, or null when
+       this has to be an ordinary load: not a live tick, nothing kept, or the
+       listing changed under it in a way saved names cannot describe. Runs on
+       IO. Anything that throws here falls back to the ordinary load rather
+       than showing "Could not read" over a listing that was fine. */
+    private fun liveChapters(liveTick: Boolean, folder: String, slug: String?): Chapters? {
+        if (!liveTick || slug == null) return null
+        val kept = keptListing ?: return null
+        val live = LiveSaves.snapshot(folder, slug, from = liveApplied)
+        if (live.generation != keptGeneration) return null
+        return try {
+            val ordered = if (live.added.isEmpty()) kept.ordered
+            else Folder.withSaved(
+                kept.ordered, live.added,
+                DownloadStore.of(this).getChapterOrder(folder, slug),
+            )
+            val next = Chapters(
+                ordered, kept.source, kept.translated,
+                ChapterImages.picturedChapters(this, folder, slug),
+            )
+            keptListing = next
+            liveApplied = live.total
+            next
+        } catch (e: Exception) { null }
+    }
+
+    private fun load(preserveScroll: Boolean = false, liveTick: Boolean = false) {
         val dirName = intent.getStringExtra("dir") ?: return finish()
         val status = findViewById<TextView>(R.id.statusText)
         val listView = findViewById<ListView>(R.id.chapterListView)
@@ -974,15 +1017,21 @@ class ChapterListActivity : AppCompatActivity() {
         lifecycleScope.launch {
           try {
             val chapters = withContext(Dispatchers.IO) {
+                liveChapters(liveTick, folder, slug)?.let { return@withContext it }
+                val before = slug?.let { LiveSaves.snapshot(folder, it, from = Int.MAX_VALUE) }
                 val order = slug?.let {
                     try { DownloadStore.of(this@ChapterListActivity).getChapterOrder(folder, it) } catch (e: Exception) { null }
                 } ?: emptyMap()
                 /* the provider throws when the persisted grant is gone or a
                    cursor window overflows, and this coroutine has no handler:
                    an empty list is a screen, an exception is a crash */
-                try {
+                val got = try {
                     chapterNames(this@ChapterListActivity, Uri.parse(folder), dirName, order, slug)
                 } catch (e: Exception) { null }
+                keptListing = if (before != null) got else null
+                keptGeneration = before?.generation ?: 0L
+                liveApplied = before?.total ?: 0
+                got
             } ?: run {
                 status.text = "Could not read"
                 showContinue(false)
