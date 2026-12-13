@@ -1006,19 +1006,10 @@ class DownloadEngine(
         author: String?,
         doc: org.jsoup.nodes.Document,
         treeUri: Uri,
+        stagedFile: ByteArray?,
     ) {
         val folderKey = treeUri.toString()
         val store = DownloadStore.of(context)
-        /* Chapter rows left under the slug count too, as they do for a file
-           added from the phone: saving over them would pair the new text
-           with another book's pictures. */
-        val key = Ownership.normKey(slug)
-        val taken = store.novels(folderKey).map { it.slug } + store.chapterSlugs(folderKey)
-        if (taken.any { Ownership.normKey(it) == key }) {
-            log("Already in your library — not downloading it again")
-            status("Already in your library")
-            return
-        }
         val request = site.bookFile(doc)
         if (request == null) {
             log("This page offers no EPUB to download")
@@ -1026,7 +1017,7 @@ class DownloadEngine(
             return
         }
         status("Downloading the book…")
-        val bytes = try {
+        val bytes = stagedFile ?: try {
             fetchFile(site, request)
         } catch (e: ImportedBook.CannotRead) {
             log("Could not download the book — ${e.message}")
@@ -1586,10 +1577,25 @@ class DownloadEngine(
         }
         val (base, slug) = site.normalize(novelUrl)
 
+        /* asked before any fetch, so nothing is downloaded for it */
+        if (site.servesFiles) {
+            if (BookFiles.alreadySaved(DownloadStore.of(context), treeUri.toString(), slug)) {
+                BookFiles.take(context, slug)
+                log("Already in your library — not downloading it again")
+                status("Already in your library")
+                return@withContext
+            }
+        }
+
         status("Listing chapters…")
-        val first = fetch(base)
+        /* what the browser already fetched for a site that turns the app away */
+        val staged = if (site.servesFiles) BookFiles.take(context, slug) else null
+        val first = staged?.let { FetchResult(it.page, 200) } ?: fetch(base)
         if (first.html == null) {
-            if (first.status == 404 || first.status == 410) {
+            if (site.servesFiles && first.status == 403) {
+                log("$base turned the app away (HTTP 403) — open the book in the app's browser and tap ↓ there")
+                status("Error: open this book in the app's browser and download it from there")
+            } else if (first.status == 404 || first.status == 410) {
                 log("HTTP ${first.status} — this novel isn't on the site. Check the URL (it may only be hosted elsewhere).")
                 status("Error: novel not found on this site (HTTP ${first.status})")
             } else {
@@ -1609,7 +1615,7 @@ class DownloadEngine(
             author,
         )
         if (site.servesFiles) {
-            saveBookFile(site, base, slug, author, doc, treeUri)
+            saveBookFile(site, base, slug, author, doc, treeUri, staged?.file)
             return@withContext
         }
         val listDoc = listingDoc(site, base, slug, doc)

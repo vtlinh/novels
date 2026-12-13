@@ -521,7 +521,54 @@ class BrowserActivity : AppCompatActivity() {
             promptForApiKey(onSaved = { startDownload(url) }, onCancel = {})
             return
         }
+        val site = Sites.forUrl(url)
+        if (site != null && site.servesFiles) {
+            fetchBookFile(site, url, tree) { DownloadService.request(this, url, tree, translate, key) }
+            return
+        }
         DownloadService.request(this, url, tree, translate, key)
+        afterRequest()
+    }
+
+    /* A site that turns the app's own requests away still answers this
+       browser, which is showing its page: fetch the book page and its file
+       from here (PageFetch), leave them for the download (BookFiles), and
+       only then start it. */
+    private fun fetchBookFile(site: Site, url: String, tree: String, request: () -> Unit) {
+        val (base, slug) = site.normalize(url)
+        val btn = findViewById<Button>(R.id.browseDownload)
+        btn.isEnabled = false
+        btn.text = "⋯"
+        val fetch = PageFetch(findViewById(R.id.webview))
+        lifecycleScope.launch {
+            /* the download says so itself for a book already saved, without
+               fetching anything, so there is nothing to fetch for it here */
+            val saved = withContext(Dispatchers.IO) {
+                try { BookFiles.alreadySaved(store, tree, slug) } catch (e: Exception) { false }
+            }
+            if (saved) {
+                request()
+                afterRequest()
+                return@launch
+            }
+            showBanner("Getting the book…") {}
+            val page = fetch.text(base)
+            val request = page?.let {
+                withContext(Dispatchers.Default) { site.bookFile(org.jsoup.Jsoup.parse(it, base)) }
+            }
+            val file = request?.let { fetch.bytes(it) }
+            if (page == null || file == null) {
+                showBanner("Couldn't get this book from the site — try again in a moment") {}
+                syncDownloadButton(currentUrl)
+                return@launch
+            }
+            withContext(Dispatchers.IO) { BookFiles.stage(applicationContext, slug, page, file) }
+            request()
+            afterRequest()
+        }
+    }
+
+    private fun afterRequest() {
         /* Say so in the banner straight away. The service publishes its own
            state a moment later and the flow collectors correct this if it
            landed differently; the button follows the same way, but disable it
