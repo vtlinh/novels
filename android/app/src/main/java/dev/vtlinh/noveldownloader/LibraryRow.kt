@@ -65,7 +65,7 @@ object LibraryRow {
         /* only a novel with a site to fetch from. Already downloading (or
            waiting its turn) → say so and go dead, so a second job can't be
            started for the same novel. */
-        url.isNotEmpty() && !ImportedBook.isImported(url) -> when {
+        url.isNotEmpty() && !ImportedBook.fromFile(url) -> when {
             active -> Tag.DOWNLOADING
             queued -> Tag.QUEUED
             else -> Tag.DOWNLOAD

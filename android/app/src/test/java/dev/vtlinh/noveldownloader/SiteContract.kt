@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 
 /* The contract every supported site has to satisfy, run against that site's
@@ -51,10 +52,40 @@ abstract class SiteContract {
 
     /* ---- the contract ---- */
 
+    /* A site that serves each book as one file has no chapter pages to
+       capture, and owes none; every other site does. RealPageTest holds a
+       chapter site to its hundred book pages, and a file site is held to
+       them here, since that sweep reads only chapter lists. */
     @Test
     fun `the site has fixtures to be judged against`() {
         assertTrue("${site.name}: no novel pages captured", novels.size >= 20)
-        assertTrue("${site.name}: no chapter pages captured", chapters.isNotEmpty())
+        if (site.servesFiles) {
+            assertTrue("${site.name}: 100+ book pages captured, got ${novels.size}", novels.size >= 100)
+        }
+        assertEquals(
+            "${site.name}: " + if (site.servesFiles) "chapter pages captured for a site that serves files"
+            else "no chapter pages captured",
+            !site.servesFiles,
+            chapters.isNotEmpty(),
+        )
+    }
+
+    /* The two answers about book files agree: a site that says it serves
+       them offers one on every captured book page, and a site that serves
+       chapters never offers one. The engine takes the file path on the
+       first answer alone, so a page without a file would stop the
+       download, and the status checks skip the book on it, so a chapter
+       site claiming it would never be checked again. */
+    @Test
+    fun `a book file is offered exactly when the site serves files`() {
+        for (r in novels) {
+            val req = site.bookFile(Jsoup.parse(page(r[1]), r[3]))
+            assertEquals("${r[1]}: book file offered", site.servesFiles, req != null)
+            if (req != null) {
+                assertTrue("${r[1]}: ${req.url} is not this site's", site.matches(req.url))
+                assertTrue("${r[1]}: the request sends nothing", req.form.isNotEmpty())
+            }
+        }
     }
 
     @Test
@@ -131,6 +162,7 @@ abstract class SiteContract {
 
     @Test
     fun `page one of the listing is addressable and distinct from page two`() {
+        assumeFalse("no chapter list on a site that serves files", site.servesFiles)
         for (r in novels.take(10)) {
             val (base, slug) = site.normalize(r[3])
             val p2 = site.listPageUrl(base, slug, 2)
@@ -151,6 +183,7 @@ abstract class SiteContract {
        a number the app never works with. */
     @Test
     fun `the chapter count in the listing container matches what was measured`() {
+        assumeFalse("no chapter list on a site that serves files", site.servesFiles)
         for (r in novels) {
             val (_, slug) = site.normalize(r[3])
             val found = Listing.collect(listingDoc(r), site, slug)
@@ -165,6 +198,7 @@ abstract class SiteContract {
 
     @Test
     fun `the page count matches what was measured`() {
+        assumeFalse("no chapter list on a site that serves files", site.servesFiles)
         for (r in novels) {
             val expected = r[7].ifEmpty { null }?.toInt() ?: continue
             val (_, slug) = site.normalize(r[3])
@@ -183,6 +217,7 @@ abstract class SiteContract {
        reads. */
     @Test
     fun `the chapter list is captured from the page the engine reads it from`() {
+        assumeFalse("no chapter list on a site that serves files", site.servesFiles)
         for (r in novels) {
             val (base, slug) = site.normalize(r[3])
             val separate = site.listingUrl(base, slug) != null
@@ -229,6 +264,9 @@ abstract class SiteContract {
        captured corpora every novel page has at least one of the two. */
     @Test
     fun `every captured novel page yields author or description`() {
+        /* A book saved from its file takes both from the file wherever the
+           page has none, and bdebooks prints neither for a magazine issue. */
+        assumeFalse("the book file fills what the page leaves out", site.servesFiles)
         for (r in novels) {
             val doc = Jsoup.parse(page(r[1]), r[3])
             val author = site.author(doc)
@@ -410,6 +448,7 @@ abstract class SiteContract {
        every chapter after it one position out. */
     @Test
     fun `the listing's own pagination is not mistaken for a chapter`() {
+        assumeFalse("no chapter list on a site that serves files", site.servesFiles)
         for (r in novels.take(20)) {
             val (base, slug) = site.normalize(r[3])
             for (p in 2..4) {

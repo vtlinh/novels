@@ -107,7 +107,7 @@ object StatusAutoCheck {
         for (rec in store.novels(folder)) {
             val key = Ownership.normKey(rec.slug)
             if (key in garbage) continue
-            if (ImportedBook.isImported(rec.url)) continue
+            if (ImportedBook.fromFile(rec.url)) continue
             if (DownloadService.isBusy(key)) continue
             val local = NovelCheck.localCount(store, folder, rec)
             val done = LibraryRow.settled(rec.complete, rec.total, local)

@@ -98,6 +98,18 @@ interface Site {
        listing, which is the site's real answer anyway. */
     fun chapterNumFromUrl(url: String): Int?
 
+    /* ---- a book served as one file ---- */
+
+    /* The site hands out each book as a single ebook file rather than as
+       chapter pages: the app saves that file the way it saves one added
+       from the phone, and there is never a chapter list to check. Answered
+       from the site alone, so a stored url can say it with no page. */
+    val servesFiles: Boolean get() = false
+
+    /* How to ask for the book's EPUB, read off its page. Null on a site
+       that serves chapters, and on a page offering no EPUB. */
+    fun bookFile(doc: Document): FileRequest? = null
+
     /* ---- the novel page ---- */
 
     /* container of the REAL chapter list. Pages also carry a "latest chapters"
@@ -182,6 +194,9 @@ interface Site {
        file. Null means take it from the link text instead. */
     fun chapterHeading(doc: Document): Element?
 }
+
+/* A POST of `form` to `url`, answered with the book file. */
+data class FileRequest(val url: String, val form: Map<String, String>)
 
 /* Shared helpers for the implementations. Not on the interface: a site is free
    to answer any of these differently, and several will. */

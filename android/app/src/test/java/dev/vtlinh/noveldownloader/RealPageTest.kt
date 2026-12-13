@@ -63,8 +63,14 @@ class RealPageTest {
        makes the set reviewable, and it holds no page content. */
     private fun read(path: String) = Manifests.page(path)
 
+    /* The sites that serve chapters. One that serves each book as a file
+       has no chapter list for these sweeps to read; SiteContract holds its
+       corpus to its own questions instead. */
+    private val chapterSites = Sites.all.filterNot { it.servesFiles }
+
     private val fixtures: List<Fixture> by lazy {
         Manifests.rows("manifest.tsv")
+            .filter { line -> chapterSites.any { it.name == line.substringBefore('\t') } }
             .map { line ->
                 val c = line.split("\t")
                 Fixture(
@@ -97,7 +103,7 @@ class RealPageTest {
     @Test
     fun `the fixtures cover every supported site, finished and ongoing, short and long`() {
         val novels = fixtures.filter { it.kind == "novel" }
-        for (name in Sites.all.map { it.name }) {
+        for (name in chapterSites.map { it.name }) {
             val mine = novels.filter { it.site.name == name }
             /* at LEAST — the corpus grows when a site gains a host, and
                novelfull is served from both .com and .net */
@@ -363,7 +369,8 @@ class RealChapterTest {
     @Test
     fun `chapter pages are captured from every supported site, first and middle`() {
         assertTrue("no chapter fixtures", chapters.size >= 20)
-        for (name in Sites.all.map { it.name }) {
+        /* a site serving book files has no chapter pages at all */
+        for (name in Sites.all.filterNot { it.servesFiles }.map { it.name }) {
             assertTrue("$name: no chapter pages", chapters.any { it.site.name == name })
         }
         assertTrue("no first chapters", chapters.any { it.which == "first" })

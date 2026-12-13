@@ -1357,7 +1357,7 @@ class NovelListActivity : AppCompatActivity() {
                        counts they each save contradict each other. Leave a
                        busy novel to its download — it renames on the way out
                        anyway. */
-                    !ImportedBook.isImported(it.rec.url) &&
+                    !ImportedBook.fromFile(it.rec.url) &&
                         !DownloadService.isBusy(Ownership.normKey(it.rec.slug)) &&
                         (!done || store.chapterOrderCount(folder, it.rec.slug) == 0)
                 }.map { NovelCheck.Target(it.rec, it.display, it.local) }
