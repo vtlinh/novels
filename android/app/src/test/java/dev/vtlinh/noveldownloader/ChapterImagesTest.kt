@@ -1008,4 +1008,21 @@ class ChapterImagesTest {
         assertEquals("about 1 day", ChapterImages.waitLabel(24L * 60L * 60L * 1000L))
         assertEquals("about 30 days", ChapterImages.waitLabel(ChapterImages.GIVE_UP_MS))
     }
+
+    @Test
+    fun `an automatic attempt is kept only when Slack could not be reached`() {
+        assertTrue(ChapterImages.autoAttemptSpent(null))
+        assertFalse(ChapterImages.autoAttemptSpent(java.net.UnknownHostException("slack.com")))
+        assertFalse(ChapterImages.autoAttemptSpent(java.net.SocketTimeoutException("timeout")))
+        assertFalse(ChapterImages.autoAttemptSpent(javax.net.ssl.SSLException("handshake")))
+        assertFalse(
+            ChapterImages.autoAttemptSpent(
+                java.io.IOException("wrapped", java.net.ConnectException("refused")),
+            ),
+        )
+        /* Not the network: these chapters must not hold the queue. */
+        assertTrue(ChapterImages.autoAttemptSpent(java.io.IOException("This chapter is empty.")))
+        assertTrue(ChapterImages.autoAttemptSpent(SlackPoster.ApiException("invalid_auth")))
+        assertTrue(ChapterImages.autoAttemptSpent(IllegalStateException("closed")))
+    }
 }

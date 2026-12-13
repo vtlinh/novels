@@ -869,12 +869,38 @@ object ChapterImages {
             }
             markAutoLast(app)
         }
-        markAutoTried(app, slug, chapter)
         report("${describe(dirName, chapter)} — asking Slack to make a picture")
-        try {
-            request(app, folder, dirName, slug, chapter, wait = false)
+        val failure = try {
+            request(app, folder, dirName, slug, chapter, wait = false).exceptionOrNull()
         } catch (e: Exception) {
             report("${describe(dirName, chapter)} — could not ask Slack (${e.message})")
+            e
+        }
+        if (autoAttemptSpent(failure)) markAutoTried(app, slug, chapter)
+        return true
+    }
+
+    /* Whether an automatic attempt used up that chapter's one try.
+       Not when Slack could not be reached at all: the tried mark is
+       never cleared, so a pass that woke while the phone was offline
+       spent the chapter for good, and every later offline pass spent
+       the next one. Such a chapter is simply tried again one gap
+       later. Everything else is spent, an IOException included:
+       "This chapter is empty." and Slack's own errors are IOExceptions
+       too, and leaving those untried would block the queue on one
+       chapter for ever. */
+    fun autoAttemptSpent(failure: Throwable?): Boolean {
+        var e = failure
+        var depth = 0
+        while (e != null && depth < 8) {
+            if (e is java.net.UnknownHostException ||
+                e is java.net.ConnectException ||
+                e is java.net.NoRouteToHostException ||
+                e is java.net.SocketTimeoutException ||
+                e is javax.net.ssl.SSLException
+            ) return false
+            e = e.cause?.takeIf { it !== e }
+            depth++
         }
         return true
     }
