@@ -162,6 +162,52 @@ class Translator(
         }
     }
 
+    /* What a failed request says about the batch it was asking after. An
+       IOException counts as the network failing, which holds inside recovery
+       because the only IOExceptions thrown there come from `call`: writing a
+       recovered chapter reports failure through writeTranslated's return
+       value (it catches everything), never by throwing, so a write that fails
+       still takes the counted path. */
+    private fun verdictOf(e: Exception): Translations.RecoveryVerdict = when (e) {
+        is ApiException -> Translations.recoveryVerdict(e.code, transport = false)
+        is IOException -> Translations.recoveryVerdict(null, transport = true)
+        else -> Translations.recoveryVerdict(null, transport = false)
+    }
+
+    /* The status check of a batch being waited on. A batch takes minutes to
+       hours and `call` gives up after about fifteen seconds, so a tunnel or a
+       Wi-Fi handover during the wait used to end the whole run as failed —
+       the record survived, but the user had to notice and start again. A
+       failure that says nothing about the batch (offline, rate limit, server
+       trouble) is waited out to the next poll instead, logged once per run of
+       failures rather than every ten seconds. Once Stop is pressed it
+       propagates as it always did, so a dead network cannot hold Stop open.
+       A sign-in failure (401/403) is not waited out even though the record
+       keeps it: nothing fixes a mistyped or revoked key by waiting, and
+       waiting it out turned the API's immediate message into a poll that
+       asked every ten seconds until the user pressed Stop. */
+    private inner class StatusPoll(private val id: String, private val label: String) {
+        private var failing = false
+
+        /* the batch, or null when this check failed and the wait goes on */
+        suspend fun check(isStopped: () -> Boolean): JSONObject? {
+            val text = try {
+                call("GET", "/v1/messages/batches/$id", null, isStopped, ignoreStop = true)
+            } catch (e: Exception) {
+                val wait = when (e) {
+                    is ApiException -> Translations.worthWaitingOut(e.code, transport = false)
+                    else -> Translations.worthWaitingOut(null, transport = e is IOException)
+                }
+                if (isStopped() || !wait) throw e
+                if (!failing) log("[$label] could not check on the batch (${e.message}); still waiting")
+                failing = true
+                return null
+            }
+            failing = false
+            return JSONObject(text)
+        }
+    }
+
     private suspend fun sleepPoll(ms: Long, isStopped: () -> Boolean, ignoreStop: Boolean) {
         var slept = 0L
         while (slept < ms) {
@@ -202,6 +248,7 @@ class Translator(
 
         var cancelSent = false
         var cancelFailed = false
+        val poll = StatusPoll(id, label)
         while (true) {
             if (isStopped() && !cancelSent && !cancelFailed) {
                 try {
@@ -217,12 +264,14 @@ class Translator(
                     log("[$label] cancel failed — ${e.message}")
                 }
             }
-            val b = JSONObject(call("GET", "/v1/messages/batches/$id", null, isStopped, ignoreStop = true))
-            val c = b.optJSONObject("request_counts")
-            if (c != null) {
-                status("[$label] processing: ${c.optInt("processing")}  ok: ${c.optInt("succeeded")}  err: ${c.optInt("errored")}")
+            val b = poll.check(isStopped)
+            if (b != null) {
+                val c = b.optJSONObject("request_counts")
+                if (c != null) {
+                    status("[$label] processing: ${c.optInt("processing")}  ok: ${c.optInt("succeeded")}  err: ${c.optInt("errored")}")
+                }
+                if (b.optString("processing_status") == "ended") break
             }
-            if (b.optString("processing_status") == "ended") break
             /* Stop has to be able to leave this. A cancel the API refuses
                leaves the batch running to completion while this polls for as
                long as that takes, pinning a foreground service with Stop
@@ -475,6 +524,14 @@ class Translator(
             } catch (e: StoppedException) {
                 return@withContext null
             } catch (e: Exception) {
+                /* Offline, a rate limit, server trouble or a bad key says
+                   nothing about the batch: the paid title is still on the
+                   server. Retiring the record here and submitting a
+                   replacement paid for the same title twice. */
+                if (verdictOf(e) == Translations.RecoveryVerdict.KEEP) {
+                    log("Title could not be collected this time (${e.message}); will try again next run")
+                    return@withContext null
+                }
                 log("Title batch recovery failed — ${e.message}")
             }
             /* Still here, so the orphan gave us nothing usable — blank, or a
@@ -526,10 +583,10 @@ class Translator(
 
     /* poll a one-request "title" batch to completion and return its text */
     private suspend fun collectTitle(id: String, isStopped: () -> Boolean): String? {
+        val poll = StatusPoll(id, "title")
         while (true) {
             if (isStopped()) throw StoppedException()
-            val b = JSONObject(call("GET", "/v1/messages/batches/$id", null, isStopped, ignoreStop = true))
-            if (b.optString("processing_status") == "ended") break
+            if (poll.check(isStopped)?.optString("processing_status") == "ended") break
             sleepPoll(POLL_MS, isStopped, ignoreStop = false)
         }
         val results = fetchResults(id, "title", isStopped)
@@ -782,13 +839,16 @@ class Translator(
             if (isStopped()) throw StoppedException()
             try {
                 var ended = false
+                val poll = StatusPoll(rec.batchId, "recover")
                 while (!ended) {
-                    val b = JSONObject(call("GET", "/v1/messages/batches/${rec.batchId}", null, isStopped, ignoreStop = true))
-                    val c = b.optJSONObject("request_counts")
-                    if (c != null) {
-                        status("[recover] processing: ${c.optInt("processing")}  ok: ${c.optInt("succeeded")}  err: ${c.optInt("errored")}")
+                    val b = poll.check(isStopped)
+                    if (b != null) {
+                        val c = b.optJSONObject("request_counts")
+                        if (c != null) {
+                            status("[recover] processing: ${c.optInt("processing")}  ok: ${c.optInt("succeeded")}  err: ${c.optInt("errored")}")
+                        }
+                        if (b.optString("processing_status") == "ended") { ended = true; break }
                     }
-                    if (b.optString("processing_status") == "ended") { ended = true; break }
                     /* Stop has to be able to leave this. The poll ignored it
                        entirely, so a batch still processing pinned a
                        foreground service checking every ten seconds for as
@@ -914,15 +974,16 @@ class Translator(
                 store.removePending(rec.batchId)
             } catch (e: StoppedException) {
                 throw e
-            } catch (e: ApiException) {
-                if (e.code in 400..499) {
-                    log("! batch …${rec.batchId.takeLast(8)} is no longer available (${e.code}); dropping it")
-                    store.removePending(rec.batchId)
-                } else {
-                    retryLater(store, rec, e.message)
-                }
             } catch (e: Exception) {
-                retryLater(store, rec, e.message)
+                when (verdictOf(e)) {
+                    Translations.RecoveryVerdict.DROP -> {
+                        log("! batch …${rec.batchId.takeLast(8)} is no longer available (${(e as? ApiException)?.code}); dropping it")
+                        store.removePending(rec.batchId)
+                    }
+                    Translations.RecoveryVerdict.KEEP ->
+                        log("! could not recover batch …${rec.batchId.takeLast(8)} this time (${e.message}); will try again next run")
+                    Translations.RecoveryVerdict.COUNT -> retryLater(store, rec, e.message)
+                }
             }
         }
     }

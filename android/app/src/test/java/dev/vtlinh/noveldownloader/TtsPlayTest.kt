@@ -108,6 +108,22 @@ class TtsPlayTest {
         assertFalse(TtsPlay.shouldKeepPolling(TtsPlay.LOAD_MAX_TICKS, hasVoices = false))
     }
 
+    /* THE DEFECT. A play pressed on a cold engine kept the poll alive but
+       froze its tick count at 0, so it never reached a rebind tick — and the
+       rebind is what loads voices on some devices. */
+    @Test
+    fun `a waiting play still rebinds on the cadence`() {
+        assertEquals(TtsPlay.Poll.REBIND, TtsPlay.pollStep(5, connecting = false, waitingPlay = true))
+        assertEquals(TtsPlay.Poll.WAIT, TtsPlay.pollStep(0, connecting = false, waitingPlay = true))
+        assertEquals(TtsPlay.Poll.WAIT, TtsPlay.pollStep(5, connecting = true, waitingPlay = true))
+    }
+
+    @Test
+    fun `a waiting play outlasts the load budget, an idle poll does not`() {
+        assertEquals(TtsPlay.Poll.WAIT, TtsPlay.pollStep(31, connecting = false, waitingPlay = true))
+        assertEquals(TtsPlay.Poll.GIVE_UP, TtsPlay.pollStep(31, connecting = false, waitingPlay = false))
+    }
+
     /* THE DEFECT. Returning to the app starts a warmup bind; opening the
        reader then shuts it down so the reader can own the only engine.
        OnInit still fires for the shut-down connection, and without this

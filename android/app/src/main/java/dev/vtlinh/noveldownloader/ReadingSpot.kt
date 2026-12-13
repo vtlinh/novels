@@ -29,6 +29,14 @@ object ReadingSpot {
 
     fun encode(name: String, para: Int): String = "$name|$para"
 
+    /* Would saving the read-aloud spot at chapter `name`, paragraph `para`
+       store what is already there? The spot is saved for every spoken
+       sentence but only moves once a paragraph, and each save rewrites the
+       whole preferences file — so a save that changes neither the spot nor
+       the chapter it points "where I left off" at is skipped. */
+    fun unchanged(storedSpot: String?, storedCh: String?, name: String, para: Int): Boolean =
+        storedSpot == encode(name, para) && storedCh == name
+
     /* Split at the FIRST '|', as every reader of the value always has. A
        missing or non-numeric paragraph is paragraph 0. Chapter file names
        never hold a '|' (Extractor.sanitize turns it into '-'), so the first

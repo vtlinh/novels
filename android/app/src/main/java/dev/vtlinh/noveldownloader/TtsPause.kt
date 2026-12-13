@@ -29,13 +29,6 @@ object TtsPause {
         Level.CHAPTER -> CHAPTER_KEY
     }
 
-    /* A chapter whose start sits after the sentence we just finished and
-       at-or-before the next spoken start is a chapter we are about to
-       enter — that is the chapter pause, not the paragraph one the
-       surrounding newlines would otherwise pick. */
-    fun crossesChapter(after: Int, nextStart: Int, chapterStarts: List<Int>): Boolean =
-        chapterStarts.any { it > after && it <= nextStart }
-
     fun level(gap: CharSequence, crossesChapter: Boolean): Level = when {
         crossesChapter || gap.contains('\u2042') -> Level.CHAPTER
         gap.contains('\n') -> Level.PARAGRAPH

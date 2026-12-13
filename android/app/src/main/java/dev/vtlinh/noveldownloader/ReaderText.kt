@@ -17,6 +17,16 @@ object ReaderText {
         return lastIndexOf(body, '\n', (o - 1).coerceAtLeast(0)) + 1
     }
 
+    /* End of the paragraph starting at or before `from`: the next newline at
+       or after it, or the end of the chapter for the last paragraph. Asked of
+       the chapter itself, not a String copy of it — this runs for every
+       spoken sentence, and copying the whole chapter to find one newline was
+       the cost. */
+    fun paraEndOf(body: CharSequence, from: Int): Int {
+        val nl = body.indexOf('\n', from.coerceAtLeast(0))
+        return if (nl < 0) body.length else nl
+    }
+
     /* How many newlines sit before `off` in this chapter — the same
        count the reader stores as the listening paragraph. */
     fun paragraphIndex(body: CharSequence, off: Int): Int {

@@ -17,8 +17,6 @@ import android.speech.tts.TextToSpeech
    foreground check can do the same bind without being asked. */
 object TtsWarmup {
 
-    private const val GOOGLE_TTS = "com.google.android.tts"
-
     private val handler = Handler(Looper.getMainLooper())
     private var engine: TextToSpeech? = null
     private var connecting = false
@@ -56,12 +54,8 @@ object TtsWarmup {
     }
 
     private fun hasVoices(): Boolean = try {
-        engine?.voices.orEmpty().any { !isNetwork(it) }
+        engine?.voices.orEmpty().any { !GoogleTts.isNetwork(it) }
     } catch (e: Exception) { false }
-
-    private fun isNetwork(v: android.speech.tts.Voice): Boolean =
-        try { v.isNetworkConnectionRequired } catch (e: Exception) { false } ||
-            Voices.isNetworkName(v.name.orEmpty())
 
     private fun bind() {
         if (!TtsPlay.shouldContinueWarmup(ReaderActivity.isOpen(), generation, generation)) return
@@ -89,17 +83,12 @@ object TtsWarmup {
                 }
                 return@OnInitListener
             }
-            /* Asking for every language we speak is what makes the
-               engine start downloading voice data it has not yet loaded —
-               the same kick opening the system TTS settings gives, without
-               opening that screen. */
-            try {
-                for (lang in Voices.LANGS) engine?.setLanguage(Voices.localeFor(lang))
-            } catch (e: Exception) {}
+            /* ask for every language so the engine fetches its voice data */
+            engine?.let { GoogleTts.kickLanguages(it) }
             handler.removeCallbacks(poll)
             handler.post(poll)
         }
-        val next = TextToSpeech(ctx, listener, GOOGLE_TTS)
+        val next = TextToSpeech(ctx, listener, GoogleTts.PACKAGE)
         /* Replace after construct: the failure callback may run inside
            the constructor and must not shut down a previous engine we
            still need. */

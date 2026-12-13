@@ -16,6 +16,17 @@ class ReaderTextTest {
     private val ch51 = "Chapter 51\nThe next book begins."
     private val bodies = listOf(ch49, ch50, ch51)
 
+    @Test
+    fun `a paragraph ends at the next newline, or the chapter's end`() {
+        // "Chapter 50\nThe story continues.\nA second paragraph."
+        val second = ch50.indexOf("The story")
+        assertEquals("middle paragraph", ch50.indexOf("\nA second"), ReaderText.paraEndOf(ch50, second))
+        val last = ch50.indexOf("A second")
+        assertEquals("last paragraph", ch50.length, ReaderText.paraEndOf(ch50, last))
+        assertEquals("from exactly at a newline", 10, ReaderText.paraEndOf(ch50, 10))
+        assertEquals("from at the end", ch50.length, ReaderText.paraEndOf(ch50, ch50.length))
+    }
+
     /* THE DEFECT. "No. 12" is a number. The period+space rule treated
        the abbreviation as a sentence end, so TTS was handed "No."
        alone and said "no". */
