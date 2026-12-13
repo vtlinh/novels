@@ -1,6 +1,7 @@
 package dev.vtlinh.noveldownloader
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -38,6 +39,12 @@ class SlugMergeTest {
         assertNull(SlugMerge.lastReadToCarry(100, 50))
         assertNull(SlugMerge.lastReadToCarry(50, 50))
         assertNull(SlugMerge.lastReadToCarry(0, 0))
+    }
+
+    @Test
+    fun `merge leaves the spent caption looks behind`() {
+        /* a mark names files in the loser's folder; the winner may keep its own */
+        assertFalse(ChapterImages.CAPTION_LOOKED_PREFIX in SlugMerge.PREF_PREFIXES)
     }
 
     /* A merge dropped the sleep-timer marks. */

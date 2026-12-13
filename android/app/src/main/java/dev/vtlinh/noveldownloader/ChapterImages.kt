@@ -68,8 +68,11 @@ object ChapterImages {
     private val documentTrue =
         Regex("\"" + Regex.escape(Documents.EXTRA_DOCUMENT) + "\"\\s*:\\s*true\\b")
     private const val AUTO_LAST_KEY = "autoImageLastAt"
+    const val CAPTION_LOOKED_PREFIX = "imgCaptionLooked:"
     private val inflight = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val autoLock = Any()
+    /* Guards the stored caption-look sets and every use of captionSaves. */
+    private val captionLookedLock = Any()
     private val requestLocks = KeyedLocks()
     /* Polls and auto posts must outlive the chapter list: opening the
        reader finishes that screen and would cancel a lifecycle-scoped
@@ -561,10 +564,18 @@ object ChapterImages {
         val store = DownloadStore.of(ctx)
         val novel = NovelChapters(ctx, folder, dirName, slug)
         val looks = mutableListOf<Triple<String, String, List<String>>>()
+        val savesBefore = captionSaveCount()
+        val looked = captionLooked(ctx, slug)
+        /* chapter to its caption look entry — only chapters whose
+           picture on disk is due a caption look */
+        val captionLookEntries = HashMap<String, String>()
         for (chapter in chapters.distinct()) {
             if (chapter.isEmpty()) continue
-            val onDisk = linkedImage(ctx, folder, slug, chapter) != null
-            if (onDisk && !needsAltRefresh(true, linkedAlt(ctx, folder, slug, chapter))) continue
+            val image = linkedImage(ctx, folder, slug, chapter)
+            if (image != null) {
+                if (!captionLookDue(chapter, image, linkedAlt(ctx, folder, slug, chapter), looked)) continue
+                captionLookEntries[chapter] = captionLookEntry(chapter, image)
+            }
             val reqs = try { store.imageReqs(folder, slug, chapter) } catch (e: Exception) {
                 emptyList()
             }
@@ -591,12 +602,16 @@ object ChapterImages {
         }
         var saved = 0
         var missing = 0
+        var denied = false
+        val spentEntries = HashMap<String, String>()
         for ((chapter, hash, _) in looks) {
             val ex = found[hash] ?: continue
             if (SlackPoster.lookDenied(ex.png, ex.readError)) {
                 report("$dirName — ${SlackPoster.describe(ex.readError ?: "")}")
-                return
+                denied = true
+                break
             }
+            var saveFailed = false
             if (ex.png != null) {
                 try {
                     keepImage(ctx, folder, dirName, slug, chapter, ex.png, ex.alt)
@@ -604,6 +619,7 @@ object ChapterImages {
                 } catch (e: Exception) {
                     report("${describe(dirName, chapter)} — could not save the picture Slack already had (${e.message})")
                     missing++
+                    saveFailed = true
                 }
             } else {
                 missing++
@@ -614,8 +630,70 @@ object ChapterImages {
                     if (ts.isNotEmpty()) markRequested(ctx, folder, slug, chapter, hash, ts)
                 }
             }
+            captionLookEntries[chapter]?.let { entry ->
+                if (captionLookSpent(ex, saveFailed)) spentEntries[chapter] = entry
+            }
         }
+        /* The answers read before a denial are still answers. */
+        if (spentEntries.isNotEmpty()) markCaptionLooked(ctx, slug, spentEntries, savesBefore)
+        if (denied) return
         report(catalogResultLine(dirName, saved, missing))
+    }
+
+    private fun captionLookedKey(slug: String) = CAPTION_LOOKED_PREFIX + slug
+
+    private fun captionLooked(ctx: Context, slug: String): Set<String> =
+        ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
+            .getStringSet(captionLookedKey(slug), null) ?: emptySet()
+
+    /* autoSweep, the background pass and resumeWaitingNow can each be
+       mid-pass on the same novel; writing back the set read at the
+       start of the pass dropped the other pass's marks. So the stored
+       set is read again under the lock, and `change` turns it into the
+       new set; it is written only when that differs. */
+    private fun updateCaptionLooked(ctx: Context, slug: String, change: (Set<String>) -> Set<String>) {
+        synchronized(captionLookedLock) {
+            val looked = captionLooked(ctx, slug)
+            val next = change(looked)
+            if (next == looked) return
+            ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
+                .putStringSet(captionLookedKey(slug), next)
+                .apply()
+        }
+    }
+
+    /* Every use is guarded by captionLookedLock. */
+    private val captionSaves = CaptionSaves()
+
+    private fun captionSaveCount(): Long = synchronized(captionLookedLock) { captionSaves.count() }
+
+    /* `spentEntries` is chapter to entry; `savesBefore` is
+       captionSaveCount() from the start of the pass. */
+    private fun markCaptionLooked(
+        ctx: Context,
+        slug: String,
+        spentEntries: Map<String, String>,
+        savesBefore: Long,
+    ) {
+        updateCaptionLooked(ctx, slug) { looked ->
+            val unsaved = spentEntries.filterKeys { !captionSaves.savedAfter(slug, it, savesBefore) }
+            addCaptionLooks(looked, unsaved.values)
+        }
+    }
+
+    /* A new png for `chapter` usually takes its old picture's file
+       name (Scenes.freeImageName), so its entry would read as already
+       looked and the new picture would never get its own look. Every
+       save of a new png therefore forgets the chapter's looks. */
+    private fun forgetCaptionLooks(ctx: Context, slug: String, chapter: String) {
+        /* Not redundant with the lock updateCaptionLooked takes: the
+           stamp is captionSaves state, which only this lock guards, and
+           holding it across the drop too keeps stamp and drop one step,
+           so no pass's mark lands between them. */
+        synchronized(captionLookedLock) {
+            captionSaves.recordSave(slug, chapter)
+            updateCaptionLooked(ctx, slug) { dropCaptionLooks(it, chapter) }
+        }
     }
 
     private fun autoTried(ctx: Context, slug: String, chapter: String): Boolean =
@@ -649,17 +727,18 @@ object ChapterImages {
         val linked = try { DownloadStore.of(ctx).linkedImagesAndAlts(folder, slug) } catch (e: Exception) {
             emptyMap()
         }
-        return blankCaptions(chapters, linked)
+        return blankCaptions(chapters, linked, captionLooked(ctx, slug))
     }
 
     /* `linked` is chapter file name to (image, alt), rows with an
-       image only. */
+       image only. `looked` is the novel's spent caption looks. */
     fun blankCaptions(
         chapters: List<String>,
         linked: Map<String, Pair<String, String>>,
+        looked: Set<String>,
     ): List<String> = chapters.filter { ch ->
         val row = linked[ch]
-        ch.isNotEmpty() && row != null && needsAltRefresh(true, row.second)
+        ch.isNotEmpty() && row != null && captionLookDue(ch, row.first, row.second, looked)
     }
 
     /* Opening a novel (list or reader) asks Slack for pictures that
@@ -1454,6 +1533,51 @@ object ChapterImages {
     fun needsAltRefresh(hasImage: Boolean, storedAlt: String): Boolean =
         hasImage && !showAlt(storedAlt)
 
+    /* The automatic passes ask Slack for a missing caption once per
+       picture: once Slack has answered for `image`, it is left alone,
+       caption or not. A replaced picture usually keeps its old file
+       name, so what gives it its own look is the save forgetting the
+       chapter's looks (forgetCaptionLooks), not a different path. The
+       user's own taps are not limited. */
+    fun captionLookDue(chapter: String, image: String, storedAlt: String, looked: Set<String>): Boolean =
+        needsAltRefresh(image.isNotEmpty(), storedAlt) && captionLookEntry(chapter, image) !in looked
+
+    /* The chapter's file name, then the picture's file name only: the
+       set lives in the shared "app" preferences, rewritten whole on
+       every write of any key, and a full document id per picture is
+       three times the bytes for nothing. A renumbered chapter (its row
+       moves, its png keeps its name) is due once more, which is right.
+       The entry is the chapter's file name, '/', then the picture's
+       file name. '/' cannot occur in a file name, so the first '/'
+       ends the chapter's name and "$chapter/" is a prefix of that
+       chapter's entries only: "Chapter 3/" does not start an entry of
+       "Chapter 33.txt", as a bare "Chapter 3" would. */
+    fun captionLookEntry(chapter: String, image: String): String =
+        "$chapter/" + image.substringAfterLast('/', image.substringAfterLast(':'))
+
+    /* A copy of `looked` with `entries` added, since the set
+       getStringSet returns must not be changed. */
+    fun addCaptionLooks(looked: Set<String>, entries: Collection<String>): Set<String> =
+        looked + entries
+
+    /* A copy of `looked` without `chapter`'s entries. */
+    fun dropCaptionLooks(looked: Set<String>, chapter: String): Set<String> =
+        looked.filterNotTo(HashSet()) { it.startsWith("$chapter/") }
+
+    /* Whether an automatic pass spends a picture's caption look.
+       Slack answered for this picture, description or not: a picture
+       Slack simply has no description for stays blank for ever, and
+       every automatic pass walked its threads and downloaded the png
+       again to find that out. Not spent when Slack refused to let the
+       app read, the png it had could not be saved, or the answer is
+       not complete (a files.info call failed in a way that leaves a gap,
+       SlackPoster.fileInfoLeavesGap, while it, or the catalog it was
+       read from, was built) — the answer may be missing its
+       description, and only a tap would have looked again. */
+    fun captionLookSpent(answer: SlackPoster.Existing, saveFailed: Boolean): Boolean =
+        answer.complete && !saveFailed &&
+            !SlackPoster.lookDenied(answer.png, answer.readError)
+
     /* Chapter filenames whose row already has a picture path.
        The list mark reads this with the listing — it does not
        wait for gallery thumbs. */
@@ -1853,6 +1977,7 @@ object ChapterImages {
         }
         if (saved.isNotEmpty()) {
             store.setChapterPictures(folder, slug, chapter, saved)
+            forgetCaptionLooks(ctx, slug, chapter)
             try { store.forgetDiskBytes(folder, slug) } catch (e: Exception) {}
         }
     }
@@ -1896,6 +2021,7 @@ object ChapterImages {
             throw IOException("Could not save the image.")
         }
         store.setChapterImage(folder, slug, chapter, docId, alt)
+        forgetCaptionLooks(ctx, slug, chapter)
         report("${describe(dirName, chapter)} — saved (${sizeLabel(bytes.size)})")
         try { store.forgetDiskBytes(folder, slug) } catch (e: Exception) {}
     }

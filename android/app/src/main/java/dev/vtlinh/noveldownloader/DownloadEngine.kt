@@ -1009,8 +1009,12 @@ class DownloadEngine(
     ) {
         val folderKey = treeUri.toString()
         val store = DownloadStore.of(context)
+        /* Chapter rows left under the slug count too, as they do for a file
+           added from the phone: saving over them would pair the new text
+           with another book's pictures. */
         val key = Ownership.normKey(slug)
-        if (store.novels(folderKey).any { Ownership.normKey(it.slug) == key }) {
+        val taken = store.novels(folderKey).map { it.slug } + store.chapterSlugs(folderKey)
+        if (taken.any { Ownership.normKey(it) == key }) {
             log("Already in your library — not downloading it again")
             status("Already in your library")
             return
@@ -1018,7 +1022,7 @@ class DownloadEngine(
         val request = site.bookFile(doc)
         if (request == null) {
             log("This page offers no EPUB to download")
-            status("Error: no EPUB on this page")
+            status("Error: this page has no book to download")
             return
         }
         status("Downloading the book…")
@@ -1063,25 +1067,34 @@ class DownloadEngine(
     }
 
     /* The POST a FileRequest describes, through the site's Pace gate, read
-       whole up to the size a book file may be. Null when the site would not
-       answer with one. */
+       whole up to the size a book file may be. A "slow down" is waited out
+       and asked again, twice at most, as `fetch` does for a page. Null when
+       the site would not answer with one. */
     private fun fetchFile(site: Site, request: FileRequest): ByteArray? {
-        if (!Pace.await(site) { stopRequested }) return null
         val form = okhttp3.FormBody.Builder().apply {
             for ((k, v) in request.form) add(k, v)
         }.build()
         val call = Request.Builder().url(request.url).header("User-Agent", UA).post(form).build()
-        return try {
-            client.newCall(call).execute().use { r ->
-                if (!r.isSuccessful) {
+        var attempt = 0
+        while (true) {
+            if (!Pace.await(site) { stopRequested }) return null
+            try {
+                client.newCall(call).execute().use { r ->
+                    if (r.isSuccessful) return r.body?.byteStream()?.use { BookImport.readCapped(it) }
                     log("The site answered HTTP ${r.code}")
-                    return null
+                    val wait = if ((r.code == 429 || r.code == 503) && attempt < 2) {
+                        Pace.throttled(site, r.header("Retry-After"))
+                    } else {
+                        null
+                    }
+                    if (wait == null) return null
+                    if (wait > 0) log("The site asked to slow down — waiting ${(wait + 999) / 1000}s")
                 }
-                r.body?.byteStream()?.use { BookImport.readCapped(it) }
+            } catch (e: java.io.IOException) {
+                log("Network error — ${e.message}")
+                return null
             }
-        } catch (e: java.io.IOException) {
-            log("Network error — ${e.message}")
-            null
+            attempt++
         }
     }
 
@@ -1183,7 +1196,8 @@ class DownloadEngine(
         /* A book saved from one file has no chapter list to check, and the
            renames and tidying a check leads to would be acting on nothing.
            Refused here, not only by the callers that filter such books out. */
-        val site = Sites.forUrl(novelUrl)?.takeUnless { it.servesFiles } ?: return@withContext null
+        if (ImportedBook.fromFile(novelUrl)) return@withContext null
+        val site = Sites.forUrl(novelUrl) ?: return@withContext null
         val (base, slug) = site.normalize(novelUrl)
         val first = fetch(base)
         if (first.html == null) return@withContext null
@@ -1436,7 +1450,8 @@ class DownloadEngine(
         recorded: List<String>,
     ): SiteStatus? = withContext(Dispatchers.IO) {
         /* see checkStatus */
-        val site = Sites.forUrl(novelUrl)?.takeUnless { it.servesFiles } ?: return@withContext null
+        if (ImportedBook.fromFile(novelUrl)) return@withContext null
+        val site = Sites.forUrl(novelUrl) ?: return@withContext null
         val (base, slug) = site.normalize(novelUrl)
         /* A list on a page of its own is one page and is read whole; there
            is no tail to resume from, and the splice below reads the novel

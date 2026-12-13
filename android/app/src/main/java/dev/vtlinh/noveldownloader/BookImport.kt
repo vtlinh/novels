@@ -137,7 +137,8 @@ object BookImport {
         try { DocumentsContract.deleteDocument(cr, uri) } catch (e: Exception) {}
     }
 
-    fun readCapped(input: InputStream): ByteArray {
+    /* A book file read whole, refused past the size the library takes. */
+    internal fun readCapped(input: InputStream): ByteArray {
         val out = ByteArrayOutputStream()
         val buf = ByteArray(64 * 1024)
         var total = 0

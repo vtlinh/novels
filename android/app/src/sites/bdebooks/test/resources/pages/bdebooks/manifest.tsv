@@ -1,6 +1,7 @@
 # Real bdebooks.com book pages (English shelf), unedited, as served.
 # Fetched 2026-12-13 through a real browser, one page every 1.5s, with no
-# cookies sent: 4 books drawn at random from each of 20 pages of the site's
+# cookies sent (not through the dev Worker: the sandbox doing the capture
+# could reach neither bdebooks.com nor the Worker's host): 4 books drawn at random from each of 20 pages of the site's
 # ebook directory, taken at random across its 4,202 pages (seeded), so old
 # public-domain books and newer ones are both here, plus 20 from the two
 # pages of its most popular books, and The Blue Castle, whose EPUB is
