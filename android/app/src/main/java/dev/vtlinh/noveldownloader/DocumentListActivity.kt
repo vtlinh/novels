@@ -52,11 +52,7 @@ class DocumentListActivity : AppCompatActivity() {
             status.text = "Pick a download folder first."
             return
         }
-        val stillGranted = try {
-            contentResolver.persistedUriPermissions.any {
-                it.isReadPermission && it.uri.toString() == folderKey
-            }
-        } catch (e: Exception) { true }
+        val stillGranted = Saf.hasGrant(contentResolver, folderKey ?: return)
         if (!stillGranted) {
             list.removeAllViews()
             status.text = "The download folder is no longer available — pick it again in Settings."

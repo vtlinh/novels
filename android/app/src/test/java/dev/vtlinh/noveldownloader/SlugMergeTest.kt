@@ -39,4 +39,14 @@ class SlugMergeTest {
         assertNull(SlugMerge.lastReadToCarry(50, 50))
         assertNull(SlugMerge.lastReadToCarry(0, 0))
     }
+
+    /* A merge dropped the sleep-timer marks. */
+    @Test
+    fun `merge carries every reading-spot key`() {
+        for (k in ReadingSpot.PER_NOVEL) {
+            assertTrue("$k must travel with the scan row", k in SlugMerge.PREF_PREFIXES)
+        }
+        assertTrue("sleepFrom:" in SlugMerge.PREF_PREFIXES)
+        assertTrue("sleepTo:" in SlugMerge.PREF_PREFIXES)
+    }
 }

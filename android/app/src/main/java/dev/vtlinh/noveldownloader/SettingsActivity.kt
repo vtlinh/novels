@@ -33,11 +33,7 @@ class SettingsActivity : AppCompatActivity() {
     private val pickFolder =
         registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
             if (uri != null) {
-                contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
-                prefs.edit().putString("tree", uri.toString()).apply()
+                Saf.adoptTree(this, uri)
                 updateFolderLabel()
                 refreshStorage()
             }
@@ -312,7 +308,7 @@ class SettingsActivity : AppCompatActivity() {
             return
         }
         val preview = try {
-            val known = DownloadStore(this).diskCaches(tree).map { it.bytes }.filter { it >= 0L }
+            val known = DownloadStore.of(this).diskCaches(tree).map { it.bytes }.filter { it >= 0L }
             if (known.isEmpty()) null else Storage.format(known.sum())
         } catch (e: Exception) { null }
         if (label.text.isNullOrBlank() || label.text == "—" || label.text == "…") {
@@ -340,7 +336,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun measure(tree: String, gen: Int, onPartial: (Storage.Total) -> Unit): String? {
         val treeUri = Uri.parse(tree)
-        val store = DownloadStore(this)
+        val store = DownloadStore.of(this)
         val caches = try { store.diskCaches(tree) } catch (e: Exception) { emptyList() }
         val root = Saf.children(
             contentResolver, treeUri, Saf.rootId(treeUri), includeSize = false,

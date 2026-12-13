@@ -57,8 +57,10 @@ object Scenes {
         return n
     }
 
+    private val chapterNumberRe = Regex("""Chapter (\d+)""", RegexOption.IGNORE_CASE)
+
     fun chapterNumber(filename: String): Int? =
-        Regex("""Chapter (\d+)""", RegexOption.IGNORE_CASE)
+        chapterNumberRe
             .find(chapterStem(filename))?.groupValues?.get(1)?.toIntOrNull()
 
     fun isSceneFile(name: String): Boolean {

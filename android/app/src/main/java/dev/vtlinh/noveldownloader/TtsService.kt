@@ -50,6 +50,10 @@ class TtsService : Service() {
         fun stop(ctx: Context) {
             ctx.stopService(Intent(ctx, TtsService::class.java))
         }
+
+        /* coverBitmap's last result, keyed "slug|lastModified|length";
+           one novel plays at a time, so one entry is enough. */
+        @Volatile private var lastCover: Pair<String, android.graphics.Bitmap?>? = null
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -135,18 +139,25 @@ class TtsService : Service() {
         )
     }
 
-    /* decode the novel cover and blur it a little (cheap downscale/upscale) */
+    /* decode the novel cover and blur it a little (cheap downscale/upscale).
+       Kept between calls: start() runs at every play, pause and automatic
+       chapter change, and each one decoded the full cover and scaled it
+       twice. "No cover" is kept too, so a missing file is not probed again. */
     private fun coverBitmap(slug: String?): android.graphics.Bitmap? {
         if (slug.isNullOrEmpty()) return null
         val f = DownloadEngine.coverFile(this, slug)
-        if (!f.exists()) return null
-        return try {
-            val src = android.graphics.BitmapFactory.decodeFile(f.path) ?: return null
-            val w = (src.width / 4).coerceAtLeast(1)
-            val h = (src.height / 4).coerceAtLeast(1)
-            val small = android.graphics.Bitmap.createScaledBitmap(src, w, h, true)
-            android.graphics.Bitmap.createScaledBitmap(small, src.width, src.height, true)
+        val key = "$slug|${f.lastModified()}|${f.length()}"
+        lastCover?.let { (k, bmp) -> if (k == key) return bmp }
+        val bmp = if (!f.exists()) null else try {
+            android.graphics.BitmapFactory.decodeFile(f.path)?.let { src ->
+                val w = (src.width / 4).coerceAtLeast(1)
+                val h = (src.height / 4).coerceAtLeast(1)
+                val small = android.graphics.Bitmap.createScaledBitmap(src, w, h, true)
+                android.graphics.Bitmap.createScaledBitmap(small, src.width, src.height, true)
+            }
         } catch (e: Exception) { null }
+        lastCover = Pair(key, bmp)
+        return bmp
     }
 
     override fun onDestroy() {

@@ -25,7 +25,7 @@ object BookImport {
             ?: throw ImportedBook.CannotRead(ImportedBook.OPEN)
         val book = ImportedBook.read(displayName, bytes)
         val folder = tree.toString()
-        val store = DownloadStore(ctx)
+        val store = DownloadStore.of(ctx)
         val taken = HashSet<String>()
         for (n in store.novels(folder)) taken.add(Ownership.normKey(n.slug))
         for (s in store.chapterSlugs(folder)) taken.add(Ownership.normKey(s))
@@ -67,7 +67,7 @@ object BookImport {
         onProgress: (String) -> Unit,
     ) {
         val cr = ctx.contentResolver
-        val store = DownloadStore(ctx)
+        val store = DownloadStore.of(ctx)
         val parent = DocumentsContract.buildDocumentUriUsingTree(tree, dirId)
         val compress = Compression.enabled(ctx)
         val names = ArrayList<String>(book.chapters.size)
@@ -100,22 +100,12 @@ object BookImport {
     }
 
     private fun writePlain(cr: ContentResolver, parent: Uri, name: String, text: String) {
-        val tmp = Zips.partName(name)
-        val u = DocumentsContract.createDocument(cr, parent, "text/plain", tmp)
-            ?: throw ImportedBook.CannotRead(ImportedBook.SAVE)
         try {
-            cr.openOutputStream(u)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-                ?: throw ImportedBook.CannotRead(ImportedBook.SAVE)
-            val done = DocumentsContract.renameDocument(cr, u, name)
-                ?: throw ImportedBook.CannotRead(ImportedBook.SAVE)
-            val got = Zips.docName(cr, done)
-            if (got != null && Zips.isMinted(name, got)) {
-                try { DocumentsContract.deleteDocument(cr, done) } catch (e: Exception) {}
-                throw ImportedBook.CannotRead(ImportedBook.SAVE)
+            Zips.writeUnder(cr, parent, Zips.partName(name), name, "text/plain") {
+                it.write(text.toByteArray(Charsets.UTF_8))
             }
-        } catch (e: Exception) {
-            try { DocumentsContract.deleteDocument(cr, u) } catch (e2: Exception) {}
-            throw e
+        } catch (e: java.io.IOException) {
+            throw ImportedBook.CannotRead(ImportedBook.SAVE)
         }
     }
 

@@ -13,8 +13,8 @@ package dev.vtlinh.noveldownloader
    not: detection is off, and the saved chapters stay. */
 object SleepCrumbs {
 
-    private fun fromKey(slug: String) = "sleepFrom:$slug"
-    private fun toKey(slug: String) = "sleepTo:$slug"
+    private fun fromKey(slug: String) = ReadingSpot.SLEEP_FROM + slug
+    private fun toKey(slug: String) = ReadingSpot.SLEEP_TO + slug
 
     fun save(prefs: android.content.SharedPreferences, slug: String, from: String, to: String) {
         prefs.edit().putString(fromKey(slug), from).putString(toKey(slug), to).apply()

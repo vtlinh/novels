@@ -424,8 +424,9 @@ object Gutenberg : Site {
        in <pre>, where the breaks are the text — and every block that is not
        a paragraph given a line of its own, since a line of verse is as often
        a <div> as a <br>. */
+    private val ws = Regex("\\s+")
+
     private fun reflow(root: Element) {
-        val ws = Regex("\\s+")
         for (e in root.select("*")) {
             if (e.tagName() == "pre" || e.parents().any { it.tagName() == "pre" }) continue
             for (t in e.textNodes()) t.text(t.wholeText.replace(ws, " "))

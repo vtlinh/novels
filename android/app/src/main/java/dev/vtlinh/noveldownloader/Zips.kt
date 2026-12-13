@@ -85,33 +85,60 @@ object Zips {
         return writeGzUnder(cr, parentDocUri, name) { it.write(text.toByteArray(Charsets.UTF_8)) }
     }
 
-    /* Write under a name nothing in the app will adopt, and only rename it
-       into place once the bytes are down. Cleaning up on EXCEPTION isn't
-       enough: a process kill between creating the document and finishing the
-       write runs no catch, and the truncated ".gz" it leaves has a length and
-       no recorded page, so the index reads it as a completed chapter and never
-       fetches it again — the chapter is blank for good, and the re-fetch that
-       might have saved it can't overwrite the name either (SAF mints
-       "Chapter 5.txt (1).gz", which matches no pattern here). A leftover
-       ".part" matches nothing, so the chapter simply stays missing and the
-       next run downloads it properly. */
+    /* Gzip under "$name$PART", renamed into place; null on any failure. */
     private fun writeGzUnder(
         cr: ContentResolver,
         parentDocUri: Uri,
         name: String,
         write: (java.io.OutputStream) -> Unit,
-    ): Uri? {
-        val tmp = "$name$PART"
+    ): Uri? = try {
+        writeUnder(
+            cr, parentDocUri, "$name$PART", name, "application/gzip",
+            wrap = { java.util.zip.GZIPOutputStream(it) }, write = write,
+        )
+    } catch (e: Exception) { null }
+
+    /* Write under a name nothing in the app will adopt, and only rename it
+       into place once the bytes are down.
+
+       Cleaning up on EXCEPTION isn't enough: a process kill between creating
+       the document and finishing the write runs no catch, and the short file
+       it leaves has a length and no recorded page, so the index reads it as
+       a completed chapter (or translation, or picture) and never fetches it
+       again — truncated for good, and the re-fetch that might have saved it
+       can't overwrite the name either (SAF mints "Chapter 5.txt (1).gz",
+       which matches no pattern here). A leftover part file matches nothing,
+       so the chapter simply stays missing and the next run writes it
+       properly.
+
+       `tmp` is the caller's, because there are two conventions and both are
+       deliberate: a gzip write uses the SUFFIX form "$name$PART", a plain one
+       the PREFIX form partName(name), since SAF forces a text/plain name to
+       end in ".txt" (see PART and PART_HEAD).
+
+       Throws IOException — "could not create", "could not open", "could not
+       name", "is taken" — or whatever the write itself threw, after deleting
+       the part file. Returns the renamed document. */
+    fun writeUnder(
+        cr: ContentResolver,
+        parentDocUri: Uri,
+        tmp: String,
+        name: String,
+        mime: String,
+        wrap: (java.io.OutputStream) -> java.io.OutputStream = { it },
+        write: (java.io.OutputStream) -> Unit,
+    ): Uri {
         val u = try {
-            DocumentsContract.createDocument(cr, parentDocUri, "application/gzip", tmp)
-        } catch (e: Exception) { null } ?: return null
-        return try {
+            DocumentsContract.createDocument(cr, parentDocUri, mime, tmp)
+        } catch (e: Exception) { null } ?: throw java.io.IOException("could not create $name")
+        try {
             /* opened inside the try and closed by it: the GZIPOutputStream
                constructor writes the header and can throw, and its close()
-               finishes the deflate stream before closing the one below. */
+               finishes the deflate stream before closing the one below — so
+               the wrapper is closed before the rename, never after. */
             cr.openOutputStream(u).use { os ->
                 if (os == null) throw java.io.IOException("could not open $name")
-                java.util.zip.GZIPOutputStream(os).use { write(it) }
+                wrap(os).use { write(it) }
             }
             val renamed = DocumentsContract.renameDocument(cr, u, name)
                 ?: throw java.io.IOException("could not name $name")
@@ -123,16 +150,17 @@ object Zips {
                reader kept serving the old file under the real name and the
                new one matched no pattern in the app: invisible to the reader,
                the dedupe and the sweep, and impossible to overwrite. Ask what
-               we actually got. */
+               we actually got — and through isMinted, not `got != name`, which
+               failed every write on a provider that normalises the name. */
             val got = docName(cr, renamed)
             if (got != null && isMinted(name, got)) {
                 try { DocumentsContract.deleteDocument(cr, renamed) } catch (e: Exception) {}
                 throw java.io.IOException("$name is taken")
             }
-            renamed
+            return renamed
         } catch (e: Exception) {
             try { DocumentsContract.deleteDocument(cr, u) } catch (e2: Exception) {}
-            null
+            throw e
         }
     }
 
@@ -149,11 +177,13 @@ object Zips {
        every difference as a collision would delete the file just written and
        fail EVERY chapter on such a provider, so the test has to be this
        specific rather than "the name changed". */
+    private val MINTED_STEM = Regex(".+ \\(\\d+\\)$")
+
     fun isMinted(want: String, got: String): Boolean {
         if (want == got) return false
         val wantStem = want.substringBeforeLast('.')
         val gotStem = got.substringBeforeLast('.')
-        return Regex(".+ \\(\\d+\\)$").matches(gotStem) &&
+        return MINTED_STEM.matches(gotStem) &&
             gotStem.substringBeforeLast(" (") == wantStem
     }
 
@@ -334,26 +364,10 @@ object Zips {
                        This was the last one creating a document under its
                        final name: a kill mid-write left a stub that the next
                        compress pass then promoted over the good .gz. */
-                    val u = try {
-                        DocumentsContract.createDocument(cr, parentUri, "text/plain", partName(target))
-                    } catch (e: Exception) { null } ?: continue
                     val ok = try {
-                        cr.openOutputStream(u).use { os ->
-                            if (os == null) throw java.io.IOException("could not open $target")
-                            os.write(bytes)
-                        }
-                        val renamed = DocumentsContract.renameDocument(cr, u, target)
-                            ?: throw java.io.IOException("could not name $target")
-                        val got = docName(cr, renamed)
-                        if (got != null && isMinted(target, got)) {
-                            try { DocumentsContract.deleteDocument(cr, renamed) } catch (e: Exception) {}
-                            throw java.io.IOException("$target is taken")
-                        }
+                        writeUnder(cr, parentUri, partName(target), target, "text/plain") { it.write(bytes) }
                         true
-                    } catch (e: Exception) {
-                        try { DocumentsContract.deleteDocument(cr, u) } catch (e2: Exception) {}
-                        false
-                    }
+                    } catch (e: Exception) { false }
                     if (!ok) continue
                 }
                 if (!deleteDoc(cr, docUri(treeUri, f.docId))) continue

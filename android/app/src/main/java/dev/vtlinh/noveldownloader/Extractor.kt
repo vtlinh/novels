@@ -75,6 +75,16 @@ object Extractor {
     )
     /* a page can separate two headings with spaces rather than a break */
     private val SPACE_RUN_RE = Regex("\\s{2,}")
+    private val NEWLINE_RUN_RE = Regex("\n{2,}")
+    private val ZERO_WIDTH_RE = Regex("[\\u200B\\u200C\\u200D\\uFEFF]")
+    private val WS_RE = Regex("\\s+")
+    private val COMBINING_MARK_RE = Regex("\\p{Mn}+")
+    private val NON_ALNUM_RE = Regex("[^a-z0-9]+")
+    private val TRAILING_PAREN_RE = Regex("^(.*)\\(([^)]*)\\)\\s*$")
+    private val AUTHOR_SUFFIX_RE = Regex("^(.*?)\\s*[-–—]\\s*([^-–—]+)$")
+    private val PATH_SEP_RE = Regex("[/\\\\|]")
+    private val WILDCARD_RE = Regex("[?*]")
+    private val NON_PRINTABLE_ASCII_RE = Regex("[^\\x20-\\x7E]")
 
     fun parseHeading(text: String): Pair<Int?, String> {
         val m = HEADING_RE.find(text) ?: return Pair(null, text.trim())
@@ -121,7 +131,7 @@ object Extractor {
     }
 
     fun singleNewlines(s: String): String =
-        s.replace("\r", "").replace(Regex("\n{2,}"), "\n").trim('\n')
+        s.replace("\r", "").replace(NEWLINE_RUN_RE, "\n").trim('\n')
 
     private val ENTITY_RE = Regex("&(#\\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);")
 
@@ -154,7 +164,7 @@ object Extractor {
             t = u
         }
         return t.replace('\u00A0', ' ')
-            .replace(Regex("[\\u200B\\u200C\\u200D\\uFEFF]"), "")
+            .replace(ZERO_WIDTH_RE, "")
             .replace('\u2028', '\n').replace('\u2029', '\n')
     }
 
@@ -172,7 +182,7 @@ object Extractor {
             if (div == null) return Pair("", "")
         }
         div.select("script,style,ins,iframe,button").remove()
-        val raw = div.text().replace(Regex("\\s+"), " ").trim()
+        val raw = div.text().replace(WS_RE, " ").trim()
         for (el in div.select("[class*=ads],[class*=banner],[class*=lock],[class*=notice]")) {
             if (JUNK_CLASS_RE.containsMatchIn(el.attr("class"))) el.remove()
         }
@@ -264,9 +274,9 @@ object Extractor {
     /* diacritic-insensitive key for name comparison */
     private fun nameKey(s: String): String =
         Normalizer.normalize(s, Normalizer.Form.NFD)
-            .replace(Regex("\\p{Mn}+"), "")
+            .replace(COMBINING_MARK_RE, "")
             .replace('đ', 'd').replace('Đ', 'D')
-            .lowercase().replace(Regex("[^a-z0-9]+"), "")
+            .lowercase().replace(NON_ALNUM_RE, "")
 
     /* Does a page we FOUND name the novel we were looking for?
 
@@ -288,7 +298,7 @@ object Extractor {
         if (p.isEmpty()) return false
         val parts = ArrayList<String>()
         parts.add(expected)
-        Regex("^(.*)\\(([^)]*)\\)\\s*$").find(expected.trim())?.let {
+        TRAILING_PAREN_RE.find(expected.trim())?.let {
             parts.add(it.groupValues[1])
             parts.add(it.groupValues[2])
         }
@@ -296,7 +306,7 @@ object Extractor {
     }
 
     private fun stripAuthorPlain(title: String, author: String): String {
-        val m = Regex("^(.*?)\\s*[-–—]\\s*([^-–—]+)$").find(title.trim()) ?: return title.trim()
+        val m = AUTHOR_SUFFIX_RE.find(title.trim()) ?: return title.trim()
         return if (nameKey(m.groupValues[2]) == nameKey(author)) m.groupValues[1].trim() else title.trim()
     }
 
@@ -307,7 +317,7 @@ object Extractor {
     fun stripAuthor(title: String, author: String?): String {
         if (author.isNullOrBlank() || nameKey(author).isEmpty()) return title
         val t = title.trim()
-        val paren = Regex("^(.*)\\(([^)]*)\\)\\s*$").find(t)
+        val paren = TRAILING_PAREN_RE.find(t)
         if (paren != null) {
             val inner = stripAuthorPlain(paren.groupValues[2], author)
             val outer = stripAuthorPlain(paren.groupValues[1], author)
@@ -321,13 +331,13 @@ object Extractor {
     /* fold folder names to plain ASCII, same rules as the web app */
     fun sanitize(name: String): String =
         Normalizer.normalize(name, Normalizer.Form.NFD)
-            .replace(Regex("\\p{Mn}+"), "")
+            .replace(COMBINING_MARK_RE, "")
             .replace('đ', 'd').replace('Đ', 'D')
-            .replace(":", " -").replace(Regex("[/\\\\|]"), "-")
+            .replace(":", " -").replace(PATH_SEP_RE, "-")
             .replace("\"", "'").replace("<", "(").replace(">", ")")
-            .replace(Regex("[?*]"), "")
-            .replace(Regex("[^\\x20-\\x7E]"), " ")
-            .replace(Regex("\\s+"), " ").trim()
+            .replace(WILDCARD_RE, "")
+            .replace(NON_PRINTABLE_ASCII_RE, " ")
+            .replace(WS_RE, " ").trim()
             /* Truncate BEFORE trimming the tail, not after: cutting at 180
                could put a '.' or ' ' back on the end, and a FAT/exFAT provider
                silently drops those when creating the directory — so the name

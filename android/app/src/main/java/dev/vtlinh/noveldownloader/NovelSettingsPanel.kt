@@ -42,7 +42,7 @@ class NovelSettingsPanel(
     }
 
     private val prefs = host.getSharedPreferences("app", android.content.Context.MODE_PRIVATE)
-    private val store by lazy { DownloadStore(host) }
+    private val store by lazy { DownloadStore.of(host) }
     private val folder: String? = prefs.getString("tree", null)
 
     val view: View = host.layoutInflater.inflate(R.layout.view_novel_settings, null)
@@ -642,7 +642,7 @@ class NovelSettingsPanel(
     private fun deleteChapters(folder: String, dirNow: String): Deleted {
         val treeUri = Uri.parse(folder)
         val dir = try {
-            Saf.children(host.contentResolver, treeUri, Saf.rootId(treeUri))
+            Saf.children(host.contentResolver, treeUri, Saf.rootId(treeUri), includeSize = false)
                 .firstOrNull { it.isDir && it.name == dirNow }
         } catch (e: Exception) { null } ?: return Deleted(false, 0, 0)
         val kids = try {

@@ -38,9 +38,10 @@ object Freewebnovel : Site {
 
     override fun listPageUrl(base: String, slug: String, page: Int) = "$base?page=$page"
 
+    private val chapterRe = Regex("/chapter-\\d+", RegexOption.IGNORE_CASE)
+
     override fun isChapterPath(path: String, slug: String) =
-        path.contains("/novel/$slug/") &&
-            Regex("/chapter-\\d+", RegexOption.IGNORE_CASE).containsMatchIn(path)
+        path.contains("/novel/$slug/") && chapterRe.containsMatchIn(path)
 
     /* THE PAGE COUNT IS THE NUMBER OF OPTIONS IN THE SELECT.
 
@@ -96,7 +97,9 @@ object Freewebnovel : Site {
 
     /* Genres sit in the .item whose icon is the list. */
     override fun genres(doc: Document) = itemRight(doc, "glyphicon-th-list")
-        ?.replace(Regex("\\s*,\\s*"), ", ")
+        ?.replace(commaRe, ", ")
+
+    private val commaRe = Regex("\\s*,\\s*")
 
     /* "Chinese Novel" / "English Novel" — the site's origin line, not a
        publisher name, but it is what this host prints in that slot. */
@@ -106,10 +109,12 @@ object Freewebnovel : Site {
 
     override fun description(doc: Document) = SiteHelp.descriptionText(doc)
 
+    private val voteRe = Regex("""([\d.]+)\s*/\s*([\d.]+)\s*\(\s*([\d,]+)""")
+
     /* "3.0 / 5 ( 2 votes )" — out of five, the only site here that is */
     override fun rating(doc: Document): Double? {
         val text = doc.selectFirst("p.vote")?.text() ?: return null
-        val m = Regex("""([\d.]+)\s*/\s*([\d.]+)\s*\(\s*([\d,]+)""").find(text) ?: return null
+        val m = voteRe.find(text) ?: return null
         return SiteHelp.scaledRating(m.groupValues[1], m.groupValues[2], m.groupValues[3])
     }
 

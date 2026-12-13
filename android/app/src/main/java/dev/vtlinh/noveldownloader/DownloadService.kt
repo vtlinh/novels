@@ -194,7 +194,7 @@ class DownloadService : Service() {
     private fun translateFor(tree: String, url: String, appWide: Boolean): Boolean = try {
         val slug = Sites.forUrl(url)?.normalize(url)?.second
         if (slug == null) appWide
-        else DownloadStore(applicationContext).translateFor(tree, slug, appWide)
+        else DownloadStore.of(applicationContext).translateFor(tree, slug, appWide)
     } catch (e: Exception) {
         /* The fallback direction is the expensive one when the switch is on —
            a stored "never" missed here spends money — so a failure to read it

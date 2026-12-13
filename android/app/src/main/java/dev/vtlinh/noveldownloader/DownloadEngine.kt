@@ -519,8 +519,8 @@ class DownloadEngine(
             val key = Ownership.normKey(slug)
             val slugs = p.all.keys.mapNotNullTo(HashSet()) { k ->
                 val s = when {
-                    k.startsWith("lastCh:") -> k.removePrefix("lastCh:")
-                    k.startsWith("ttsPos:") -> k.removePrefix("ttsPos:")
+                    k.startsWith(ReadingSpot.LAST_CH) -> k.removePrefix(ReadingSpot.LAST_CH)
+                    k.startsWith(ReadingSpot.TTS_POS) -> k.removePrefix(ReadingSpot.TTS_POS)
                     else -> null
                 }
                 s?.takeIf { Ownership.normKey(it) == key }
@@ -528,13 +528,15 @@ class DownloadEngine(
             val e = p.edit()
             var any = false
             for (s in slugs) {
-                p.getString("lastCh:$s", null)?.let { cur ->
-                    moves[cur]?.let { e.putString("lastCh:$s", it); any = true }
+                p.getString(ReadingSpot.LAST_CH + s, null)?.let { cur ->
+                    moves[cur]?.let { e.putString(ReadingSpot.LAST_CH + s, it); any = true }
                 }
-                p.getString("ttsPos:$s", null)?.let { cur ->
+                /* Not ReadingSpot.parse: the paragraph half is carried over
+                   as stored, unparsed, so a rename never rewrites it. */
+                p.getString(ReadingSpot.TTS_POS + s, null)?.let { cur ->
                     val name = cur.substringBefore('|')
                     moves[name]?.let {
-                        e.putString("ttsPos:$s", it + "|" + cur.substringAfter('|', ""))
+                        e.putString(ReadingSpot.TTS_POS + s, it + "|" + cur.substringAfter('|', ""))
                         any = true
                     }
                 }
@@ -1248,7 +1250,7 @@ class DownloadEngine(
            tidied by a status check without having to re-download every
            novel to get it. Both passes leave early when there's nothing to
            do, which is the normal case for most novels in a sweep. */
-        val store = DownloadStore(context)
+        val store = DownloadStore.of(context)
         val treeUri = Uri.parse(folderKey)
         val dir = novelDir(treeUri, store, folderKey, slug, doc, site)
         /* Ask again, here. The caller tests "is this novel downloading?"
@@ -1448,7 +1450,7 @@ class DownloadEngine(
         val filenames = (1..total).map { "Chapter $it.txt" }
         if (spliced.added > 0) log("+ $slug: ${spliced.added} new chapter(s) since the last check")
         try {
-            DownloadStore(context).setResumePoint(
+            DownloadStore.of(context).setResumePoint(
                 folderKey, slug,
                 resumePoint(site, base, slug, lastChapterPage, chaptersBeforePage),
             )
@@ -1782,7 +1784,7 @@ class DownloadEngine(
             )
         }
 
-        val store = DownloadStore(context)
+        val store = DownloadStore.of(context)
         val folderKey = treeUri.toString()
         val chapters = seen.values.toMutableList()
         /* the site's exact order (listing-page sequence): this is where each
@@ -2527,33 +2529,13 @@ class DownloadEngine(
                     ?.let { return it.toString() }
             }
         }
-        /* Write under a name nothing adopts and rename it into place once the
-           bytes are down — the same protection the compressed path has had.
-           Without it a process killed mid-write leaves a short file that has a
-           length and no recorded page, so the index counts it as the finished
-           chapter and never fetches it again: truncated for good. */
-        val tmp = Zips.partName(name)
-        val f = dir.createFile("text/plain", tmp)
-            ?: throw RuntimeException("could not create $name")
-        try {
-            val out = context.contentResolver.openOutputStream(f.uri)
-                ?: throw RuntimeException("could not open $name")
-            out.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-            val done = DocumentsContract.renameDocument(context.contentResolver, f.uri, name)
-                ?: throw RuntimeException("could not name $name")
-            /* renameDocument does not fail on a taken name — it MINTS one and
-               returns a valid Uri for it. Recording that as the chapter left
-               the real name pointing at whatever was already there, and the
-               file we just wrote under a name nothing in the app matches. */
-            val got = Zips.docName(context.contentResolver, done)
-            if (got != null && Zips.isMinted(name, got)) {
-                try { DocumentsContract.deleteDocument(context.contentResolver, done) } catch (e2: Exception) {}
-                throw RuntimeException("$name is taken")
+        val done = try {
+            Zips.writeUnder(context.contentResolver, dir.uri, Zips.partName(name), name, "text/plain") {
+                it.write(text.toByteArray(Charsets.UTF_8))
             }
-            return done.toString()
-        } catch (e: Exception) {
-            try { f.delete() } catch (e2: Exception) {}
-            throw e
+        } catch (e: java.io.IOException) {
+            throw RuntimeException(e.message)
         }
+        return done.toString()
     }
 }
