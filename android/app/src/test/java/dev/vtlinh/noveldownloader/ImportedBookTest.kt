@@ -76,6 +76,53 @@ class ImportedBookTest {
         assertEquals(listOf(a.size, b.size), book.chapters[0].images.map { it.bytes.size })
     }
 
+    /* A Kindle picture record can carry bytes ahead of the picture; the
+       picture is found at its offset and kept without them. */
+    @Test
+    fun `a kindle picture record is read from where the picture starts`() {
+        val door = jpeg(50)
+        val record = byteArrayOf(1, 2, 3, 4, 5, 6, 7) + door
+        val text = "<html><body><h1>1</h1><p>$PROSE</p>" +
+            "<img recindex=\"00001\" alt=\"A door\"></body></html>"
+        val book = ImportedBook.read("door.mobi", kindle(text.toByteArray(Charsets.UTF_8), record))
+        val images = book.chapters.flatMap { it.images }
+        assertEquals(listOf("A door"), images.map { it.alt })
+        assertTrue(images[0].bytes.contentEquals(door))
+    }
+
+    /* Palm database: record 0 is the PalmDOC + MOBI header (uncompressed,
+       one text record, UTF-8, pictures from record 2), then the text, then
+       one picture record. */
+    private fun kindle(text: ByteArray, picture: ByteArray): ByteArray {
+        val rec0 = ByteArray(240)
+        be16(1).copyInto(rec0, 0)
+        be32(text.size).copyInto(rec0, 4)
+        be16(1).copyInto(rec0, 8)
+        "MOBI".toByteArray().copyInto(rec0, 16)
+        be32(232).copyInto(rec0, 20)
+        be32(65001).copyInto(rec0, 28)
+        be32(2).copyInto(rec0, 108)
+        val records = listOf(rec0, text, picture)
+        val out = ByteArrayOutputStream()
+        val head = ByteArray(78)
+        "BOOKMOBI".toByteArray().copyInto(head, 60)
+        be16(records.size).copyInto(head, 76)
+        out.write(head)
+        var at = 78 + records.size * 8
+        for (r in records) {
+            out.write(be32(at))
+            out.write(be32(0))
+            at += r.size
+        }
+        for (r in records) out.write(r)
+        return out.toByteArray()
+    }
+
+    private fun be16(v: Int) = byteArrayOf((v ushr 8).toByte(), v.toByte())
+
+    private fun be32(v: Int) =
+        byteArrayOf((v ushr 24).toByte(), (v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte())
+
     private fun html(body: String) = """
         <html><head><title>The Trilogy</title></head><body>$body</body></html>
     """.trimIndent().toByteArray()

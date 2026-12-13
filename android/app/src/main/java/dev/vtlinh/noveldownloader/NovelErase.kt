@@ -10,14 +10,9 @@ package dev.vtlinh.noveldownloader
    actually gone. */
 object NovelErase {
 
-    val PREF_PREFIXES = listOf(
+    val PREF_PREFIXES = ReadingSpot.PER_NOVEL + listOf(
         "novelHot:",
         "novelRead:",
-        "lastCh:",
-        "readPos:",
-        "readParaText:",
-        "ttsPos:",
-        "ttsParaText:",
         LibraryUnread.ADDED_PREFIX,
         /* so a book added again can be looked up; a miss belongs to the copy that was deleted */
         BookCover.MISS_PREFIX,

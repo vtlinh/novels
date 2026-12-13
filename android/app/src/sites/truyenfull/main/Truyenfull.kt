@@ -28,8 +28,12 @@ object Truyenfull : Site {
 
     override fun listPageUrl(base: String, slug: String, page: Int) = "${base}trang-$page/"
 
+    private val chuongRe = Regex("chuong-\\d+")
+    private val trangRe = Regex("/trang-\\d+")
+    private val chuongNumRe = Regex("chuong-(\\d+)")
+
     override fun isChapterPath(path: String, slug: String) =
-        path.contains("/$slug/") && Regex("chuong-\\d+").containsMatchIn(path)
+        path.contains("/$slug/") && chuongRe.containsMatchIn(path)
 
     /* In the chapter list, anything under the novel is a chapter except the
        listing's own page links. "Under" has to mean something actually
@@ -41,14 +45,14 @@ object Truyenfull : Site {
         val marker = "/$slug/"
         val i = path.indexOf(marker)
         return i >= 0 && path.length > i + marker.length &&
-            !Regex("/trang-\\d+").containsMatchIn(path)
+            !trangRe.containsMatchIn(path)
     }
 
     override fun maxPage(doc: Document, slug: String) =
         SiteHelp.highestLink(doc, Regex("/" + Regex.escape(slug) + "/trang-(\\d+)"))
 
     override fun chapterNumFromUrl(url: String) =
-        Regex("chuong-(\\d+)").findAll(url).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
+        chuongNumRe.findAll(url).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
 
     /* novel page: <h3>Trạng thái:</h3><span class="text-success">Full</span> */
     override fun isCompleted(doc: Document) =

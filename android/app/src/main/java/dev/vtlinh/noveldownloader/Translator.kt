@@ -321,33 +321,14 @@ class Translator(
             ) {
                 return true
             }
-            /* Written under a name nothing adopts and renamed into place, the
-               same as a source chapter. A kill mid-write left a short file
-               that the next run counts as this chapter's translation and never
-               re-sends — English truncated for good, at the API's price. And
-               a name already taken does not fail either call: SAF mints
-               "Chapter 5 (1).txt" and returns it, which reported success for a
-               file the app can't see. */
-            val f = tdir.createFile("text/plain", Zips.partName(name)) ?: return false
-            try {
-                context.contentResolver.openOutputStream(f.uri)?.use {
-                    it.write(body.toByteArray(Charsets.UTF_8))
-                } ?: throw IOException("could not open $name")
-                val done = android.provider.DocumentsContract.renameDocument(
-                    context.contentResolver, f.uri, name,
-                ) ?: throw IOException("could not name $name")
-                val got = Zips.docName(context.contentResolver, done)
-                if (got != null && got != name) {
-                    try {
-                        android.provider.DocumentsContract.deleteDocument(context.contentResolver, done)
-                    } catch (e: Exception) {}
-                    return false
-                }
-                true
-            } catch (e: Exception) {
-                try { f.delete() } catch (e2: Exception) {}
-                false
+            /* Through Zips.writeUnder, the same as a source chapter. Here a
+               short file left by a kill mid-write is a translation the next
+               run never re-sends — English truncated for good, at the API's
+               price. */
+            Zips.writeUnder(context.contentResolver, tdir.uri, Zips.partName(name), name, "text/plain") {
+                it.write(body.toByteArray(Charsets.UTF_8))
             }
+            true
         } catch (e: Exception) { false }
     }
 

@@ -46,8 +46,11 @@ object Readnovel : Site {
        chapters" widget's identically-shaped links out when the listing
        container is missing and the whole document is read instead. */
     override fun isChapterPath(path: String, slug: String) =
-        path.contains("/$slug/") &&
-            Regex("/chapter\\d+-", RegexOption.IGNORE_CASE).containsMatchIn(path)
+        path.contains("/$slug/") && chapterRe.containsMatchIn(path)
+
+    private val chapterRe = Regex("/chapter\\d+-", RegexOption.IGNORE_CASE)
+    private val restRe = Regex("^chapter\\d+-(.*)$", RegexOption.IGNORE_CASE)
+    private val chapterNumRe = Regex("(?:^|-)chapter-(\\d+)(?:-|$)", RegexOption.IGNORE_CASE)
 
     override fun maxPage(doc: Document, slug: String) =
         SiteHelp.highestLink(doc, Regex("/" + Regex.escape(slug) + "\\.html\\?p=(\\d+)"))
@@ -72,9 +75,9 @@ object Readnovel : Site {
     override fun chapterNumFromUrl(url: String): Int? {
         val seg = url.substringBefore('?').trimEnd('/')
             .substringAfterLast('/').removeSuffix(".html")
-        val rest = Regex("^chapter\\d+-(.*)$", RegexOption.IGNORE_CASE)
+        val rest = restRe
             .find(seg)?.groupValues?.get(1) ?: seg
-        return Regex("(?:^|-)chapter-(\\d+)(?:-|$)", RegexOption.IGNORE_CASE)
+        return chapterNumRe
             .find(rest)?.groupValues?.get(1)?.toIntOrNull()
     }
 

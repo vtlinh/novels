@@ -202,26 +202,12 @@ object DocumentFiles {
                     Zips.writeGzDoc(cr, parentUri, "$dest.gz", text)?.let { return }
                 }
             }
-            val tmp = Zips.partName(dest)
-            val u = try {
-                DocumentsContract.createDocument(cr, parentUri, "text/plain", tmp)
-            } catch (e: Exception) { null }
-                ?: throw RuntimeException("could not create $dest")
             try {
-                cr.openOutputStream(u).use { os ->
-                    if (os == null) throw java.io.IOException("could not open $dest")
-                    os.write(text.toByteArray(Charsets.UTF_8))
+                Zips.writeUnder(cr, parentUri, Zips.partName(dest), dest, "text/plain") {
+                    it.write(text.toByteArray(Charsets.UTF_8))
                 }
-                val done = DocumentsContract.renameDocument(cr, u, dest)
-                    ?: throw RuntimeException("could not name $dest")
-                val got = Zips.docName(cr, done)
-                if (got != null && Zips.isMinted(dest, got)) {
-                    try { DocumentsContract.deleteDocument(cr, done) } catch (e2: Exception) {}
-                    throw RuntimeException("$dest is taken")
-                }
-            } catch (e: Exception) {
-                try { DocumentsContract.deleteDocument(cr, u) } catch (e2: Exception) {}
-                throw e
+            } catch (e: java.io.IOException) {
+                throw RuntimeException(e.message)
             }
         }
         fun promote(fromPlain: String, toPlain: String) {

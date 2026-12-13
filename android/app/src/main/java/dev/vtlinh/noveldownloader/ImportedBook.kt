@@ -651,21 +651,20 @@ object ImportedBook {
     }
 
     private fun isPage(dict: String) =
-        Regex("/Type\\s*/Page\\b").containsMatchIn(dict) && !isPages(dict)
+        PDF_TYPE_PAGE.containsMatchIn(dict) && !isPages(dict)
 
-    private fun isPages(dict: String) = Regex("/Type\\s*/Pages\\b").containsMatchIn(dict)
+    private fun isPages(dict: String) = PDF_TYPE_PAGES.containsMatchIn(dict)
 
     private fun kidsOf(dict: String): List<Int> {
-        val m = Regex("/Kids\\s*\\[(.*?)]", RegexOption.DOT_MATCHES_ALL).find(dict) ?: return emptyList()
+        val m = PDF_KIDS.find(dict) ?: return emptyList()
         return refIds(m.groupValues[1])
     }
 
     private fun refIds(body: String): List<Int> =
-        Regex("(\\d+)\\s+\\d+\\s+R").findAll(body).map { it.groupValues[1].toInt() }.toList()
+        PDF_REF.findAll(body).map { it.groupValues[1].toInt() }.toList()
 
     private fun pageContents(page: PdfObj, byId: Map<Int, PdfObj>): String {
-        val m = Regex("/Contents\\s+(\\[.*?]|\\d+\\s+\\d+\\s+R)", RegexOption.DOT_MATCHES_ALL)
-            .find(page.dict) ?: return ""
+        val m = PDF_CONTENTS.find(page.dict) ?: return ""
         val buf = StringBuilder()
         for (id in refIds(m.groupValues[1])) {
             val obj = byId[id] ?: continue
@@ -680,12 +679,12 @@ object ImportedBook {
     }
 
     private fun pageImages(page: PdfObj, byId: Map<Int, PdfObj>): List<Fig> {
-        val m = Regex("/XObject\\s*<<(.*?)>>", RegexOption.DOT_MATCHES_ALL).find(page.dict)
+        val m = PDF_XOBJECT.find(page.dict)
             ?: return emptyList()
         val out = ArrayList<Fig>()
         for (id in refIds(m.groupValues[1])) {
             val obj = byId[id] ?: continue
-            if (!Regex("/Subtype\\s*/Image\\b").containsMatchIn(obj.dict)) continue
+            if (!PDF_SUBTYPE_IMAGE.containsMatchIn(obj.dict)) continue
             val bytes = rasterOf(obj) ?: continue
             out.add(Fig(bytes, ""))
         }
@@ -709,8 +708,8 @@ object ImportedBook {
     }
 
     private fun hasFilter(dict: String, name: String): Boolean {
-        val m = Regex("/Filter\\s*(\\[.*?]|/\\w+)").find(dict) ?: return false
-        return Regex("/([A-Za-z0-9]+)").findAll(m.groupValues[1]).any { it.groupValues[1] == name }
+        val m = PDF_FILTER.find(dict) ?: return false
+        return PDF_NAME.findAll(m.groupValues[1]).any { it.groupValues[1] == name }
     }
 
     /* An uncompressed gray or colour image, wrapped so a phone can draw it.
@@ -850,9 +849,9 @@ object ImportedBook {
     }
 
     private fun directLength(dict: String): Int? {
-        val m = Regex("/Length\\s+(\\d+)\\b").find(dict) ?: return null
+        val m = PDF_LENGTH.find(dict) ?: return null
         val after = dict.substring(m.range.last + 1).trimStart()
-        if (Regex("^\\d+\\s+R").containsMatchIn(after)) return null
+        if (PDF_LEADING_REF.containsMatchIn(after)) return null
         return m.groupValues[1].toIntOrNull()
     }
 
@@ -885,10 +884,10 @@ object ImportedBook {
     }
 
     private fun decodeStream(dict: String, raw: ByteArray): ByteArray? {
-        if (Regex("/Predictor\\s+([2-9]|\\d{2,})").containsMatchIn(dict)) return null
-        val filter = Regex("/Filter\\s*(\\[.*?]|/\\w+)").find(dict)?.groupValues?.get(1)
+        if (PDF_PREDICTOR.containsMatchIn(dict)) return null
+        val filter = PDF_FILTER.find(dict)?.groupValues?.get(1)
         val names = if (filter == null) emptyList()
-        else Regex("/([A-Za-z0-9]+)").findAll(filter).map { it.groupValues[1] }.toList()
+        else PDF_NAME.findAll(filter).map { it.groupValues[1] }.toList()
         var data = raw
         for (f in names.asReversed()) {
             data = when (f) {
@@ -1490,20 +1489,20 @@ object ImportedBook {
     }
 
     private fun appendText(buf: StringBuilder, raw: String) {
-        val t = raw.replace('\u00A0', ' ').replace(Regex("[\\t\\r\\f]+"), " ")
+        val t = raw.replace('\u00A0', ' ').replace(TAB_CR_FF_RUN, " ")
         if (t.isEmpty()) return
         if (t.isBlank()) {
             if (buf.isNotEmpty() && !buf.endsWith("\n") && !buf.endsWith(" ")) buf.append(' ')
             return
         }
-        buf.append(t.replace(Regex(" {2,}"), " "))
+        buf.append(t.replace(SPACE_RUN, " "))
     }
 
     private fun cleanText(s: String): String =
         s.replace('\u0000', ' ')
-            .replace(Regex("[\\t\\u000B\\f\\r ]+"), " ")
-            .replace(Regex(" *\\n *"), "\n")
-            .replace(Regex("\\n{3,}"), "\n\n")
+            .replace(HSPACE_RUN, " ")
+            .replace(SPACED_NEWLINE, "\n")
+            .replace(NEWLINE_RUN, "\n\n")
             .trim()
 
     private fun letters(s: String?) = s?.count { it.isLetter() } ?: 0
@@ -1621,16 +1620,19 @@ object ImportedBook {
         return Fig(bytes, alt)
     }
 
-    private fun isRaster(b: ByteArray): Boolean {
-        if (b.size < 4) return false
-        if (b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte()) return true
-        if (b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte() &&
-            b[2] == 'N'.code.toByte() && b[3] == 'G'.code.toByte()
+    private fun isRaster(b: ByteArray): Boolean = isRasterAt(b, 0)
+
+    /* Whether the bytes from `o` on start like a picture. */
+    private fun isRasterAt(b: ByteArray, o: Int): Boolean {
+        if (b.size - o < 4) return false
+        if (b[o] == 0xFF.toByte() && b[o + 1] == 0xD8.toByte()) return true
+        if (b[o] == 0x89.toByte() && b[o + 1] == 'P'.code.toByte() &&
+            b[o + 2] == 'N'.code.toByte() && b[o + 3] == 'G'.code.toByte()
         ) return true
-        if (b[0] == 'G'.code.toByte() && b[1] == 'I'.code.toByte() && b[2] == 'F'.code.toByte()) return true
-        if (b.size >= 12 && b[0] == 'R'.code.toByte() && b[1] == 'I'.code.toByte() &&
-            b[8] == 'W'.code.toByte() && b[9] == 'E'.code.toByte() &&
-            b[10] == 'B'.code.toByte() && b[11] == 'P'.code.toByte()
+        if (b[o] == 'G'.code.toByte() && b[o + 1] == 'I'.code.toByte() && b[o + 2] == 'F'.code.toByte()) return true
+        if (b.size - o >= 12 && b[o] == 'R'.code.toByte() && b[o + 1] == 'I'.code.toByte() &&
+            b[o + 8] == 'W'.code.toByte() && b[o + 9] == 'E'.code.toByte() &&
+            b[o + 10] == 'B'.code.toByte() && b[o + 11] == 'P'.code.toByte()
         ) return true
         return false
     }
@@ -1650,11 +1652,12 @@ object ImportedBook {
         return out
     }
 
+    /* Compared in place, copied once on a hit: copying the rest of the
+       record at each of 64 offsets cost up to 64 copies of every picture. */
     private fun sniffImage(rec: ByteArray): ByteArray? {
         val limit = minOf(rec.size, 64)
         for (i in 0 until limit) {
-            val rest = rec.copyOfRange(i, rec.size)
-            if (isRaster(rest)) return rest
+            if (isRasterAt(rec, i)) return rec.copyOfRange(i, rec.size)
         }
         return null
     }
@@ -1814,6 +1817,25 @@ object ImportedBook {
             "(\\s*[:.\\-—–]\\s+\\S.{0,60})?$",
     )
     private val CJK_CHAPTER = Regex("^第\\s*[0-9０-９]+\\s*[章回].{0,40}$")
+
+    private val PDF_TYPE_PAGE = Regex("/Type\\s*/Page\\b")
+    private val PDF_TYPE_PAGES = Regex("/Type\\s*/Pages\\b")
+    private val PDF_KIDS = Regex("/Kids\\s*\\[(.*?)]", RegexOption.DOT_MATCHES_ALL)
+    private val PDF_REF = Regex("(\\d+)\\s+\\d+\\s+R")
+    private val PDF_CONTENTS = Regex("/Contents\\s+(\\[.*?]|\\d+\\s+\\d+\\s+R)", RegexOption.DOT_MATCHES_ALL)
+    private val PDF_XOBJECT = Regex("/XObject\\s*<<(.*?)>>", RegexOption.DOT_MATCHES_ALL)
+    private val PDF_SUBTYPE_IMAGE = Regex("/Subtype\\s*/Image\\b")
+    private val PDF_FILTER = Regex("/Filter\\s*(\\[.*?]|/\\w+)")
+    private val PDF_NAME = Regex("/([A-Za-z0-9]+)")
+    private val PDF_LENGTH = Regex("/Length\\s+(\\d+)\\b")
+    private val PDF_LEADING_REF = Regex("^\\d+\\s+R")
+    private val PDF_PREDICTOR = Regex("/Predictor\\s+([2-9]|\\d{2,})")
+
+    private val TAB_CR_FF_RUN = Regex("[\\t\\r\\f]+")
+    private val SPACE_RUN = Regex(" {2,}")
+    private val HSPACE_RUN = Regex("[\\t\\u000B\\f\\r ]+")
+    private val SPACED_NEWLINE = Regex(" *\\n *")
+    private val NEWLINE_RUN = Regex("\\n{3,}")
 
     private const val MIN_CHAPTER = 20
 }

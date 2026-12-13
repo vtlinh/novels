@@ -692,8 +692,8 @@ class NovelListActivity : AppCompatActivity() {
                 /* already listening to this novel? go straight back to where
                    TTS stopped — the reader restores that chapter's scroll
                    position too — instead of via the chapter list */
-                val ttsChapter = prefs.getString("ttsPos:${row.rec.slug}", null)
-                    ?.substringBefore('|')?.takeIf { it.isNotEmpty() }
+                val ttsChapter = ReadingSpot.parse(prefs.getString(ReadingSpot.TTS_POS + row.rec.slug, null))
+                    ?.first?.takeIf { it.isNotEmpty() }
                 if (ttsChapter != null) {
                     startActivity(
                         Intent(ctx, ReaderActivity::class.java)
@@ -745,11 +745,11 @@ class NovelListActivity : AppCompatActivity() {
            the last chapter. Marked-read novels stay plain — that tab
            already says so. */
         val showUnread = !isRead(row.rec.slug) && LibraryUnread.show(
-            prefs.getString("ttsPos:${row.rec.slug}", null),
+            prefs.getString(ReadingSpot.TTS_POS + row.rec.slug, null),
             row.rec.total,
             row.local,
             row.rec.lastRead,
-            prefs.getLong("ttsPosAt:${row.rec.slug}", 0L),
+            prefs.getLong(ReadingSpot.TTS_POS_AT + row.rec.slug, 0L),
             row.rec.lastDl,
             prefs.getLong(LibraryUnread.ADDED_PREFIX + row.rec.slug, 0L),
         )
@@ -791,12 +791,7 @@ class NovelListActivity : AppCompatActivity() {
                         marginEnd = dp(12)
                     }
                     scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
-                    setImageBitmap(
-                        android.graphics.BitmapFactory.decodeFile(
-                            cover.path,
-                            android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 },
-                        ),
-                    )
+                    setImageBitmap(Covers.thumb(ctx, row.rec.slug))
                 },
             )
         }

@@ -28,4 +28,15 @@ class NovelEraseTest {
         assertFalse(keys.any { !it.endsWith("foo") })
         assertEquals(NovelErase.PREF_PREFIXES.size, keys.size)
     }
+
+    /* Erase left lastChAt, ttsPosAt and the sleep-timer marks behind, so a
+       novel added again under the same slug inherited them. */
+    @Test
+    fun `a successful delete clears every reading-spot key`() {
+        val keys = NovelErase.prefKeysIfDeleted(folderDeleted = true, slug = "foo")
+        for (p in ReadingSpot.PER_NOVEL) assertTrue("$p must be cleared", "${p}foo" in keys)
+        for (p in listOf("lastChAt:", "ttsPosAt:", "sleepFrom:", "sleepTo:")) {
+            assertTrue("$p must be cleared", "${p}foo" in keys)
+        }
+    }
 }

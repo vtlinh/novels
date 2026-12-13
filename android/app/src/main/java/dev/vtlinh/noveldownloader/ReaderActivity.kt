@@ -73,9 +73,9 @@ class ReaderActivity : AppCompatActivity() {
            saved position doesn't belong to, and the restore found nothing. */
         fun resumeChapter(ctx: android.content.Context, slug: String): String? {
             val p = ctx.getSharedPreferences("app", android.content.Context.MODE_PRIVATE)
-            val tts = p.getString("ttsPos:$slug", null)
-                ?.substringBefore('|')?.takeIf { it.isNotEmpty() }
-            val last = p.getString("lastCh:$slug", null)
+            val tts = ReadingSpot.parse(p.getString(ReadingSpot.TTS_POS + slug, null))
+                ?.first?.takeIf { it.isNotEmpty() }
+            val last = p.getString(ReadingSpot.LAST_CH + slug, null)
             if (tts == null) return last
             if (last == null) return tts
             /* Whichever is more recent. Preferring the read-aloud spot
@@ -83,7 +83,8 @@ class ReaderActivity : AppCompatActivity() {
                away by a TTS position from days earlier: reopening the novel
                jumped back fifty chapters, and the chapter list highlighted
                that one too, with hand-picking the only way out. */
-            return if (p.getLong("lastChAt:$slug", 0L) > p.getLong("ttsPosAt:$slug", 0L)) last else tts
+            val lastAt = p.getLong(ReadingSpot.LAST_CH_AT + slug, 0L)
+            return if (lastAt > p.getLong(ReadingSpot.TTS_POS_AT + slug, 0L)) last else tts
         }
     }
 
@@ -202,15 +203,15 @@ class ReaderActivity : AppCompatActivity() {
         val slug = intent.getStringExtra("slug")
         val name = chapters?.ordered?.getOrNull(idx)
         if (slug != null && name != null) {
-            prefs.getString("ttsPos:$slug", null)?.let { saved ->
+            ReadingSpot.parse(prefs.getString(ReadingSpot.TTS_POS + slug, null))?.let { (savedName, savedPara) ->
                 /* Match on the chapter NUMBER, not the raw filename: the same
                    chapter can be stored as "Chapter 412.txt" or with a title
                    suffix, and an exact-string check silently yields "no saved
                    spot" — which looks identical to landing at the top. */
-                if (sameChapter(saved.substringBefore('|'), name)) {
+                if (sameChapter(savedName, name)) {
                     return Pair(
-                        saved.substringAfter('|').toIntOrNull() ?: 0,
-                        prefs.getString("ttsParaText:$slug", null),
+                        savedPara,
+                        prefs.getString(ReadingSpot.TTS_PARA_TEXT + slug, null),
                     )
                 }
             }
@@ -383,8 +384,8 @@ class ReaderActivity : AppCompatActivity() {
         intent.getStringExtra("slug")?.let { slug ->
             chapters?.ordered?.getOrNull(idx)?.let { name ->
                 prefs.edit()
-                    .putString("lastCh:$slug", name)
-                    .putLong("lastChAt:$slug", System.currentTimeMillis())
+                    .putString(ReadingSpot.LAST_CH + slug, name)
+                    .putLong(ReadingSpot.LAST_CH_AT + slug, System.currentTimeMillis())
                     .apply()
             }
         }
@@ -1003,9 +1004,10 @@ class ReaderActivity : AppCompatActivity() {
             }
             if (slug != null) {
                 prefs.edit()
-                    .remove("lastCh:$slug").remove("lastChAt:$slug")
-                    .remove("readPos:$slug").remove("readParaText:$slug")
-                    .remove("ttsPos:$slug").remove("ttsPosAt:$slug").remove("ttsParaText:$slug")
+                    .remove(ReadingSpot.LAST_CH + slug).remove(ReadingSpot.LAST_CH_AT + slug)
+                    .remove(ReadingSpot.READ_POS + slug).remove(ReadingSpot.READ_PARA_TEXT + slug)
+                    .remove(ReadingSpot.TTS_POS + slug).remove(ReadingSpot.TTS_POS_AT + slug)
+                    .remove(ReadingSpot.TTS_PARA_TEXT + slug)
                     .apply()
             }
             if (speaking) stopTts()
@@ -1534,11 +1536,10 @@ class ReaderActivity : AppCompatActivity() {
            chapter if needed. Reading from somewhere else explicitly is what
            the double-tap is for. */
         val slugX = intent.getStringExtra("slug")
-        val saved = slugX?.let { prefs.getString("ttsPos:$it", null) }
+        val saved = slugX?.let { ReadingSpot.parse(prefs.getString(ReadingSpot.TTS_POS + it, null)) }
         val ord = chapters?.ordered
         if (saved != null && ord != null) {
-            val name = saved.substringBefore('|')
-            val para = saved.substringAfter('|').toIntOrNull() ?: 0
+            val (name, para) = saved
             /* By chapter NUMBER, as restoreTargetFor and onCreate both resolve
                the same stored name — an exact-string compare misses a chapter
                saved under one spelling and listed under another (a title
@@ -1556,7 +1557,7 @@ class ReaderActivity : AppCompatActivity() {
                        text when the index has drifted. Raw, it could run off
                        the end of the chapter into a later one — and this is
                        the button users press most. */
-                    val anchor = slugX.let { prefs.getString("ttsParaText:$it", null) }
+                    val anchor = slugX.let { prefs.getString(ReadingSpot.TTS_PARA_TEXT + it, null) }
                     startTtsFrom(ReaderPlace(row, ReaderText.restoreOffsetIn(lc.body, para, anchor)))
                 } else {
                     pendingSpeakAfterOpen = true
@@ -1564,7 +1565,7 @@ class ReaderActivity : AppCompatActivity() {
                        lines above: openAt runs the same restoreOffsetIn, and
                        without the stored paragraph text the index-drift
                        correction it exists for never runs at all */
-                    openAt(idx, para, slugX.let { prefs.getString("ttsParaText:$it", null) })
+                    openAt(idx, para, slugX.let { prefs.getString(ReadingSpot.TTS_PARA_TEXT + it, null) })
                 }
                 return
             }
@@ -1996,9 +1997,9 @@ class ReaderActivity : AppCompatActivity() {
            too: the restore verifies against it and re-finds the paragraph if
            the index doesn't line up. */
         val paraText = ch.body.subSequence(pStart, pEnd).toString()
-        prefs.edit().putString("ttsPos:$slug", "$name|$para")
-            .putLong("ttsPosAt:$slug", System.currentTimeMillis())
-            .putString("ttsParaText:$slug", paraText)
+        prefs.edit().putString(ReadingSpot.TTS_POS + slug, ReadingSpot.encode(name, para))
+            .putLong(ReadingSpot.TTS_POS_AT + slug, System.currentTimeMillis())
+            .putString(ReadingSpot.TTS_PARA_TEXT + slug, paraText)
             .putString("lastTtsPara", paraText)
             .apply()
         /* keep "where I left off" pointing at the chapter being spoken, so

@@ -60,13 +60,16 @@ object Truyenfullmoi : Site {
        ("/<slug>.<id>/trang-2/") and so fail this test on the slug alone,
        which is why the loose in-list rule can be the strict one. */
     override fun isChapterPath(path: String, slug: String) =
-        path.contains("/$slug/") && Regex("chuong-\\d+").containsMatchIn(path)
+        path.contains("/$slug/") && chuongRe.containsMatchIn(path)
+
+    private val chuongRe = Regex("chuong-\\d+")
+    private val chuongNumRe = Regex("chuong-(\\d+)")
 
     override fun maxPage(doc: Document, slug: String) =
         SiteHelp.highestLink(doc, Regex("/" + Regex.escape(slug) + "\\.\\d+/trang-(\\d+)"))
 
     override fun chapterNumFromUrl(url: String) =
-        Regex("chuong-(\\d+)").findAll(url).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
+        chuongNumRe.findAll(url).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
 
     /* novel page: <h3>Trạng thái:</h3><span class="text-success">Full</span>,
        against <span class="text-primary">Đang ra</span> for one still

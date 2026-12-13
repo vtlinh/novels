@@ -1984,8 +1984,6 @@ object ChapterImages {
         return novel.createDirectory(Scenes.DIR)
     }
 
-    /* Write under a name nothing adopts, then rename — a kill mid-write
-       otherwise leaves a short file treated as the finished image. */
     private fun writeBytes(
         ctx: Context,
         dir: DocumentFile,
@@ -1995,23 +1993,10 @@ object ChapterImages {
     ): String? {
         return try {
             dir.findFile(name)?.delete()
-            val f = dir.createFile(mime, Zips.partName(name)) ?: return null
-            try {
-                ctx.contentResolver.openOutputStream(f.uri)?.use { it.write(bytes) }
-                    ?: throw IOException("could not open $name")
-                val done = DocumentsContract.renameDocument(ctx.contentResolver, f.uri, name)
-                    ?: throw IOException("could not name $name")
-                val got = Zips.docName(ctx.contentResolver, done)
-                if (got != null && got != name) {
-                    try { DocumentsContract.deleteDocument(ctx.contentResolver, done) } catch (e: Exception) {}
-                    return null
-                }
-                try { DocumentsContract.getDocumentId(done) } catch (e: Exception) { name }
-            } catch (e: Exception) {
-                log("could not write $name (${e.message})")
-                try { f.delete() } catch (e2: Exception) {}
-                null
+            val done = Zips.writeUnder(ctx.contentResolver, dir.uri, Zips.partName(name), name, mime) {
+                it.write(bytes)
             }
+            try { DocumentsContract.getDocumentId(done) } catch (e: Exception) { name }
         } catch (e: Exception) {
             log("could not write $name (${e.message})")
             null

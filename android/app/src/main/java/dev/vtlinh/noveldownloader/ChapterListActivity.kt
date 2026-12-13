@@ -391,15 +391,7 @@ class ChapterListActivity : AppCompatActivity() {
         findViewById<android.widget.FrameLayout>(R.id.coverWrap).clipToOutline = true
         val img = findViewById<android.widget.ImageView>(R.id.coverImage)
         val letter = findViewById<TextView>(R.id.coverLetter)
-        val file = DownloadEngine.coverFile(this, slug)
-        val bmp = if (file.exists()) {
-            try {
-                android.graphics.BitmapFactory.decodeFile(
-                    file.path,
-                    android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 },
-                )
-            } catch (e: Exception) { null }
-        } else null
+        val bmp = Covers.thumb(this, slug)
         if (bmp != null) {
             img.setImageBitmap(bmp)
             img.visibility = android.view.View.VISIBLE
