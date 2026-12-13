@@ -54,6 +54,17 @@ class SlackPoster(
         const val POLL_MS = 10_000L
         const val MAX_WAIT_MS = 8L * 60_000L
 
+        /* One client for every poster: a SlackPoster is made per
+           request, and a client each threw away its connections and
+           thread pool every time. Nothing here cancels all calls on
+           the dispatcher. Not shared with Translator, whose cancel()
+           does exactly that. */
+        private val client = OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(90, TimeUnit.SECONDS)
+            .build()
+
         /* ChatGPT always saves as {hash}.png. A thread reply often
            returns a stub with only an id — hydrate, then match this. */
         fun fileMatchesHash(hash: String, name: String, title: String) =
@@ -310,10 +321,13 @@ class SlackPoster(
            produce a png. A png we already downloaded wins. A 503 or
            network miss is not a deny. */
         fun lookDenied(png: ByteArray?, readError: String?): Boolean =
-            png == null && when (readError) {
-                "missing_scope", "not_in_channel", "channel_not_found" -> true
-                else -> false
-            }
+            png == null && readError != null && readDenied(readError)
+
+        /* Slack refused to let the bot read the channel at all. */
+        fun readDenied(code: String): Boolean = when (code) {
+            "missing_scope", "not_in_channel", "channel_not_found" -> true
+            else -> false
+        }
 
         /* Slack answered and there is no png. Not a transport failure
            and not a permission deny — the 30-day give-up may stop. */
@@ -370,7 +384,34 @@ class SlackPoster(
         val hist: List<HistoryMsg>,
         val files: List<CatFile>,
         val readError: String? = null,
-    )
+    ) {
+        /* Each file's lowercase name and title to its places in
+           `files`, built once per catalog. A burst matches every
+           missing chapter against the same catalog, and lowercasing
+           every file's name for each of them made that a scan per
+           chapter. */
+        private val byName: Map<String, List<Int>> by lazy {
+            val out = HashMap<String, MutableList<Int>>()
+            files.forEachIndexed { i, f ->
+                val name = f.name.lowercase()
+                val title = f.title.lowercase()
+                out.getOrPut(name) { mutableListOf() }.add(i)
+                if (title != name) out.getOrPut(title) { mutableListOf() }.add(i)
+            }
+            out
+        }
+
+        /* The files named or titled {hash}.png or {hash}.txt, in
+           catalog order: every file catalogHit or a png match could
+           pick for this hash. */
+        fun filesFor(hash: String): List<CatFile> {
+            val h = hash.lowercase()
+            val at = sortedSetOf<Int>()
+            byName["$h.png"]?.let { at.addAll(it) }
+            byName["$h.txt"]?.let { at.addAll(it) }
+            return at.map { files[it] }
+        }
+    }
 
     class CatFile(
         val name: String,
@@ -378,12 +419,6 @@ class SlackPoster(
         val threadTs: String,
         val file: JSONObject,
     )
-
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .callTimeout(90, TimeUnit.SECONDS)
-        .build()
 
     private fun log(msg: String) {
         DownloadService.appendLog("image: $msg")
@@ -450,8 +485,6 @@ class SlackPoster(
         }
     }
 
-    fun findImage(hash: String, threadTs: String?): ByteArray? = findPng(hash, threadTs)?.bytes
-
     private fun findPng(hash: String, threadTs: String?): FoundPng? {
         if (!threadTs.isNullOrEmpty()) {
             try {
@@ -469,14 +502,6 @@ class SlackPoster(
             throw e
         }
     }
-
-    /* Stored request threads, then every {hash}.txt in channel
-       history, then files.list. History first — files.list missed
-       Chapter 374's first upload of the same hash. Threads are
-       returned even when the png cannot be downloaded, so a miss
-       does not post a second {hash}.txt. */
-    fun findExistingImage(hash: String, knownThreads: Collection<String> = emptyList()): ByteArray? =
-        findExisting(hash, knownThreads).png
 
     fun findExistingMany(
         wants: List<Pair<String, Collection<String>>>,
@@ -497,6 +522,11 @@ class SlackPoster(
         return out
     }
 
+    /* Stored request threads, then every {hash}.txt in channel
+       history, then files.list. History first — files.list missed
+       Chapter 374's first upload of the same hash. Threads are
+       returned even when the png cannot be downloaded, so a miss
+       does not post a second {hash}.txt. */
     fun findExisting(hash: String, knownThreads: Collection<String> = emptyList()): Existing {
         val known = knownThreads.filter { it.isNotEmpty() }
         if (!shouldListChannel(known)) return findInThreads(hash, known)
@@ -527,10 +557,7 @@ class SlackPoster(
                 }
             } catch (e: ApiException) {
                 log("Slack thread: ${describe(e.code)}")
-                if (readError == null &&
-                    (e.code == "missing_scope" || e.code == "not_in_channel" ||
-                        e.code == "channel_not_found")
-                ) {
+                if (readError == null && readDenied(e.code)) {
                     readError = e.code
                 }
                 if (threadGone(e.code)) knownGone.add(ts)
@@ -550,7 +577,8 @@ class SlackPoster(
         knownThreads: Collection<String>,
         catalog: Catalog,
     ): Existing {
-        val named = catalog.files.map { NamedFile(it.name, it.title, it.threadTs) }
+        val candidates = catalog.filesFor(hash)
+        val named = candidates.map { NamedFile(it.name, it.title, it.threadTs) }
         val hit = catalogHit(catalog.hist, named, hash, knownThreads)
         var png: ByteArray? = null
         var alt = ""
@@ -560,7 +588,7 @@ class SlackPoster(
         val knownLive = mutableSetOf<String>()
         val knownGone = mutableSetOf<String>()
         if (hit.pngName != null) {
-            val file = catalog.files.firstOrNull {
+            val file = candidates.firstOrNull {
                 fileMatchesHash(hash, it.name, it.title)
             }
             if (file != null) {
@@ -583,10 +611,7 @@ class SlackPoster(
                     }
                 } catch (e: ApiException) {
                     log("Slack thread: ${describe(e.code)}")
-                    if (readError == null &&
-                        (e.code == "missing_scope" || e.code == "not_in_channel" ||
-                            e.code == "channel_not_found")
-                    ) {
+                    if (readError == null && readDenied(e.code)) {
                         readError = e.code
                     }
                     if (threadGone(e.code) && ts in known) knownGone.add(ts)
@@ -622,10 +647,7 @@ class SlackPoster(
     private fun loadCatalog(): Catalog {
         var readError: String? = null
         fun remember(code: String) {
-            if (readError == null &&
-                (code == "missing_scope" || code == "not_in_channel" ||
-                    code == "channel_not_found")
-            ) {
+            if (readError == null && readDenied(code)) {
                 readError = code
             }
         }
@@ -650,8 +672,6 @@ class SlackPoster(
         }
         return Catalog(msgs, files, readError)
     }
-
-    fun findImage(hash: String, threads: Collection<String>): ByteArray? = findPng(hash, threads)?.bytes
 
     private fun findPng(hash: String, threads: Collection<String>): FoundPng? {
         val known = threads.filter { it.isNotEmpty() }

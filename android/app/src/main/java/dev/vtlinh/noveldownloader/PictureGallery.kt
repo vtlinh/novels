@@ -1,6 +1,7 @@
 package dev.vtlinh.noveldownloader
 
 import android.graphics.Bitmap
+import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -34,6 +35,12 @@ import kotlinx.coroutines.withContext
 object PictureGallery {
 
     private var shown: Pair<View, OnBackPressedCallback>? = null
+
+    /* The picture cache's size in bytes: an eighth of what this app
+       may use. It used to hold 40 pictures whatever their size, and
+       a full-screen picture is 4 to 6 MB with no large heap. */
+    fun cacheBytes(maxMemory: Long): Int =
+        (maxMemory / 8).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
 
     private fun close() {
         val cur = shown ?: return
@@ -175,9 +182,10 @@ object PictureGallery {
         private val phH: Int,
     ) : RecyclerView.Adapter<Holder>() {
 
-        private val thumbs = object : LinkedHashMap<String, Bitmap>(32, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean =
-                size > 40
+        private val thumbs = object : LruCache<String, Bitmap>(
+            cacheBytes(Runtime.getRuntime().maxMemory()),
+        ) {
+            override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
         }
 
         override fun getItemCount(): Int = items.size
@@ -219,20 +227,27 @@ object PictureGallery {
             holder.chapter = item.chapter
             holder.caption.text = title
             holder.img.contentDescription = title
-            val ready = preview ?: thumbs[item.chapter]
-            if (ready != null) {
-                show(holder.img, ready)
+            thumbs.get(item.chapter)?.let {
+                show(holder.img, it)
                 return
             }
-            size(holder.img, phH)
-            holder.img.setImageBitmap(null)
-            holder.img.setBackgroundColor(activity.getColor(R.color.card))
+            /* A preview is the novel page's small grid thumbnail. Show
+               it at once, but still load the full picture: returning
+               here left the viewer opened from the novel page on the
+               low-resolution thumbnail for good. */
+            if (preview != null) {
+                show(holder.img, preview)
+            } else {
+                size(holder.img, phH)
+                holder.img.setImageBitmap(null)
+                holder.img.setBackgroundColor(activity.getColor(R.color.card))
+            }
             val chapter = item.chapter
             activity.lifecycleScope.launch {
-                val bmp = thumbs[chapter] ?: withContext(Dispatchers.IO) {
+                val bmp = thumbs.get(chapter) ?: withContext(Dispatchers.IO) {
                     ChapterImages.thumb(activity, item.uri, edge)
                 }
-                if (bmp != null) thumbs[chapter] = bmp
+                if (bmp != null) thumbs.put(chapter, bmp)
                 if (bmp != null && KeepVisible.stillThisRow(holder.chapter, chapter)) {
                     show(holder.img, bmp)
                 }
@@ -240,7 +255,7 @@ object PictureGallery {
         }
 
         override fun onViewAttachedToWindow(holder: Holder) {
-            val bmp = thumbs[holder.chapter] ?: return
+            val bmp = thumbs.get(holder.chapter) ?: return
             show(holder.img, bmp)
         }
 

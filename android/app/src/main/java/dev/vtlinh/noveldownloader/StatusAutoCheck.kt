@@ -110,7 +110,7 @@ object StatusAutoCheck {
             if (ImportedBook.isImported(rec.url)) continue
             if (DownloadService.isBusy(key)) continue
             val local = NovelCheck.localCount(store, folder, rec)
-            val done = rec.complete && rec.total > 0 && local == rec.total
+            val done = LibraryRow.settled(rec.complete, rec.total, local)
             if (done && store.chapterOrderCount(folder, rec.slug) > 0) continue
             val display = Extractor.stripAuthor(
                 store.getTitle(folder, rec.slug) ?: rec.title.ifEmpty { rec.slug },

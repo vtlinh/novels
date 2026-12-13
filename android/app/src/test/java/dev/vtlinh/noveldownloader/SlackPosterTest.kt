@@ -348,4 +348,43 @@ class SlackPosterTest {
             ).threads,
         )
     }
+
+    @Test
+    fun `only a refusal to read the channel counts as denied`() {
+        assertTrue(SlackPoster.readDenied("missing_scope"))
+        assertTrue(SlackPoster.readDenied("not_in_channel"))
+        assertTrue(SlackPoster.readDenied("channel_not_found"))
+        assertFalse(SlackPoster.readDenied("ratelimited"))
+        assertFalse(SlackPoster.readDenied("thread_not_found"))
+        assertFalse(SlackPoster.readDenied(""))
+        assertTrue(SlackPoster.lookDenied(null, "not_in_channel"))
+        assertFalse(SlackPoster.lookDenied(ByteArray(1), "not_in_channel"))
+        assertFalse(SlackPoster.lookDenied(null, null))
+    }
+
+    @Test
+    fun `the catalog finds a hash's files by name or title in catalog order`() {
+        val hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        fun file(name: String, title: String = "", ts: String = "") =
+            SlackPoster.CatFile(name, title, ts, org.json.JSONObject())
+        val files = listOf(
+            file("other.png"),
+            file("${hash.uppercase()}.TXT", ts = "1.1"),
+            file("", title = "$hash.png"),
+            file("$hash.png", title = "$hash.png"),
+            file("$hash.txt", ts = "2.2"),
+            file("${hash}x.png"),
+        )
+        val catalog = SlackPoster.Catalog(emptyList(), files)
+        assertEquals(listOf(files[1], files[2], files[3], files[4]), catalog.filesFor(hash))
+        assertEquals(listOf(files[1], files[2], files[3], files[4]), catalog.filesFor(hash.uppercase()))
+        assertEquals(emptyList<SlackPoster.CatFile>(), catalog.filesFor("nothing"))
+        /* The narrowed list answers exactly what the whole one does. */
+        val all = files.map { SlackPoster.NamedFile(it.name, it.title, it.threadTs) }
+        val some = catalog.filesFor(hash).map { SlackPoster.NamedFile(it.name, it.title, it.threadTs) }
+        assertEquals(
+            SlackPoster.catalogHit(emptyList(), all, hash),
+            SlackPoster.catalogHit(emptyList(), some, hash),
+        )
+    }
 }
