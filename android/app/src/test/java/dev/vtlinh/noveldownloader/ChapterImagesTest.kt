@@ -1025,4 +1025,23 @@ class ChapterImagesTest {
         assertTrue(ChapterImages.autoAttemptSpent(SlackPoster.ApiException("invalid_auth")))
         assertTrue(ChapterImages.autoAttemptSpent(IllegalStateException("closed")))
     }
+
+    @Test
+    fun `only a saved picture with no caption asks Slack for its description`() {
+        val chapters = listOf(
+            "Chapter 1.txt", "Chapter 2.txt", "Chapter 3.txt", "Chapter 4.txt", "Chapter 5.txt",
+        )
+        val linked = mapOf(
+            "Chapter 5.txt" to ("scenes/5.png" to ""),
+            "Chapter 2.txt" to ("scenes/2.png" to "A ship at dawn"),
+            "Chapter 3.txt" to ("scenes/3.png" to "   "),
+        )
+        /* 1 and 4 have no picture, 2 has a caption, 3 and 5 are blank;
+           the novel's own order wins over the map's. */
+        assertEquals(
+            listOf("Chapter 3.txt", "Chapter 5.txt"),
+            ChapterImages.blankCaptions(chapters, linked),
+        )
+        assertEquals(emptyList<String>(), ChapterImages.blankCaptions(chapters, emptyMap()))
+    }
 }

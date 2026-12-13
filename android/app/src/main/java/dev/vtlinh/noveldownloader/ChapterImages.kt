@@ -575,6 +575,7 @@ object ChapterImages {
         chapters: List<String>,
     ) {
         val store = DownloadStore.of(ctx)
+        val novel = NovelChapters(ctx, folder, dirName, slug)
         val looks = mutableListOf<Triple<String, String, List<String>>>()
         for (chapter in chapters.distinct()) {
             if (chapter.isEmpty()) continue
@@ -587,7 +588,7 @@ object ChapterImages {
                 ""
             }
             val hash = reqs.firstOrNull { it.hash.isNotEmpty() }?.hash
-                ?: chapterText(ctx, folder, dirName, slug, chapter)?.let { Scenes.contentHash(it) }
+                ?: novel.text(chapter)?.let { Scenes.contentHash(it) }
                 ?: continue
             looks.add(
                 Triple(
@@ -651,6 +652,32 @@ object ChapterImages {
             .putLong(AUTO_LAST_KEY, at).apply()
     }
 
+    /* Chapters with a saved picture and no caption, in `chapters`'
+       order — worth a Slack look for the description. One query for
+       the whole novel, not two per chapter. */
+    private fun blankCaptions(
+        ctx: Context,
+        folder: String,
+        slug: String,
+        chapters: List<String>,
+    ): List<String> {
+        if (folder.isEmpty() || slug.isEmpty()) return emptyList()
+        val linked = try { DownloadStore.of(ctx).linkedImagesAndAlts(folder, slug) } catch (e: Exception) {
+            emptyMap()
+        }
+        return blankCaptions(chapters, linked)
+    }
+
+    /* `linked` is chapter file name to (image, alt), rows with an
+       image only. */
+    fun blankCaptions(
+        chapters: List<String>,
+        linked: Map<String, Pair<String, String>>,
+    ): List<String> = chapters.filter { ch ->
+        val row = linked[ch]
+        ch.isNotEmpty() && row != null && needsAltRefresh(true, row.second)
+    }
+
     /* Opening a novel (list or reader) asks Slack for pictures that
        are already there, including a description on a png we already
        saved with a blank caption. Auto-generate itself runs in this
@@ -680,11 +707,10 @@ object ChapterImages {
                 } else {
                     emptyList()
                 }
-                val blankAlt = chapters.filter { ch ->
-                    linkedImage(app, folder, slug, ch) != null &&
-                        needsAltRefresh(true, linkedAlt(app, folder, slug, ch))
-                }
-                adoptFromSlack(app, slack, folder, dirName, slug, (dueCh + blankAlt).distinct())
+                adoptFromSlack(
+                    app, slack, folder, dirName, slug,
+                    (dueCh + blankCaptions(app, folder, slug, chapters)).distinct(),
+                )
             }
             ImageService.startIfNeeded(app)
         }
@@ -743,13 +769,9 @@ object ChapterImages {
             if (chapters.isEmpty()) continue
             slack?.let {
                 val dueCh = dueChapters(chapters, novel.from, novel.every, novel.last)
-                val blankAlt = chapters.filter { ch ->
-                    linkedImage(app, novel.folder, novel.slug, ch) != null &&
-                        needsAltRefresh(true, linkedAlt(app, novel.folder, novel.slug, ch))
-                }
                 adoptFromSlack(
                     app, it, novel.folder, novel.dirName, novel.slug,
-                    (dueCh + blankAlt).distinct(),
+                    (dueCh + blankCaptions(app, novel.folder, novel.slug, chapters)).distinct(),
                 )
             }
             if (autoTakeOne(
@@ -1140,13 +1162,20 @@ object ChapterImages {
             if (ordered.size == 1) "Finishing 1 picture Slack already started"
             else "Finishing ${ordered.size} pictures Slack already started",
         )
+        /* Each waiting novel's folder, looked up once for both
+           walks below. */
+        val dirs = HashMap<Pair<String, String>, Result<Pair<String, String>?>>()
+        fun resumeDir(folder: String, slug: String): Result<Pair<String, String>?> =
+            dirs.getOrPut(folder to slug) {
+                try { Result.success(store.imageResumeDir(folder, slug)) } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
         slackPoster(app)?.let { slack ->
             val byNovel = linkedMapOf<String, MutableList<String>>()
             val loc = mutableMapOf<String, Triple<String, String, String>>()
             for (w in ordered) {
-                val found = try { store.imageResumeDir(w.folder, w.slug) } catch (e: Exception) {
-                    null
-                } ?: continue
+                val found = resumeDir(w.folder, w.slug).getOrNull() ?: continue
                 val (folder, dir) = found
                 val key = "${folder}\u0000${w.slug}\u0000${dir}"
                 loc[key] = Triple(folder, dir, w.slug)
@@ -1161,7 +1190,7 @@ object ChapterImages {
         for (w in ordered) {
             val key = "${w.folder}\u0000${w.slug}\u0000${w.chapter}"
             if (!seen.add(key)) continue
-            val found = try { store.imageResumeDir(w.folder, w.slug) } catch (e: Exception) {
+            val found = resumeDir(w.folder, w.slug).getOrElse { e ->
                 report("${w.chapter} — could not find this novel's folder (${e.message})")
                 null
             }
@@ -1332,18 +1361,37 @@ object ChapterImages {
         dirName: String,
         slug: String,
         chapter: String,
-    ): String? {
-        val treeUri = Uri.parse(folder)
-        val store = DownloadStore.of(ctx)
-        val order = try { store.getChapterOrder(folder, slug) } catch (e: Exception) { emptyMap() }
-        val ch = try {
-            ChapterListActivity.chapterNames(ctx, treeUri, dirName, order, slug)
-        } catch (e: Exception) { null } ?: return null
-        val ref = ch.translated[chapter] ?: ch.source[chapter] ?: return null
-        return try {
-            if (Zips.isGzRef(ref)) Zips.readGz(ctx.contentResolver, treeUri, Zips.gzDocId(ref))
-            else Saf.readText(ctx.contentResolver, treeUri, ref)
-        } catch (e: Exception) { null }
+    ): String? = NovelChapters(ctx, folder, dirName, slug).text(chapter)
+
+    /* One novel's chapter files, listed once on the first text() and
+       reused after. A loop over a novel's chapters used to resolve
+       the site order and the whole listing again for every chapter
+       it asked about — thousands of reads per pass on a long book.
+       Build one per novel per loop; a loop that writes chapter files
+       the listing would then include must not reuse one. */
+    private class NovelChapters(
+        private val ctx: Context,
+        private val folder: String,
+        private val dirName: String,
+        private val slug: String,
+    ) {
+        private val treeUri = Uri.parse(folder)
+        private val names by lazy {
+            val store = DownloadStore.of(ctx)
+            val order = try { store.getChapterOrder(folder, slug) } catch (e: Exception) { emptyMap() }
+            try {
+                ChapterListActivity.chapterNames(ctx, treeUri, dirName, order, slug)
+            } catch (e: Exception) { null }
+        }
+
+        fun text(chapter: String): String? {
+            val ch = names ?: return null
+            val ref = ch.translated[chapter] ?: ch.source[chapter] ?: return null
+            return try {
+                if (Zips.isGzRef(ref)) Zips.readGz(ctx.contentResolver, treeUri, Zips.gzDocId(ref))
+                else Saf.readText(ctx.contentResolver, treeUri, ref)
+            } catch (e: Exception) { null }
+        }
     }
 
     data class Saved(

@@ -1013,6 +1013,27 @@ class DownloadStore private constructor(context: Context) :
         }
     }
 
+    /* chapterImage and chapterImageAlt for every chapter of a novel
+       that has a picture, in one query: chapter file name to
+       (image, alt). */
+    fun linkedImagesAndAlts(folder: String, slug: String): Map<String, Pair<String, String>> {
+        val out = HashMap<String, Pair<String, String>>()
+        readableDatabase.query(
+            "chapters", arrayOf("filename", "image", "image_alt"),
+            "folder=? AND slug=? AND image<>''",
+            arrayOf(folder, slug),
+            null, null, null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val chapter = c.getString(0).orEmpty()
+                val image = c.getString(1).orEmpty()
+                if (chapter.isEmpty() || image.isEmpty() || chapter in out) continue
+                out[chapter] = image to c.getString(2).orEmpty()
+            }
+        }
+        return out
+    }
+
     fun clearImageReqs(folder: String, slug: String, chapter: String) {
         clearChapterSlack(folder, slug, chapter)
     }
