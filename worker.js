@@ -52,6 +52,7 @@ const SITES = new RegExp(
       "(www\\.)?freewebnovel\\.com",
       "(www\\.)?vivutruyen2\\.net",
       "(www\\.)?americanliterature\\.com",
+      "(www\\.)?bdebooks\\.com",
     ].join("|") +
     ")/",
   "i",
