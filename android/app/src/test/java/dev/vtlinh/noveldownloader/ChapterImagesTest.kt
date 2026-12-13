@@ -874,8 +874,90 @@ class ChapterImagesTest {
            the novel's own order wins over the map's. */
         assertEquals(
             listOf("Chapter 3.txt", "Chapter 5.txt"),
-            ChapterImages.blankCaptions(chapters, linked),
+            ChapterImages.blankCaptions(chapters, linked, emptySet()),
         )
-        assertEquals(emptyList<String>(), ChapterImages.blankCaptions(chapters, emptyMap()))
+        assertEquals(
+            emptyList<String>(),
+            ChapterImages.blankCaptions(chapters, emptyMap(), emptySet()),
+        )
+    }
+
+    @Test
+    fun `a blank caption is looked up automatically once per picture`() {
+        val looked = setOf(ChapterImages.captionLookEntry("Chapter 3.txt", "scenes/3.png"))
+        assertTrue(ChapterImages.captionLookDue("Chapter 3.txt", "scenes/3.png", "", emptySet()))
+        assertFalse(ChapterImages.captionLookDue("Chapter 3.txt", "scenes/3.png", " ", looked))
+        /* a renumbered chapter keeps its png's name but is due once more */
+        assertTrue(ChapterImages.captionLookDue("Chapter 4.txt", "scenes/3.png", "", looked))
+        assertFalse(ChapterImages.captionLookDue("Chapter 3.txt", "scenes/3.png", "A ship at dawn", emptySet()))
+        assertFalse(ChapterImages.captionLookDue("Chapter 3.txt", "", "", emptySet()))
+    }
+
+    @Test
+    fun `a spent caption look leaves the chapter out of the automatic list`() {
+        val chapters = listOf("Chapter 1.txt", "Chapter 2.txt", "Chapter 3.txt", "Chapter 4.txt")
+        val linked = mapOf(
+            "Chapter 4.txt" to ("scenes/4.png" to ""),
+            "Chapter 2.txt" to ("scenes/2.png" to ""),
+            "Chapter 3.txt" to ("scenes/3.png" to ""),
+        )
+        val looked = setOf(ChapterImages.captionLookEntry("Chapter 3.txt", "scenes/3.png"))
+        assertEquals(
+            listOf("Chapter 2.txt", "Chapter 4.txt"),
+            ChapterImages.blankCaptions(chapters, linked, looked),
+        )
+    }
+
+    /* A replaced picture usually takes its old one's file name, so the
+       entry alone cannot tell them apart: the save forgets the
+       chapter's entries, and these say which ones those are. */
+    @Test
+    fun `a caption look entry keeps only the picture's file name`() {
+        assertEquals(
+            "Chapter 3.txt/Chapter 3.png",
+            ChapterImages.captionLookEntry("Chapter 3.txt", "primary:Novels/Book/scenes/Chapter 3.png"),
+        )
+        assertEquals("Chapter 3.txt/3.png", ChapterImages.captionLookEntry("Chapter 3.txt", "scenes/3.png"))
+        assertEquals("Chapter 3.txt/3.png", ChapterImages.captionLookEntry("Chapter 3.txt", "primary:3.png"))
+        assertEquals("Chapter 3.txt/3.png", ChapterImages.captionLookEntry("Chapter 3.txt", "3.png"))
+    }
+
+    @Test
+    fun `a new picture forgets only its own chapter's looks`() {
+        val mine = ChapterImages.captionLookEntry("Chapter 3.txt", "scenes/3.png")
+        val mineToo = ChapterImages.captionLookEntry("Chapter 3.txt", "scenes/Chapter 3-2.png")
+        val longer = ChapterImages.captionLookEntry("Chapter 33.txt", "scenes/3.png")
+        val looked = setOf(mine, mineToo, longer)
+        assertEquals(setOf(longer), ChapterImages.dropCaptionLooks(looked, "Chapter 3.txt"))
+        assertEquals(looked, ChapterImages.dropCaptionLooks(looked, "Chapter 3"))
+        assertEquals(setOf(mine, mineToo), ChapterImages.dropCaptionLooks(looked, "Chapter 33.txt"))
+        /* nothing dropped: an equal set, so nothing is written */
+        assertEquals(looked, ChapterImages.dropCaptionLooks(looked, "Chapter 4.txt"))
+    }
+
+    @Test
+    fun `a spent caption look is added once`() {
+        val mine = ChapterImages.captionLookEntry("Chapter 3.txt", "scenes/3.png")
+        val other = ChapterImages.captionLookEntry("Chapter 4.txt", "scenes/4.png")
+        val looked = setOf(mine)
+        assertEquals(setOf(mine, other), ChapterImages.addCaptionLooks(looked, listOf(mine, other)))
+        /* nothing new: an equal set, so nothing is written */
+        assertEquals(looked, ChapterImages.addCaptionLooks(looked, listOf(mine)))
+        assertEquals(looked, ChapterImages.addCaptionLooks(looked, emptyList()))
+    }
+
+    @Test
+    fun `only a full answer with its picture saved spends the caption look`() {
+        val png = byteArrayOf(1, 2, 3)
+        val blank = SlackPoster.Existing(png, listOf("1.1"), alt = "")
+        val nothing = SlackPoster.Existing(null, listOf("1.1"))
+        val refused = SlackPoster.Existing(null, emptyList(), readError = "not_in_channel")
+        val partial = SlackPoster.Existing(png, listOf("1.1"), alt = "", complete = false)
+        /* answered with no description: spent, so it is not asked again */
+        assertTrue(ChapterImages.captionLookSpent(blank, saveFailed = false))
+        assertTrue(ChapterImages.captionLookSpent(nothing, saveFailed = false))
+        assertFalse(ChapterImages.captionLookSpent(refused, saveFailed = false))
+        assertFalse(ChapterImages.captionLookSpent(blank, saveFailed = true))
+        assertFalse(ChapterImages.captionLookSpent(partial, saveFailed = false))
     }
 }

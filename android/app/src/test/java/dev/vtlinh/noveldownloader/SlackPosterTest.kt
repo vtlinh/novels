@@ -387,4 +387,30 @@ class SlackPosterTest {
             SlackPoster.catalogHit(emptyList(), some, hash),
         )
     }
+
+    /* A catalog is cached for every poster for two minutes: an answer
+       read from one loaded while a files.info call failed is partial,
+       whichever poster reads it. */
+    @Test
+    fun `an answer read from an incomplete catalog is incomplete`() {
+        val hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        val poster = SlackPoster("token", "channel")
+        val short = SlackPoster.Catalog(emptyList(), emptyList(), complete = false)
+        val whole = SlackPoster.Catalog(emptyList(), emptyList())
+        assertFalse(poster.findExisting(hash, emptyList(), short).complete)
+        assertTrue(poster.findExisting(hash, emptyList(), whole).complete)
+    }
+
+    /* A listed file Slack says is gone never comes back: counting it
+       as a gap kept every answer from its catalog incomplete for ever. */
+    @Test
+    fun `only a failed file lookup that says nothing about the file leaves a gap`() {
+        assertFalse(SlackPoster.fileInfoLeavesGap("file_not_found"))
+        assertFalse(SlackPoster.fileInfoLeavesGap("file_deleted"))
+        assertTrue(SlackPoster.fileInfoLeavesGap(null))
+        assertTrue(SlackPoster.fileInfoLeavesGap("ratelimited"))
+        assertTrue(SlackPoster.fileInfoLeavesGap("missing_scope"))
+        assertTrue(SlackPoster.fileInfoLeavesGap("not_in_channel"))
+        assertTrue(SlackPoster.fileInfoLeavesGap("internal_error"))
+    }
 }

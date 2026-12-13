@@ -4,7 +4,8 @@
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
 
-	Behind the scenes: more careful checks on each change
+	A picture with no description is checked for one only once, not every time the novel opens
+1.50.9	Behind the scenes: more careful checks on each change
 1.50.8	While a novel downloads, its open chapter list adds each new chapter without rereading the whole folder
 1.50.7	A chapter's picture is never asked for twice at once, a picture missed while offline is tried again, and the picture viewer sharpens to the full picture
 1.50.6	Changing the text size keeps your place, the lock screen shows the right chapter after a jump, and a translation already paid for is kept when the network or sign-in fails
