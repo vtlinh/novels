@@ -1077,8 +1077,6 @@ class ReaderActivity : AppCompatActivity() {
     private var ttsInitState = "starting"
     private var ttsConnecting = false   // an initTts bind is in flight (avoid double-binds)
 
-    private val GOOGLE_TTS = "com.google.android.tts"
-
     /* Google TTS ONLY — never fall back to another engine (a voiceless
        default engine is how the voice list went empty before). A failed
        bind is retried with a growing delay instead. */
@@ -1098,9 +1096,7 @@ class ReaderActivity : AppCompatActivity() {
                 /* Kick voice-data load for every profile we speak, the same
                    ask TtsWarmup makes on foreground. applyTtsConfig then
                    picks the one this chapter wants. */
-                try {
-                    for (lang in Voices.LANGS) tts?.setLanguage(Voices.localeFor(lang))
-                } catch (e: Exception) {}
+                tts?.let { GoogleTts.kickLanguages(it) }
                 curTtsLang = ""   // re-apply the language profile on next speak
                 /* Connected is not ready: voices load after OnInit. Keep the
                    spinner up and honour a pending play only once a voice the
@@ -1130,7 +1126,7 @@ class ReaderActivity : AppCompatActivity() {
                 }
             }
         }
-        val t = android.speech.tts.TextToSpeech(this, listener, GOOGLE_TTS)
+        val t = android.speech.tts.TextToSpeech(this, listener, GoogleTts.PACKAGE)
         t.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
             override fun onDone(utteranceId: String?) {
@@ -1198,14 +1194,6 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    /* Is this a voice that renders on Google's servers rather than here?
-
-       The engine's own answer first, the name as a backstop — see
-       Voices.isNetworkName. */
-    private fun isNetworkVoice(v: android.speech.tts.Voice): Boolean =
-        try { v.isNetworkConnectionRequired } catch (e: Exception) { false } ||
-            Voices.isNetworkName(v.name.orEmpty())
-
     /* Every voice this reader will offer, in the order the picker lists them —
        A to Z down the label a reader sees, which Voices.sortKey defines and
        explains.
@@ -1224,7 +1212,7 @@ class ReaderActivity : AppCompatActivity() {
        one there?"): the play button asks on every play, pause and poll tick,
        and sorting the whole list to answer it was wasted work. */
     private fun offerable(): Sequence<android.speech.tts.Voice> = try {
-        tts?.voices.orEmpty().asSequence().filter { !isNetworkVoice(it) }
+        tts?.voices.orEmpty().asSequence().filter { !GoogleTts.isNetwork(it) }
     } catch (e: Exception) {
         emptySequence()
     }
@@ -1266,7 +1254,7 @@ class ReaderActivity : AppCompatActivity() {
            correct, and it would be a poor one to repeat one line down. */
         val hidden = try {
             tts?.voices.orEmpty().any {
-                isNetworkVoice(it) && Voices.matches(it.locale?.language.orEmpty(), lang)
+                GoogleTts.isNetwork(it) && Voices.matches(it.locale?.language.orEmpty(), lang)
             }
         } catch (e: Exception) { false }
         val also = if (hidden) {
@@ -2614,7 +2602,7 @@ class ReaderActivity : AppCompatActivity() {
                     startActivity(
                         android.content.Intent(
                             android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA,
-                        ).setPackage(GOOGLE_TTS)
+                        ).setPackage(GoogleTts.PACKAGE)
                             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
                     )
                 } catch (e: Exception) { diag.text = "Couldn't launch the Google TTS data installer." }
@@ -2624,13 +2612,13 @@ class ReaderActivity : AppCompatActivity() {
                     startActivity(
                         android.content.Intent(
                             android.content.Intent.ACTION_VIEW,
-                            android.net.Uri.parse("market://details?id=$GOOGLE_TTS"),
+                            android.net.Uri.parse("market://details?id=${GoogleTts.PACKAGE}"),
                         ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
                     )
                 } catch (e: Exception) { diag.text = "Couldn't open the Play Store." }
             }
             fun googleInstalled(): Boolean =
-                try { tts?.engines?.any { it.name == GOOGLE_TTS } == true } catch (e: Exception) { false }
+                try { tts?.engines?.any { it.name == GoogleTts.PACKAGE } == true } catch (e: Exception) { false }
             var tick = 0
             fun refresh() {
                 if (!sheet.isShowing) return
