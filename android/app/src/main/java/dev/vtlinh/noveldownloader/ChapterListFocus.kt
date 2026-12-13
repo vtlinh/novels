@@ -40,6 +40,15 @@ object ChapterListFocus {
     fun opensOnInfo(fromReader: String?, resume: String?): Boolean =
         fromReader.isNullOrEmpty() && resume.isNullOrEmpty()
 
+    /* How many names `new` adds at the end of `old`, or -1 when `new` does
+       not start with all of `old` in order (a prepend, a removal, a
+       re-sort). Only a pure tail append lets the list keep its rows. */
+    fun appended(old: List<String>, new: List<String>): Int {
+        if (new.size < old.size) return -1
+        for (i in old.indices) if (old[i] != new[i]) return -1
+        return new.size - old.size
+    }
+
     /* The first chapter is where a fresh start goes anyway, so it is
        not named. */
     fun continueLabel(current: String?): String =

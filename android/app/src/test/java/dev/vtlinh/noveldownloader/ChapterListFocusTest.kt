@@ -74,4 +74,17 @@ class ChapterListFocusTest {
         assertEquals("Start reading", ChapterListFocus.continueLabel(""))
         assertEquals("Continue · Chapter 80", ChapterListFocus.continueLabel("Chapter 80"))
     }
+
+    /* A live refresh keeps the list's rows only when chapters were added
+       at the end; anything else is a full rebind. */
+    @Test
+    fun `appended counts only a pure tail append`() {
+        val old = listOf("1.txt", "2.txt", "3.txt")
+        assertEquals(0, ChapterListFocus.appended(old, old.toList()))
+        assertEquals(2, ChapterListFocus.appended(old, old + listOf("4.txt", "5.txt")))
+        assertEquals(-1, ChapterListFocus.appended(old, listOf("0.txt") + old))
+        assertEquals(-1, ChapterListFocus.appended(old, listOf("1.txt", "2.txt")))
+        assertEquals(-1, ChapterListFocus.appended(old, listOf("1.txt", "1b.txt", "2.txt", "3.txt")))
+        assertEquals(2, ChapterListFocus.appended(emptyList(), listOf("1.txt", "2.txt")))
+    }
 }
