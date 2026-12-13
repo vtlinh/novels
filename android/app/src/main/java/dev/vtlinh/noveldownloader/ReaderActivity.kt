@@ -272,6 +272,36 @@ class ReaderActivity : AppCompatActivity() {
        listening recorded nothing and resumed at the pre-rename chapter. */
     private var resyncing = false
 
+    /* This novel's chapters as its folder holds them, in the stored order,
+       or null when the folder cannot be listed. Listing the folder crosses a
+       binder to the storage provider, and it throws outright when the
+       persisted grant is gone or a cursor window overflows; uncaught in a
+       coroutine that is nothing but a crash on the ordinary act of opening a
+       novel. */
+    private suspend fun listChapters(
+        folderKey: String,
+        tree: Uri,
+        dir: String,
+        slug: String?,
+    ): ChapterListActivity.Companion.Chapters? = withContext(Dispatchers.IO) {
+        val order = slug?.let {
+            try { store.getChapterOrder(folderKey, it) } catch (e: Exception) { null }
+        } ?: emptyMap()
+        try {
+            ChapterListActivity.chapterNames(this@ReaderActivity, tree, dir, order, slug)
+        } catch (e: Exception) { null }
+    }
+
+    /* Swap in a fresher listing of the same novel: the drawer follows it. */
+    private fun adoptListing(fresh: ChapterListActivity.Companion.Chapters) {
+        chapters = fresh
+        pictured = fresh.pictured
+        drawerAdapter?.clear()
+        drawerAdapter?.addAll(fresh.ordered.map { it.removeSuffix(".txt") })
+        syncDrawerSleep()
+        drawerAdapter?.notifyDataSetChanged()
+    }
+
     private fun resyncIfRenamed() {
         val slug = intent.getStringExtra("slug") ?: return
         val now = DownloadEngine.renameEpochOf(slug)
@@ -285,12 +315,7 @@ class ReaderActivity : AppCompatActivity() {
             val dir = intent.getStringExtra("dir") ?: return@launch
             val tree = treeUri ?: return@launch
             val folderKey = prefs.getString("tree", null) ?: return@launch
-            val fresh = withContext(Dispatchers.IO) {
-                val order = try { store.getChapterOrder(folderKey, slug) } catch (e: Exception) { null } ?: emptyMap()
-                try {
-                    ChapterListActivity.chapterNames(this@ReaderActivity, tree, dir, order, slug)
-                } catch (e: Exception) { null }
-            }
+            val fresh = listChapters(folderKey, tree, dir, slug)
             if (fresh == null || fresh.ordered.isEmpty()) return@launch
             /* The text on screen, the drawer position and the chapter we are
                about to name a saved spot after are all POSITIONS in the old
@@ -361,12 +386,7 @@ class ReaderActivity : AppCompatActivity() {
             ) {
                 return@launch
             }
-            chapters = fresh
-            pictured = fresh.pictured
-            drawerAdapter?.clear()
-            drawerAdapter?.addAll(fresh.ordered.map { it.removeSuffix(".txt") })
-            syncDrawerSleep()
-            drawerAdapter?.notifyDataSetChanged()
+            adoptListing(fresh)
             for (lc in loadedChapters) lc.idx += d
             if (currentChapterIdx >= 0) currentChapterIdx += d
             loadedChapters.firstOrNull()?.let { firstIdx = it.idx }
@@ -632,36 +652,21 @@ class ReaderActivity : AppCompatActivity() {
                a list that is already behind, and the mismatch is what tells
                the save path to keep its hands off the corrected spot */
             chaptersEpoch = DownloadEngine.renameEpochOf(intent.getStringExtra("slug") ?: "")
-            chapters = withContext(Dispatchers.IO) {
-                val slug = intent.getStringExtra("slug")
-                val order = slug?.let {
-                    try { store.getChapterOrder(folder, it) } catch (e: Exception) { null }
-                } ?: emptyMap()
-                /* Listing the folder crosses a binder to the storage provider,
-                   and it throws outright when the persisted grant is gone or a
-                   cursor window overflows. Uncaught in a coroutine that is
-                   nothing but a crash on the ordinary act of opening a novel —
-                   the resync path already wraps the identical call. */
-                try {
-                    if (asDocument()) {
+            /* A missing tree grant is a listing that failed, not a crash —
+               the same null the listing's own failure gives. */
+            chapters = if (asDocument()) {
+                withContext(Dispatchers.IO) {
+                    try {
                         val file = intent.getStringExtra(Documents.EXTRA_FILE) ?: start
                         DocumentFiles.chapters(this@ReaderActivity, treeUri!!, file)
-                    } else {
-                        ChapterListActivity.chapterNames(this@ReaderActivity, treeUri!!, dirName, order, slug)
-                    }
-                } catch (e: Exception) { null }
+                    } catch (e: Exception) { null }
+                }
+            } else {
+                treeUri?.let { listChapters(folder, it, dirName, intent.getStringExtra("slug")) }
             }
-            val ch = chapters ?: run {
-                titleBar.text = novelTitle
-                android.widget.Toast.makeText(
-                    this@ReaderActivity,
-                    if (asDocument()) "Could not read that document"
-                    else "Could not read that novel's folder",
-                    android.widget.Toast.LENGTH_LONG,
-                ).show()
-                return@launch
-            }
-            if (ch.ordered.isEmpty()) {
+            val ch = chapters
+            if (ch == null || ch.ordered.isEmpty()) {
+                if (ch == null) titleBar.text = novelTitle
                 android.widget.Toast.makeText(
                     this@ReaderActivity,
                     if (asDocument()) "Could not read that document"
@@ -1016,12 +1021,9 @@ class ReaderActivity : AppCompatActivity() {
                 return@launch
             }
             if (slug != null) {
-                prefs.edit()
-                    .remove(ReadingSpot.LAST_CH + slug).remove(ReadingSpot.LAST_CH_AT + slug)
-                    .remove(ReadingSpot.READ_POS + slug).remove(ReadingSpot.READ_PARA_TEXT + slug)
-                    .remove(ReadingSpot.TTS_POS + slug).remove(ReadingSpot.TTS_POS_AT + slug)
-                    .remove(ReadingSpot.TTS_PARA_TEXT + slug)
-                    .apply()
+                val e = prefs.edit()
+                for (key in ReadingSpot.PER_NOVEL) e.remove(key + slug)
+                e.apply()
             }
             if (speaking) stopTts()
             startActivity(
@@ -1224,8 +1226,7 @@ class ReaderActivity : AppCompatActivity() {
 
     /* The chapter on screen. */
     private fun currentChapterText(): String? =
-        loadedChapters.firstOrNull { it.idx == currentChapterIdx }
-            ?.body?.toString()?.ifBlank { null }
+        currentLoadedChapter()?.body?.toString()?.ifBlank { null }
 
     /* Which language profile a screen is about: the one being spoken if
        there is one, otherwise whatever is on screen. Only for SHOWING and
@@ -1466,7 +1467,7 @@ class ReaderActivity : AppCompatActivity() {
 
     /* the "Chapter N: Title" line the notification shows */
     private fun currentHeading(): String =
-        loadedChapters.firstOrNull { it.idx == currentChapterIdx }?.heading
+        currentLoadedChapter()?.heading
             ?: titleBar.text.toString()
 
     private var coverBitmap: android.graphics.Bitmap? = null
@@ -2436,7 +2437,23 @@ class ReaderActivity : AppCompatActivity() {
         gen.setTextColor(getColor(if (on) R.color.accent else R.color.muted))
     }
 
-    private fun requestChapterImage(gen: TextView, card: android.view.View) {
+    private fun requestChapterImage(gen: TextView, card: android.view.View) =
+        chapterImageCall(gen, card) { folder, dir, slug, chapter ->
+            ChapterImages.request(this, folder, dir, slug, chapter)
+        }
+
+    private fun pollChapterImage(gen: TextView, card: android.view.View) =
+        chapterImageCall(gen, card) { folder, dir, slug, chapter ->
+            ChapterImages.poll(this, folder, dir, slug, chapter)
+        }
+
+    /* Ask about this chapter's picture off the main thread — `call` is the
+       request or the poll — and show it if it has landed. */
+    private fun chapterImageCall(
+        gen: TextView,
+        card: android.view.View,
+        call: (folder: String, dir: String, slug: String, chapter: String) -> Result<Boolean>,
+    ) {
         val folder = prefs.getString("tree", null)
         val dir = intent.getStringExtra("dir")
         val slug = intent.getStringExtra("slug")
@@ -2446,9 +2463,7 @@ class ReaderActivity : AppCompatActivity() {
         }
         setGenerateEnabled(gen, false)
         lifecycleScope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                ChapterImages.request(this@ReaderActivity, folder, dir, slug, chapter)
-            }
+            val outcome = withContext(Dispatchers.IO) { call(folder, dir, slug, chapter) }
             if (outcome.getOrNull() == true && !asDocument()) showArrivedPicture()
             bindImageAction(gen, card)
         }
@@ -2465,24 +2480,6 @@ class ReaderActivity : AppCompatActivity() {
         }
         val pos = currentPosition() ?: return
         openAt(pos.first, pos.second, autoPicture = true)
-    }
-
-    private fun pollChapterImage(gen: TextView, card: android.view.View) {
-        val folder = prefs.getString("tree", null)
-        val dir = intent.getStringExtra("dir")
-        val slug = intent.getStringExtra("slug")
-        val chapter = currentChapterFile()
-        if (folder.isNullOrEmpty() || dir.isNullOrEmpty() || slug.isNullOrEmpty() || chapter == null) {
-            return
-        }
-        setGenerateEnabled(gen, false)
-        lifecycleScope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                ChapterImages.poll(this@ReaderActivity, folder, dir, slug, chapter)
-            }
-            if (outcome.getOrNull() == true && !asDocument()) showArrivedPicture()
-            bindImageAction(gen, card)
-        }
     }
 
     private fun bindImageAction(gen: TextView, card: android.view.View) {
@@ -2652,75 +2649,55 @@ class ReaderActivity : AppCompatActivity() {
                line and a shortcut into Android's own TTS settings. */
             val diag = label("No voices yet…")
             root.addView(diag)
-            root.addView(
+            /* the first link sits further below the status line */
+            fun link(text: String, topPad: Int = dp(4), onClick: () -> Unit) = root.addView(
                 TextView(ctx).apply {
-                    text = "Open Android TTS settings"
+                    this.text = text
                     textSize = 14f
                     typeface = android.graphics.Typeface.DEFAULT_BOLD
                     setTextColor(getColor(R.color.accent))
-                    setPadding(0, dp(10), 0, dp(4))
+                    setPadding(0, topPad, 0, dp(4))
                     isClickable = true
                     isFocusable = true
-                    setOnClickListener {
-                        try {
-                            startActivity(
-                                android.content.Intent("com.android.settings.TTS_SETTINGS")
-                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        } catch (e: Exception) { diag.text = "Couldn't open system TTS settings." }
-                    }
+                    setOnClickListener { onClick() }
                 },
             )
-            root.addView(
-                TextView(ctx).apply {
-                    text = "Reset Google TTS (reinstall voice data)"
-                    textSize = 14f
-                    typeface = android.graphics.Typeface.DEFAULT_BOLD
-                    setTextColor(getColor(R.color.accent))
-                    setPadding(0, dp(4), 0, dp(4))
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener {
-                        /* closest in-app equivalent of the system-settings
-                           reset: drop our connection and launch the engine's
-                           own voice-data (re)install flow; the poll loop
-                           rebinds when we come back */
-                        try { tts?.shutdown() } catch (e: Exception) {}
-                        tts = null
-                        ttsReady = false
-                        updatePlayBtn()
-                        try {
-                            startActivity(
-                                android.content.Intent(
-                                    android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA,
-                                ).setPackage(GOOGLE_TTS)
-                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        } catch (e: Exception) { diag.text = "Couldn't launch the Google TTS data installer." }
-                    }
-                },
-            )
-            root.addView(
-                TextView(ctx).apply {
-                    text = "Update Google TTS on Play Store"
-                    textSize = 14f
-                    typeface = android.graphics.Typeface.DEFAULT_BOLD
-                    setTextColor(getColor(R.color.accent))
-                    setPadding(0, dp(4), 0, dp(4))
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener {
-                        try {
-                            startActivity(
-                                android.content.Intent(
-                                    android.content.Intent.ACTION_VIEW,
-                                    android.net.Uri.parse("market://details?id=$GOOGLE_TTS"),
-                                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        } catch (e: Exception) { diag.text = "Couldn't open the Play Store." }
-                    }
-                },
-            )
+            link("Open Android TTS settings", topPad = dp(10)) {
+                try {
+                    startActivity(
+                        android.content.Intent("com.android.settings.TTS_SETTINGS")
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                } catch (e: Exception) { diag.text = "Couldn't open system TTS settings." }
+            }
+            link("Reset Google TTS (reinstall voice data)") {
+                /* closest in-app equivalent of the system-settings
+                   reset: drop our connection and launch the engine's
+                   own voice-data (re)install flow; the poll loop
+                   rebinds when we come back */
+                try { tts?.shutdown() } catch (e: Exception) {}
+                tts = null
+                ttsReady = false
+                updatePlayBtn()
+                try {
+                    startActivity(
+                        android.content.Intent(
+                            android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA,
+                        ).setPackage(GOOGLE_TTS)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                } catch (e: Exception) { diag.text = "Couldn't launch the Google TTS data installer." }
+            }
+            link("Update Google TTS on Play Store") {
+                try {
+                    startActivity(
+                        android.content.Intent(
+                            android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse("market://details?id=$GOOGLE_TTS"),
+                        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                } catch (e: Exception) { diag.text = "Couldn't open the Play Store." }
+            }
             fun googleInstalled(): Boolean =
                 try { tts?.engines?.any { it.name == GOOGLE_TTS } == true } catch (e: Exception) { false }
             var tick = 0
@@ -3482,12 +3459,7 @@ class ReaderActivity : AppCompatActivity() {
         relisting = true
         lastRelistAt = android.os.SystemClock.elapsedRealtime()
         lifecycleScope.launch {
-            val fresh = withContext(Dispatchers.IO) {
-                val order = try { store.getChapterOrder(folderKey, slug) } catch (e: Exception) { null } ?: emptyMap()
-                try {
-                    ChapterListActivity.chapterNames(this@ReaderActivity, tree, dir, order, slug)
-                } catch (e: Exception) { null }
-            }
+            val fresh = listChapters(folderKey, tree, dir, slug)
             relisting = false
             /* Still the same listing we measured against, still nothing
                loading, and strictly longer with our whole listing as its
@@ -3497,15 +3469,10 @@ class ReaderActivity : AppCompatActivity() {
                 fresh.ordered.size > old.ordered.size &&
                 old.ordered.indices.all { fresh.ordered[it] == old.ordered[it] }
             ) {
-                chapters = fresh
-                pictured = fresh.pictured
+                adoptListing(fresh)
                 /* adopted: re-arm at once, so a live download is followed
                    batch after batch without waiting out the interval */
                 lastRelistAt = 0L
-                drawerAdapter?.clear()
-                drawerAdapter?.addAll(fresh.ordered.map { it.removeSuffix(".txt") })
-                syncDrawerSleep()
-                drawerAdapter?.notifyDataSetChanged()
             }
             onDone()
         }
