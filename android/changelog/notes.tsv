@@ -3,8 +3,9 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
-	bdebooks.com books download again: the app's browser fetches the book, since the site turns the app's own requests away
-	Books from bdebooks.com can be downloaded whole, with their title, author, description and cover
+	Getting a bdebooks.com book is steadier: one tap starts one download
+1.50.12	bdebooks.com books download again: the app's browser fetches the book, since the site turns the app's own requests away
+1.50.11	Books from bdebooks.com can be downloaded whole, with their title, author, description and cover
 1.50.10	A picture with no description is checked for one only once, not every time the novel opens
 1.50.9	Behind the scenes: more careful checks on each change
 1.50.8	While a novel downloads, its open chapter list adds each new chapter without rereading the whole folder

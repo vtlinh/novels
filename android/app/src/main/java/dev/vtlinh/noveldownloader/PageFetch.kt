@@ -2,8 +2,10 @@ package dev.vtlinh.noveldownloader
 
 import android.util.Base64
 import android.webkit.WebView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import kotlin.coroutines.resume
@@ -23,25 +25,33 @@ import kotlin.coroutines.resume
 class PageFetch(private val web: WebView) {
 
     /* GET `url` as the page's text. */
-    suspend fun text(url: String): String? {
-        val key = start("fetch(${q(url)}, {credentials: 'include'}).then(function (r) {" +
-            " if (!r.ok) throw r.status; return r.text(); })")
-        return key?.let { read(it) }
-    }
+    suspend fun text(url: String): String? =
+        fetchBytes("fetch(${q(url)}, {credentials: 'include'})")?.toString(Charsets.UTF_8)
 
     /* The file `request` posts for, whole. */
     suspend fun bytes(request: FileRequest): ByteArray? {
         val form = request.form.entries.joinToString(",") { "[${q(it.key)}, ${q(it.value)}]" }
-        val key = start(
+        return fetchBytes(
             "fetch(${q(request.url)}, {method: 'POST', credentials: 'include'," +
-                " body: new URLSearchParams([$form])}).then(function (r) {" +
+                " body: new URLSearchParams([$form])})",
+        )
+    }
+
+    /* The body `response` (a promise of a Response) answers with, carried
+       over as base64: plain ASCII, so no piece boundary can split a
+       character in two. */
+    private suspend fun fetchBytes(response: String): ByteArray? {
+        val key = start(
+            "$response.then(function (r) {" +
                 " if (!r.ok) throw r.status; return r.arrayBuffer(); }).then(function (buf) {" +
                 " var a = new Uint8Array(buf), s = '';" +
                 " for (var i = 0; i < a.length; i += 32768) s += String.fromCharCode.apply(null, a.subarray(i, i + 32768));" +
                 " return btoa(s); })",
         ) ?: return null
         val b64 = read(key) ?: return null
-        return try { Base64.decode(b64, Base64.DEFAULT) } catch (e: IllegalArgumentException) { null }
+        return withContext(Dispatchers.Default) {
+            try { Base64.decode(b64, Base64.DEFAULT) } catch (e: IllegalArgumentException) { null }
+        }
     }
 
     /* Starts `promise` in the page, its result kept under a fresh key. */
@@ -91,15 +101,19 @@ class PageFetch(private val web: WebView) {
     /* A JavaScript string literal of `s`, quoted the way JSON quotes. */
     private fun q(s: String) = JSONArray().put(s).toString().removePrefix("[").removeSuffix("]")
 
+    /* A script's string result, or null for anything else: a page that
+       navigated away answers "null", which is not a piece of the text. */
     private fun unquote(json: String): String? =
-        try { JSONArray("[$json]").getString(0) } catch (e: Exception) { null }
+        if (!json.startsWith("\"")) null
+        else try { JSONArray("[$json]").getString(0) } catch (e: Exception) { null }
 
     private companion object {
         const val TIMEOUT_MS = 180_000L
         const val POLL_MS = 250L
         const val CHUNK = 512 * 1024
         const val RUNNING = "\"run\""
-        /* a book file as base64 is a third longer than the file */
+        /* a book file as base64 is a third longer than the file; a page is
+           far smaller than either */
         const val MAX_CHARS = ImportedBook.MAX_BYTES / 3 * 4 + 4
     }
 }
