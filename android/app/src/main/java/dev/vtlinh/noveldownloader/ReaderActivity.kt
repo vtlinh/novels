@@ -1071,73 +1071,6 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    /* Custom settings popup (a PopupMenu can't do this): the font controls
-       sit on ONE line — "Font size  −  +" — and adjusting the size keeps the
-       popup open so the effect can be watched live. */
-    private fun showSettings(anchor: android.view.View) {
-        val root = android.widget.LinearLayout(this).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            background = android.graphics.drawable.GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(getColor(R.color.card))
-                setStroke(dp(1), 0xFF333A42.toInt())
-            }
-        }
-        val popup = android.widget.PopupWindow(
-            root,
-            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-            true,
-        )
-        popup.elevation = dp(8).toFloat()
-
-        if (chapters?.translated?.isNotEmpty() == true) {
-            root.addView(
-                TextView(this).apply {
-                    text = if (english) "Switch to Tiếng Việt" else "Switch to English"
-                    textSize = 15f
-                    setTextColor(getColor(R.color.fg))
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener {
-                        popup.dismiss()
-                        toggleLanguage()
-                    }
-                },
-            )
-        }
-
-        val row = android.widget.LinearLayout(this).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-        }
-        row.addView(
-            TextView(this).apply {
-                text = "Font size"
-                textSize = 15f
-                setTextColor(getColor(R.color.fg))
-                setPadding(dp(12), dp(10), dp(18), dp(10))
-            },
-        )
-        fun sizeBtn(label: String, delta: Float) = TextView(this).apply {
-            text = label
-            textSize = 20f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(getColor(R.color.accent))
-            setPadding(dp(16), dp(6), dp(16), dp(6))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { adjustFont(delta) }   // popup stays open
-        }
-        row.addView(sizeBtn("−", -1f))
-        row.addView(sizeBtn("+", +1f))
-        root.addView(row)
-
-        popup.showAsDropDown(anchor, 0, dp(4), android.view.Gravity.END)
-    }
-
     /* ---- TTS engine ---- */
 
     /* live connection state, shown by the settings sheet's diagnostic line */
@@ -1453,12 +1386,6 @@ class ReaderActivity : AppCompatActivity() {
         playButtonAction()
     }
 
-    /* next sentence at/after `from`: bounded by paragraph breaks, split on
-       terminator punctuation followed by a space (so "3.5" stays intact).
-       An abbreviation's period is not a split — see ReaderText. */
-    private fun nextSentence(body: CharSequence, from: Int): Pair<Int, Int>? =
-        ReaderText.nextSentence(body, from)
-
     private var mediaSession: android.support.v4.media.session.MediaSessionCompat? = null
     private var ttsToggleReceiver: android.content.BroadcastReceiver? = null
     private var noisyReceiver: android.content.BroadcastReceiver? = null
@@ -1552,9 +1479,10 @@ class ReaderActivity : AppCompatActivity() {
 
     /* A play arrived while the TTS engine was unbound: speak when it comes
        back, but only if it comes back promptly. A bind normally takes well
-       under a second; the watchdog goes on retrying a dead engine for as long
-       as the reader is open, and a press from ten minutes ago is not a reason
-       to start reading out of someone's pocket. Held as the deadline itself —
+       under a second; but the ensureSavedVoice poll goes on rebinding an
+       engine that has no voices yet, and voices that finally turn up after a
+       press from ten minutes ago are not a reason to start reading out of
+       someone's pocket. Held as the deadline itself —
        0 for "nothing asked". */
     private var pendingPlayUntil = 0L
     private val PLAY_WAIT_MS = 30_000L
@@ -1748,7 +1676,10 @@ class ReaderActivity : AppCompatActivity() {
         val body = loadedChapters.getOrNull(place.row)?.body ?: return
         val start = ReaderText.sentStartOf(body, place.off)
         resumeAt = ReaderPlace(place.row, start)
-        nextSentence(body, start)?.let { setHighlight(place.row, it.first, it.second) }
+        /* the sentence at/after `start`: bounded by paragraph breaks, split
+           on terminator punctuation followed by a space (so "3.5" stays
+           intact); an abbreviation's period is not a split — see ReaderText */
+        ReaderText.nextSentence(body, start)?.let { setHighlight(place.row, it.first, it.second) }
         saveTtsPos(resumeAt!!)
         updateMediaSessionState()
     }
@@ -2082,8 +2013,8 @@ class ReaderActivity : AppCompatActivity() {
     private fun stopTts() {
         speaking = false
         /* nothing is waiting on the engine any more — a play remembered from
-           before this stop must not start speaking when the watchdog's next
-           rebind succeeds */
+           before this stop must not start speaking when the ensureSavedVoice
+           poll's next rebind succeeds */
         pendingPlayUntil = 0L
         awaitingSilence = false
         silence.stop()
