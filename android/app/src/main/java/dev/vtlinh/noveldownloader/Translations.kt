@@ -96,4 +96,30 @@ object Translations {
             doomed.map { Move.Rename(it, keeperBase + it.removePrefix(doomedBase)) }
         }
     }
+
+    /* What a failure to reach a submitted batch says about its record.
+
+       The record is the only handle on a batch that has already been paid
+       for. Recovery used to treat every 4xx as "the batch is gone" and every
+       other failure as one of five strikes, so a rotated API key (401/403), a
+       rate limit (429), or five runs while offline deleted the record of a
+       batch that was still sitting on the server — and its chapters were sent,
+       and paid for, again.
+
+       DROP  the server says the batch or its results no longer exist.
+       KEEP  nothing was learned about the batch: try again later without
+             counting it. The 29-day prune still bounds how long it lives.
+       COUNT anything else — a request the server refused for what it was, or
+             a failure on this side — one strike towards giving up. */
+    enum class RecoveryVerdict { DROP, KEEP, COUNT }
+
+    /* `httpCode` is the API's status when it answered; `transport` is a
+       request that never got an answer (offline, timeout, dropped socket). */
+    fun recoveryVerdict(httpCode: Int?, transport: Boolean): RecoveryVerdict = when {
+        httpCode == 404 || httpCode == 410 -> RecoveryVerdict.DROP
+        httpCode == 401 || httpCode == 403 || httpCode == 408 || httpCode == 429 -> RecoveryVerdict.KEEP
+        httpCode != null && httpCode in 500..599 -> RecoveryVerdict.KEEP
+        httpCode == null && transport -> RecoveryVerdict.KEEP
+        else -> RecoveryVerdict.COUNT
+    }
 }

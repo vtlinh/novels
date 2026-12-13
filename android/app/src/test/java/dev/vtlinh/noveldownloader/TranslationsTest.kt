@@ -157,4 +157,33 @@ class TranslationsTest {
         assertEquals(null, Translations.rescueKeeper(null, mapOf("Chapter 1.txt" to "X"), emptySet()))
         assertEquals(null, Translations.rescueKeeper("", mapOf("Chapter 1.txt" to "X"), emptySet()))
     }
+
+    /* THE DEFECT. Every 4xx dropped a paid batch's record on the spot —
+       including a rotated key (401/403) and a rate limit (429) — and five runs
+       offline counted it out. Only the server saying the batch is gone may
+       drop it; a failure that says nothing about the batch keeps it, and the
+       poll loops wait those out instead of ending the run. */
+    @Test
+    fun `only a gone batch is dropped and a failure that says nothing is not counted`() {
+        val drop = Translations.RecoveryVerdict.DROP
+        val keep = Translations.RecoveryVerdict.KEEP
+        val count = Translations.RecoveryVerdict.COUNT
+        val table = listOf(
+            Triple(404, false, drop),
+            Triple(410, false, drop),
+            Triple(401, false, keep),
+            Triple(403, false, keep),
+            Triple(408, false, keep),
+            Triple(429, false, keep),
+            Triple(500, false, keep),
+            Triple(503, false, keep),
+            Triple(400, false, count),
+            Triple(422, false, count),
+            Triple(null, true, keep),
+            Triple(null, false, count),
+        )
+        for ((code, transport, want) in table) {
+            assertEquals("($code, $transport)", want, Translations.recoveryVerdict(code, transport))
+        }
+    }
 }
