@@ -423,7 +423,7 @@ class BrowserActivity : AppCompatActivity() {
             btn.text = "↓"
             return
         }
-        val busy = DownloadService.isBusy(slugKeyFor(url))
+        val busy = fetchingBook || DownloadService.isBusy(slugKeyFor(url))
         btn.isEnabled = !busy
         btn.text = if (busy) "⋯" else "↓"
     }
@@ -540,6 +540,8 @@ class BrowserActivity : AppCompatActivity() {
         btn.isEnabled = false
         btn.text = "⋯"
         val fetch = PageFetch(findViewById(R.id.webview))
+        // set before the first suspension, so a page change meanwhile cannot re-enable the button
+        fetchingBook = true
         lifecycleScope.launch {
             /* the download says so itself for a book already saved, without
                fetching anything, so there is nothing to fetch for it here */
@@ -547,26 +549,50 @@ class BrowserActivity : AppCompatActivity() {
                 try { BookFiles.alreadySaved(store, tree, slug) } catch (e: Exception) { false }
             }
             if (saved) {
+                fetchingBook = false
                 request()
                 afterRequest()
                 return@launch
             }
             showBanner("Getting the book…") {}
-            val page = fetch.text(base)
-            val request = page?.let {
-                withContext(Dispatchers.Default) { site.bookFile(org.jsoup.Jsoup.parse(it, base)) }
-            }
-            val file = request?.let { fetch.bytes(it) }
-            if (page == null || file == null) {
-                showBanner("Couldn't get this book from the site — try again in a moment") {}
+            try {
+                val page = fetch.text(base)
+                val bookRequest = page?.let {
+                    withContext(Dispatchers.Default) { site.bookFile(org.jsoup.Jsoup.parse(it, base)) }
+                }
+                val file = bookRequest?.let { fetch.bytes(it) }
+                val failure = when {
+                    page == null || (bookRequest != null && file == null) ->
+                        "Couldn't get this book from the site — try again in a moment"
+                    bookRequest == null -> "This page has no book to download"
+                    else -> null
+                }
+                if (failure != null) {
+                    showBanner(failure) {}
+                    return@launch
+                }
+                val staged = withContext(Dispatchers.IO) {
+                    try {
+                        BookFiles.stage(applicationContext, slug, page!!, file!!)
+                        true
+                    } catch (e: java.io.IOException) { false }
+                }
+                if (!staged) {
+                    showBanner("Couldn't save this book on the phone — is it full?") {}
+                    return@launch
+                }
+                request()
+                afterRequest()
+            } finally {
+                fetchingBook = false
                 syncDownloadButton(currentUrl)
-                return@launch
             }
-            withContext(Dispatchers.IO) { BookFiles.stage(applicationContext, slug, page, file) }
-            request()
-            afterRequest()
         }
     }
+
+    /* While the browser fetches a book, the button stays dead even on a
+       page the user moves to: a second tap would fetch it all again. */
+    private var fetchingBook = false
 
     private fun afterRequest() {
         /* Say so in the banner straight away. The service publishes its own
