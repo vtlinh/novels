@@ -532,20 +532,20 @@ object ChapterImages {
             globalFrom = globalFrom(ctx),
         )
 
-    private fun slackReady(ctx: Context): Boolean {
-        val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-        val token = (prefs.getString("slackBotToken", "") ?: "").trim()
-        val channel = (prefs.getString("slackChannelId", "") ?: "").trim()
-        return token.isNotEmpty() && channel.isNotEmpty()
-    }
-
-    private fun slackPoster(ctx: Context): SlackPoster? {
+    /* The Slack bot token and channel from Settings, trimmed; null
+       when either is missing. */
+    fun slackCredentials(ctx: Context): Pair<String, String>? {
         val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
         val token = (prefs.getString("slackBotToken", "") ?: "").trim()
         val channel = (prefs.getString("slackChannelId", "") ?: "").trim()
         if (token.isEmpty() || channel.isEmpty()) return null
-        return SlackPoster(token, channel)
+        return token to channel
     }
+
+    private fun slackReady(ctx: Context): Boolean = slackCredentials(ctx) != null
+
+    private fun slackPoster(ctx: Context): SlackPoster? =
+        slackCredentials(ctx)?.let { (token, channel) -> SlackPoster(token, channel) }
 
     /* One Slack history + files.list, then match every missing chapter
        against that catalog. Saves any png already there so later
@@ -990,9 +990,7 @@ object ChapterImages {
         postIfMissing: Boolean = true,
         wait: Boolean = true,
     ): Result<Boolean> {
-        val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-        val token = (prefs.getString("slackBotToken", "") ?: "").trim()
-        val channel = (prefs.getString("slackChannelId", "") ?: "").trim()
+        val (token, channel) = slackCredentials(ctx) ?: ("" to "")
         importLegacyWaits(ctx)
         val store = DownloadStore.of(ctx)
         val where = describe(dirName, chapter)
@@ -1219,9 +1217,7 @@ object ChapterImages {
         slug: String,
         chapter: String,
     ): Result<Boolean> {
-        val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-        val token = (prefs.getString("slackBotToken", "") ?: "").trim()
-        val channel = (prefs.getString("slackChannelId", "") ?: "").trim()
+        val (token, channel) = slackCredentials(ctx) ?: ("" to "")
         importLegacyWaits(ctx)
         val where = describe(dirName, chapter)
         report("$where — checking Slack again")

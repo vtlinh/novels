@@ -253,9 +253,7 @@ class NovelSettingsPanel(
         autoCheck.setOnCheckedChangeListener { _, checked ->
             saveAutoImage()
             if (checked) {
-                val token = (prefs.getString("slackBotToken", "") ?: "").trim()
-                val channel = (prefs.getString("slackChannelId", "") ?: "").trim()
-                if (token.isEmpty() || channel.isEmpty()) {
+                if (ChapterImages.slackCredentials(host) == null) {
                     status("Set Slack in Settings, or no images will be generated.")
                 }
             }
