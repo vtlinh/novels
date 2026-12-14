@@ -103,6 +103,7 @@ data class NovelPageInfo(
             /* the site asked the app to wait: one more request now would
                only add to what it is turning away */
             if (Pace.heldFor(site) > 0) return null
+            val sentAt = Pace.now()
             val html = try {
                 client.newCall(
                     Request.Builder().url(base)
@@ -112,7 +113,11 @@ data class NovelPageInfo(
                         )
                         .header("Accept-Language", "vi,en;q=0.8")
                         .build(),
-                ).execute().use { r -> if (r.isSuccessful) r.body?.string() else null }
+                ).execute().use { r ->
+                    /* a refusal here closes the gate for the downloads too */
+                    if (r.code == 429 || r.code == 503) Pace.throttled(site, r.header("Retry-After"), sentAt)
+                    if (r.isSuccessful) r.body?.string()?.also { Pace.served(site) } else null
+                }
             } catch (e: Exception) {
                 null
             } ?: return null

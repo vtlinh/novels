@@ -3,7 +3,8 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
-	When a site says it is getting too many requests, the download now pauses and slows down instead of failing chapters, and stops asking if the site keeps refusing
+	After a site says it is getting too many requests, the download waits longer each time (up to an hour) and then speeds back up step by step, for every novel from that site together
+1.51.1	When a site says it is getting too many requests, the download now pauses and slows down instead of failing chapters, and stops asking if the site keeps refusing
 1.50.14	Books from a file split into chapters the way their table of contents does: no more one-line chapters from a title page
 1.50.13	Getting a bdebooks.com book is steadier: one tap starts one download
 1.50.12	bdebooks.com books download again: the app's browser fetches the book, since the site turns the app's own requests away
