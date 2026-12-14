@@ -2,7 +2,9 @@ package dev.vtlinh.noveldownloader
 
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -10,8 +12,11 @@ class PaceTest {
     private var now = 1_000_000L
     private fun key() = "pace-test-${java.util.UUID.randomUUID()}"
 
-    @Before fun fakeClock() { Pace.clock = { now } }
-    @After fun realClock() { Pace.clock = System::currentTimeMillis }
+    @Before fun fakeClock() { Pace.clock = { now }; Pace.wallClock = { now } }
+    @After fun realClock() {
+        Pace.clock = { System.nanoTime() / 1_000_000 }
+        Pace.wallClock = System::currentTimeMillis
+    }
 
     @Test
     fun `requests to a paced site start no closer than its gap`() {
@@ -37,11 +42,11 @@ class PaceTest {
     fun `a refusal closes the gate once and doubles the gap once`() {
         val k = key()
         assertEquals(0L, Pace.claim(k, 1_500))
-        assertEquals(60_000L, Pace.throttled(k, 1_500, null))
-        assertEquals(0L, Pace.throttled(k, 1_500, null))
-        assertEquals(0L, Pace.throttled(k, 1_500, null))
-        assertEquals(60_000L, Pace.claim(k, 1_500))
-        now += 60_000
+        assertEquals(30_000L, Pace.throttled(k, 1_500, null, now))
+        assertEquals(0L, Pace.throttled(k, 1_500, null, now))
+        assertEquals(0L, Pace.throttled(k, 1_500, null, now))
+        assertEquals(30_000L, Pace.claim(k, 1_500))
+        now += 30_000
         assertEquals(0L, Pace.claim(k, 1_500))
         assertEquals(3_000L, Pace.claim(k, 1_500))
     }
@@ -49,20 +54,107 @@ class PaceTest {
     @Test
     fun `the wait the site names is the wait taken`() {
         val k = key()
-        assertEquals(30_000L, Pace.throttled(k, 1_500, "30"))
+        assertEquals(30_000L, Pace.throttled(k, 1_500, "30", now))
         assertEquals(30_000L, Pace.claim(k, 1_500))
     }
 
-    /* A site with no pace of its own that says nothing keeps the engine's
-       own slow-down; one that names a wait is waited out. */
+    /* novelfull: no pace of its own, and a 429 that names no wait. It used
+       to get no pause at all, and twenty chapters at a time kept asking
+       through every retry. Now the whole site waits, then goes one request
+       a second. */
     @Test
-    fun `an unpaced site pauses only when it names a wait`() {
-        assertNull(Pace.throttled(key(), 0, null))
+    fun `an unpaced site that refuses is paused and then paced`() {
         val k = key()
-        assertEquals(5_000L, Pace.throttled(k, 0, "5"))
-        now += 5_000
+        repeat(20) { assertEquals(0L, Pace.claim(k, 0)) }
+        assertEquals(30_000L, Pace.throttled(k, 0, null, now))
+        repeat(19) { assertEquals(0L, Pace.throttled(k, 0, null, now)) }
+        assertEquals(30_000L, Pace.claim(k, 0))
+        now += 30_000
         assertEquals(0L, Pace.claim(k, 0))
+        assertEquals(1_000L, Pace.claim(k, 0))
+    }
+
+    @Test
+    fun `refusals in a row wait longer each time, and a page served resets that`() {
+        val k = key()
+        val waits = (1..6).map {
+            val w = Pace.throttled(k, 0, null, now)
+            now += w
+            w
+        }
+        assertEquals(listOf(30_000L, 60_000L, 120_000L, 240_000L, 300_000L, 300_000L), waits)
+        Pace.served(k, 0)
+        assertEquals(30_000L, Pace.throttled(k, 0, null, now))
+    }
+
+    @Test
+    fun `the gap stops doubling at ten seconds`() {
+        val k = key()
+        repeat(10) { now += Pace.throttled(k, 0, null, now); Pace.served(k, 0) }
         assertEquals(0L, Pace.claim(k, 0))
+        assertEquals(10_000L, Pace.claim(k, 0))
+    }
+
+    /* After six refusals with no page between, the run stops asking for half
+       an hour — or until the reader starts a download again. */
+    @Test
+    fun `a site that keeps refusing is left alone`() {
+        val k = key()
+        repeat(5) { now += Pace.throttled(k, 0, null, now) }
+        assertFalse(Pace.refusing(k, 0))
+        now += Pace.throttled(k, 0, null, now)
+        assertTrue(Pace.refusing(k, 0))
+        now += 30 * 60_000L
+        assertFalse(Pace.refusing(k, 0))
+    }
+
+    @Test
+    fun `a long clean stretch eases the gap, but not back to a burst`() {
+        val k = key()
+        now += Pace.throttled(k, 0, null, now)
+        now += Pace.throttled(k, 0, null, now)    // gap 2s
+        repeat(100) { Pace.served(k, 0) }         // 1s
+        assertEquals(0L, Pace.claim(k, 0))
+        assertEquals(1_000L, Pace.claim(k, 0))
+        now += 1_000
+        repeat(300) { Pace.served(k, 0) }         // two a second, and no faster
+        assertEquals(0L, Pace.claim(k, 0))
+        assertEquals(500L, Pace.claim(k, 0))
+
+        val paced = key()
+        now += Pace.throttled(paced, 1_500, null, now)   // 3s
+        repeat(100) { Pace.served(paced, 1_500) }
+        assertEquals(0L, Pace.claim(paced, 1_500))
+        assertEquals(1_500L, Pace.claim(paced, 1_500))
+    }
+
+    /* Twenty requests go out at once and the site names a one-second wait.
+       Answers to the ones sent before that pause, arriving after it, are
+       the same refusal — counted again, one burst would give the site up. */
+    @Test
+    fun `a refusal to a request sent before the pause is not a new one`() {
+        val k = key()
+        val sent = now
+        now += 200                          // the first answer comes back
+        assertEquals(1_000L, Pace.throttled(k, 0, "1", sent))
+        now += 2_000
+        repeat(19) { assertEquals(0L, Pace.throttled(k, 0, "1", sent)) }
+        assertEquals(1_000L, Pace.claim(k, 0) + Pace.claim(k, 0))
+        assertEquals(60_000L, Pace.throttled(k, 0, null, now))
+    }
+
+    @Test
+    fun `how long a site is held covers a pause and a give-up`() {
+        val site = object : Site by dev.vtlinh.noveldownloader.sites.Novelfull {
+            override val name = key()
+        }
+        assertEquals(0L, Pace.heldFor(site))
+        assertEquals(30_000L, Pace.throttled(site, null, now))
+        assertEquals(30_000L, Pace.heldFor(site))
+        now += 30_000
+        repeat(4) { now += Pace.throttled(site, null, now) }
+        Pace.throttled(site, null, now)    // the sixth in a row
+        assertEquals(30 * 60_000L, Pace.heldFor(site))
     }
 
     @Test
@@ -79,7 +171,7 @@ class PaceTest {
 
     @Test
     fun `a named wait is kept within bounds`() {
-        assertEquals(1_000L, Pace.throttled(key(), 1_500, "0"))
-        assertEquals(300_000L, Pace.throttled(key(), 1_500, "86400"))
+        assertEquals(1_000L, Pace.throttled(key(), 1_500, "0", now))
+        assertEquals(300_000L, Pace.throttled(key(), 1_500, "86400", now))
     }
 }
