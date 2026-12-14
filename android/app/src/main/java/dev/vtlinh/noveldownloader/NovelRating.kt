@@ -100,6 +100,9 @@ data class NovelPageInfo(
         fun fetch(url: String): NovelPageInfo? {
             val site = Sites.forUrl(url) ?: return null
             val (base, _) = site.normalize(url)
+            /* the site asked the app to wait: one more request now would
+               only add to what it is turning away */
+            if (Pace.heldFor(site) > 0) return null
             val html = try {
                 client.newCall(
                     Request.Builder().url(base)

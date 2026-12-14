@@ -44,6 +44,8 @@ class DownloadEngine(
         const val CONC_MIN = 5
         const val CONC_MAX = 50
         const val FETCH_BATCH = 50
+        /* how often one page is asked again after the site said "slow down" */
+        private const val SLOW_DOWN_TRIES = 4
         /* a differing heading shifts a chapter's size by only a few bytes */
         private const val HEADING_SLACK = 96L
         /* a listing page that wouldn't load is usually throttling, so give it
@@ -112,22 +114,39 @@ class DownloadEngine(
 
     class FetchResult(val html: String?, val status: Int, val retryAfter: String? = null)
 
-    /* Through the site's Pace gate. A refusal the gate answers with a pause
-       is waited out and the same page asked again, twice at most — so a
-       site that wants a breather gets one, instead of every chapter in
-       flight burning its end-of-run retries inside the same refusal. */
+    /* Through the site's Pace gate. A "slow down" (429/503) closes the gate
+       for every request to that site, is waited out, and the same page is
+       asked again, up to SLOW_DOWN_TRIES times — so a site that wants a
+       breather gets one, instead of every chapter in flight burning its
+       end-of-run retries inside the same refusal. Once the site has refused
+       too often in a row nothing more is sent to it: the page fails as
+       refused without a request. */
     private fun fetch(url: String): FetchResult {
         val site = Sites.forUrl(url)
         if (site != null && site.chaptersShareAPage && '#' in url) return fetchSection(site, url)
         var attempt = 0
         while (true) {
-            if (site != null && !Pace.await(site) { stopRequested }) return FetchResult(null, 0)
+            if (site != null && !Pace.await(site) { stopRequested }) {
+                return FetchResult(null, if (stopRequested) 0 else 429)
+            }
+            val sentAt = Pace.now()
             val res = fetchOnce(url)
-            if (site == null || (res.status != 429 && res.status != 503) || attempt >= 2) return res
-            val wait = Pace.throttled(site, res.retryAfter) ?: return res
-            if (wait > 0) log("The site asked to slow down — waiting ${(wait + 999) / 1000}s")
+            if (site == null) return res
+            if (res.html != null) Pace.served(site)
+            if (res.status != 429 && res.status != 503) return res
+            /* reported even on the last try: every refusal closes the gate */
+            val wait = Pace.throttled(site, res.retryAfter, sentAt)
+            if (attempt >= SLOW_DOWN_TRIES) return res
+            noteSlowDown(wait)
             attempt++
         }
+    }
+
+    private fun noteSlowDown(wait: Long) {
+        if (wait == 0L) return
+        val line = "The site asked to slow down — waiting ${(wait + 999) / 1000}s"
+        log(line)
+        status("$line…")
     }
 
     /* The one page a chaptersShareAPage site's chapters are all cut from,
@@ -1059,7 +1078,7 @@ class DownloadEngine(
 
     /* The POST a FileRequest describes, through the site's Pace gate, read
        whole up to the size a book file may be. A "slow down" is waited out
-       and asked again, twice at most, as `fetch` does for a page. Null when
+       and asked again, as `fetch` does for a page. Null when
        the site would not answer with one. */
     private fun fetchFile(site: Site, request: FileRequest): ByteArray? {
         val form = okhttp3.FormBody.Builder().apply {
@@ -1069,17 +1088,18 @@ class DownloadEngine(
         var attempt = 0
         while (true) {
             if (!Pace.await(site) { stopRequested }) return null
+            val sentAt = Pace.now()
             try {
                 client.newCall(call).execute().use { r ->
-                    if (r.isSuccessful) return r.body?.byteStream()?.use { BookImport.readCapped(it) }
-                    log("The site answered HTTP ${r.code}")
-                    val wait = if ((r.code == 429 || r.code == 503) && attempt < 2) {
-                        Pace.throttled(site, r.header("Retry-After"))
-                    } else {
-                        null
+                    if (r.isSuccessful) {
+                        Pace.served(site)
+                        return r.body?.byteStream()?.use { BookImport.readCapped(it) }
                     }
-                    if (wait == null) return null
-                    if (wait > 0) log("The site asked to slow down — waiting ${(wait + 999) / 1000}s")
+                    log("The site answered HTTP ${r.code}")
+                    if (r.code != 429 && r.code != 503) return null
+                    val wait = Pace.throttled(site, r.header("Retry-After"), sentAt)
+                    if (attempt >= SLOW_DOWN_TRIES) return null
+                    noteSlowDown(wait)
                 }
             } catch (e: java.io.IOException) {
                 log("Network error — ${e.message}")
@@ -1576,6 +1596,13 @@ class DownloadEngine(
             return@withContext
         }
         val (base, slug) = site.normalize(novelUrl)
+        if (Pace.refusing(site)) {
+            val mins = (Pace.heldFor(site) + 59_999) / 60_000
+            log("This site asked the app to stop for a while — try again in about $mins min")
+            status("Error: the site asked to stop for a while — try again in about $mins min")
+            return@withContext
+        }
+        Pace.heldFor(site).takeIf { it > 0 }?.let { noteSlowDown(it) }
 
         /* asked before any fetch, so nothing is downloaded for it */
         if (site.servesFiles) {
@@ -2274,6 +2301,9 @@ class DownloadEngine(
                     var finished = false
                     try {
                         if (stopRequested) return@launch
+                        /* given up on: failed without a request, and without
+                           a line each — the run says so once, at the end */
+                        if (Pace.refusing(site)) { failed.add(ch); return@launch }
                         inFlight.incrementAndGet()
                         try {
                             if (ch.pos > pageCut.get()) {
@@ -2411,9 +2441,11 @@ class DownloadEngine(
         fetchAll(toFetch, true)
         applyPreviewCut()
 
-        /* end-of-run retry passes over pooled failures, 7s apart */
+        /* end-of-run retry passes over pooled failures, 7s apart — none once
+           the site has refused so often that asking again would only add to
+           the load it is turning away */
         var pass = 0
-        while (pass < 4 && failed.isNotEmpty() && !stopRequested) {
+        while (pass < 4 && failed.isNotEmpty() && !stopRequested && !Pace.refusing(site)) {
             pass++
             val toRetry = ArrayList(failed)
             failed.clear()
@@ -2427,6 +2459,12 @@ class DownloadEngine(
             fetchAll(toRetry, false)
             applyPreviewCut()
             log("Retry pass $pass/4: ${toRetry.size - failed.size} recovered, ${failed.size} still failing")
+        }
+        if (failed.isNotEmpty() && Pace.refusing(site)) {
+            log(
+                "The site kept refusing, so the app stopped asking it. " +
+                    "Run the download again later to get the ${failed.size} chapter(s) still missing.",
+            )
         }
 
         val secs = (System.currentTimeMillis() - fetchStart) / 1000.0
