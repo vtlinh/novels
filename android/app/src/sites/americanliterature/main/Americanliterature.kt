@@ -38,6 +38,8 @@ object Americanliterature : Site {
 
     override val hosts = listOf("americanliterature.com")
 
+    override val blurb = "Classic books in English, free to read"
+
     override val paginates = false
 
     override val publishesUnfinished = false

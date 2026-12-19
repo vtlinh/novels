@@ -139,6 +139,18 @@ abstract class SiteContract {
         )
     }
 
+    /* The start screen prints it under the site's name, on one line beside
+       the language chip and cut off past its end. 45 characters is an
+       estimate of what fits on a phone held upright, not a measurement. */
+    @Test
+    fun `it describes itself in one short line`() {
+        assertTrue("${site.name}: blank blurb", site.blurb.isNotBlank())
+        assertTrue(
+            "${site.name}: blurb is over 45 characters, too long for one line",
+            site.blurb.length <= 45 && '\n' !in site.blurb,
+        )
+    }
+
     /* Letters and digits only — the key the app matches a novel's records
        by (Ownership.normKey). standardebooks' slug is a path of two or
        three segments, and a slug cannot hold the "/" between them. */

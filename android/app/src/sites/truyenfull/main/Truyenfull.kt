@@ -16,6 +16,8 @@ object Truyenfull : Site {
     /* both spellings serve the same catalogue */
     override val hosts = listOf("truyenfull.today", "truyenfull.live")
 
+    override val blurb = "Vietnamese web novels, a large catalogue"
+
     private val urlRe = Regex("^https://truyenfull\\.(today|live)(/|$)", RegexOption.IGNORE_CASE)
 
     override fun matches(url: String) = urlRe.containsMatchIn(url.trim())
