@@ -12,7 +12,9 @@
   :root { --bg:#111418; --card:#1b2026; --fg:#e8eaed; --muted:#9aa0a6; --accent:#4f8cff; }
   * { box-sizing: border-box; margin: 0; }
   body {
-    min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    /* dvh, not vh: a phone's vh counts the space under the browser's address
+       bar, which pushed the centred block below the middle of what shows */
+    min-height: 100vh; min-height: 100dvh; display: flex; align-items: center; justify-content: center;
     background: radial-gradient(1100px 600px at 50% -10%, #1b2440 0%, var(--bg) 60%);
     color: var(--fg); font: 16px/1.6 system-ui, sans-serif; padding: 24px;
   }
