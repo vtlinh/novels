@@ -85,7 +85,7 @@ object StatusAutoCheck {
             "Automatic status check finished (${result.asked} novel(s))." + when {
                 result.fetchUrls.isEmpty() -> ""
                 result.started == result.fetchUrls.size ->
-                    " Downloading ${result.started} with new chapters."
+                    " Downloading ${result.started} with missing chapters."
                 else ->
                     " ${result.started} of ${result.fetchUrls.size} downloads started" +
                         " — the rest were refused; open the app and check again."

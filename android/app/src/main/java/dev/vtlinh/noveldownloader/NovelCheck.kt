@@ -211,10 +211,22 @@ object NovelCheck {
         val started: Int,
     )
 
-    /* Visit every target, up to three at a time, then queue auto-downloads
-       for novels whose setting says to fetch what the check found. Same
-       rules the Library's Check button used inline — extracted so the
-       foreground auto-check cannot drift. */
+    /* Visit every target, up to three at a time, and queue a download for
+       each novel whose setting says to fetch what is missing.
+
+       Novels already known to be missing chapters are queued FIRST, before
+       any check: the download reads the novel's listing itself and records
+       what it found, so it finds the new chapters too and a check first would
+       only ask the site the same pages twice. The rest are queued the moment
+       their own check ends rather than after the whole sweep — a sweep over a
+       slow or rate-limited site runs for many minutes, and nothing was
+       downloading meanwhile.
+
+       Starting a download mid-sweep is safe because the sweep visits each
+       novel once: the check that renames and dedupes a novel's files has
+       already finished with it, and every later turn asks again whether a
+       novel is busy before touching it. The download and the checks still
+       share each site's pace, so this adds no requests per second. */
     suspend fun sweep(
         context: Context,
         engine: DownloadEngine,
@@ -224,16 +236,29 @@ object NovelCheck {
         onProgress: suspend (done: Int, total: Int) -> Unit = { _, _ -> },
     ): SweepResult {
         if (targets.isEmpty()) return SweepResult(0, emptyList(), 0)
-        val done = AtomicInteger(0)
-        /* Collected rather than started on the spot: this runs three wide
-           and a download started mid-sweep gets its files renamed and
-           deduped out from under the write by the very sweep that started
-           it. They go to the queue once every novel has been asked. */
         val fetch = java.util.Collections.synchronizedList(ArrayList<String>())
+        val started = AtomicInteger(0)
+        fun download(url: String, display: String, missing: Int) {
+            fetch.add(url)
+            if (startDownload(context, url)) {
+                started.incrementAndGet()
+                DownloadService.appendLog("↓ $display: downloading $missing missing chapter(s)")
+            }
+        }
+        val toCheck = withContext(Dispatchers.IO) {
+            targets.filter { row ->
+                val missing = row.rec.total - row.local
+                if (row.rec.url.isNotEmpty() && missing > 0 && wantsDownload(store, folder, row)) {
+                    download(row.rec.url, row.display, missing)
+                    false
+                } else true
+            }
+        }
+        val done = AtomicInteger(0)
         withContext(Dispatchers.IO) {
             coroutineScope {
                 val sem = Semaphore(3)
-                for (row in targets) {
+                for (row in toCheck) {
                     launch {
                         sem.withPermit {
                             /* The busy test at snapshot time is not enough:
@@ -242,37 +267,28 @@ object NovelCheck {
                                files renamed and deduped out from under the
                                write. Ask again when this novel's turn
                                actually comes. */
-                            if (DownloadService.isBusy(Ownership.normKey(row.rec.slug))) {
-                                done.incrementAndGet()
-                                return@withPermit
+                            val res = if (DownloadService.isBusy(Ownership.normKey(row.rec.slug))) null
+                            else one(engine, store, folder, row.rec, row.display, row.local)
+                            if (res != null && res.missing > 0 && wantsDownload(store, folder, row)) {
+                                download(res.url, row.display, res.missing)
                             }
-                            val res = one(
-                                engine, store, folder, row.rec, row.display, row.local,
-                            )
-                            /* the setting as it is NOW, not as it was when
-                               the sweep snapshotted its targets — the busy
-                               test got a re-ask for the same reason, and a
-                               sweep runs for minutes: un-ticking
-                               auto-download mid-sweep must stick, because
-                               with translation pinned on it is money */
-                            if (res != null && res.missing > 0 &&
-                                try {
-                                    store.novel(folder, row.rec.slug)?.autoDownload == true
-                                } catch (e: Exception) { false }
-                            ) {
-                                fetch.add(res.url)
-                            }
-                            val n = done.incrementAndGet()
-                            onProgress(n, targets.size)
+                            onProgress(done.incrementAndGet(), toCheck.size)
                         }
                     }
                 }
             }
         }
-        val urls = fetch.toList()
-        val started = urls.count { startDownload(context, it) }
-        return SweepResult(targets.size, urls, started)
+        return SweepResult(toCheck.size, fetch.toList(), started.get())
     }
+
+    /* The setting as it is NOW, not as it was when the sweep snapshotted its
+       targets — the busy test got a re-ask for the same reason, and a sweep
+       runs for minutes: un-ticking auto-download mid-sweep must stick,
+       because with translation pinned on it is money. */
+    private fun wantsDownload(store: DownloadStore, folder: String, row: Target): Boolean =
+        try {
+            store.novel(folder, row.rec.slug)?.autoDownload == true
+        } catch (e: Exception) { false }
 
     /* Queue this novel for download. The service lines it up behind whatever
        is already running, so calling this for several novels in a sweep just
