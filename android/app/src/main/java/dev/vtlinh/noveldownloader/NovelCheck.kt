@@ -220,10 +220,10 @@ object NovelCheck {
        Novels set to download (their own box or the app-wide switch) that
        are already known to be missing chapters are checked FIRST, so their
        downloads start before the rest of the library is asked about new
-       chapters. They are still
-       checked rather than queued blind: the check is what moves a novel to
-       its site's other host when the recorded one stops answering, and what
-       refuses to act on a listing with a hole in it.
+       chapters. They are still checked rather than queued blind: the check
+       is what moves a novel to its site's other host when the recorded one
+       stops answering, and what refuses to act on a listing with a hole in
+       it.
 
        Starting a download mid-sweep is safe because the sweep visits each
        novel once: the check that renames and dedupes a novel's files has
@@ -273,7 +273,7 @@ object NovelCheck {
                                        for why nothing fetched it */
                                     DownloadService.appendLog(
                                         "${row.display}: ${res.missing} chapter(s) missing — turn on" +
-                                            " \"Download new chapters of every novel\" in Settings," +
+                                            " auto-download for it or in Settings," +
                                             " or use Download in the Library",
                                     )
                                 }

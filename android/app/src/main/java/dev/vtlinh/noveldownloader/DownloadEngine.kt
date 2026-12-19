@@ -2246,8 +2246,6 @@ class DownloadEngine(
             Extractor.parseHeading(Extractor.cleanEncoding(it.text)).second.ifEmpty { null }
         }.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
         if (stale.isNotEmpty()) log("${stale.size} chapter file(s) hold the wrong page — re-fetching those")
-        val skipped = chapters.size - toFetch.size - heldBack
-        if (skipped > 0) log("skip $skipped already-downloaded chapter(s)")
         if (heldBack > 0) log("holding $heldBack chapter(s) past a listing preview")
 
         /* One listing of the folder, shared. `findFile` is a full
@@ -2451,7 +2449,7 @@ class DownloadEngine(
 
         val secs = (System.currentTimeMillis() - fetchStart) / 1000.0
         val avg = if (secs > 1 && saved.get() > 0) " Avg %.1f/s.".format(saved.get() / secs) else ""
-        val summary = "${saved.get()} saved, $skipped skipped, ${failed.size} failed.$avg"
+        val summary = "${saved.get()} saved, ${failed.size} failed.$avg"
         log((if (stopRequested) "Stopped — re-run to resume. " else "✓ Finished. ") + summary)
 
         /* record the site's chapter count + finished flag right here at
