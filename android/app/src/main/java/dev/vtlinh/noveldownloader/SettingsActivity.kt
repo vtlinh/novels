@@ -132,6 +132,12 @@ class SettingsActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(sb: SeekBar?) {}
         })
 
+        val downloadAllCheck = findViewById<CheckBox>(R.id.autoDownloadAllCheck)
+        downloadAllCheck.isChecked = StatusAutoCheck.downloadAll(this)
+        downloadAllCheck.setOnCheckedChangeListener { _, checked ->
+            StatusAutoCheck.setDownloadAll(this, checked)
+        }
+
         /* keep the reader's screen on while TTS reads aloud (off by default) */
         val keepAwakeCheck = findViewById<CheckBox>(R.id.keepAwakeCheck)
         keepAwakeCheck.isChecked = prefs.getBoolean("keepAwake", false)
@@ -163,6 +169,14 @@ class SettingsActivity : AppCompatActivity() {
         bindHelp(
             R.id.statusCheckHelp, "Automatic status check",
             "How often the app looks for new chapters in your novels.",
+        )
+        bindHelp(
+            R.id.autoDownloadAllHelp, "Download new chapters of every novel",
+            "When the app checks for new chapters, it also downloads every chapter " +
+                "your novels are missing, each novel as soon as it has been checked.\n\n" +
+                "When this is off, only novels with their own auto-download turned on " +
+                "are downloaded. Novels you set to translate are translated as they " +
+                "download, which costs money.",
         )
         bindHelp(
             R.id.keepAwakeHelp, "Keep screen awake",
