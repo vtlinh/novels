@@ -37,6 +37,8 @@ object Standardebooks : Site {
 
     override val hosts = listOf("standardebooks.org")
 
+    override val blurb = "Free classic books, carefully proofread"
+
     override val paginates = false
 
     override val publishesUnfinished = false

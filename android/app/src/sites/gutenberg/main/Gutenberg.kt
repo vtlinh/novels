@@ -48,6 +48,8 @@ object Gutenberg : Site {
 
     override val hosts = listOf("www.gutenberg.org")
 
+    override val blurb = "Tens of thousands of free classic books"
+
     override val paginates = false
 
     override val publishesUnfinished = false

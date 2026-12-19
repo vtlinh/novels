@@ -39,6 +39,8 @@ object Vivutruyen2 : Site {
 
     override val hosts = listOf("vivutruyen2.net")
 
+    override val blurb = "Vietnamese short stories, a few chapters each"
+
     /* No novel on this host paginates its chapter list — the whole catalogue
        tops out around eight chapters and every captured page lists all of
        them on the novel page itself. */
