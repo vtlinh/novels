@@ -211,10 +211,25 @@ object NovelCheck {
         val started: Int,
     )
 
-    /* Visit every target, up to three at a time, then queue auto-downloads
-       for novels whose setting says to fetch what the check found. Same
-       rules the Library's Check button used inline — extracted so the
-       foreground auto-check cannot drift. */
+    /* Visit every target, up to three at a time, and queue a download for
+       each novel whose setting says to fetch what is missing — the moment
+       its own check ends, not after the whole sweep: a sweep over a slow or
+       rate-limited site runs for many minutes, and nothing was downloading
+       meanwhile.
+
+       Novels set to download (their own box or the app-wide switch) that
+       are already known to be missing chapters are checked FIRST, so their
+       downloads start before the rest of the library is asked about new
+       chapters. They are still checked rather than queued blind: the check
+       is what moves a novel to its site's other host when the recorded one
+       stops answering, and what refuses to act on a listing with a hole in
+       it.
+
+       Starting a download mid-sweep is safe because the sweep visits each
+       novel once: the check that renames and dedupes a novel's files has
+       already finished with it, and every later turn asks again whether a
+       novel is busy before touching it. The download and the checks still
+       share each site's pace, so this adds no requests per second. */
     suspend fun sweep(
         context: Context,
         engine: DownloadEngine,
@@ -224,16 +239,15 @@ object NovelCheck {
         onProgress: suspend (done: Int, total: Int) -> Unit = { _, _ -> },
     ): SweepResult {
         if (targets.isEmpty()) return SweepResult(0, emptyList(), 0)
+        val all = StatusAutoCheck.downloadAll(context)
+        val ordered = targets.sortedByDescending { (all || it.rec.autoDownload) && it.rec.total > it.local }
         val done = AtomicInteger(0)
-        /* Collected rather than started on the spot: this runs three wide
-           and a download started mid-sweep gets its files renamed and
-           deduped out from under the write by the very sweep that started
-           it. They go to the queue once every novel has been asked. */
+        val started = AtomicInteger(0)
         val fetch = java.util.Collections.synchronizedList(ArrayList<String>())
         withContext(Dispatchers.IO) {
             coroutineScope {
                 val sem = Semaphore(3)
-                for (row in targets) {
+                for (row in ordered) {
                     launch {
                         sem.withPermit {
                             /* The busy test at snapshot time is not enough:
@@ -242,37 +256,46 @@ object NovelCheck {
                                files renamed and deduped out from under the
                                write. Ask again when this novel's turn
                                actually comes. */
-                            if (DownloadService.isBusy(Ownership.normKey(row.rec.slug))) {
-                                done.incrementAndGet()
-                                return@withPermit
+                            val res = if (DownloadService.isBusy(Ownership.normKey(row.rec.slug))) null
+                            else one(engine, store, folder, row.rec, row.display, row.local)
+                            if (res != null && res.missing > 0) {
+                                if (wantsDownload(context, store, folder, row)) {
+                                    fetch.add(res.url)
+                                    if (startDownload(context, res.url)) {
+                                        started.incrementAndGet()
+                                        DownloadService.appendLog(
+                                            "↓ ${row.display}: downloading ${res.missing} missing chapter(s)",
+                                        )
+                                    }
+                                } else {
+                                    /* said, not silent: the Library shows the
+                                       gap, and Logs is where the reader looks
+                                       for why nothing fetched it */
+                                    DownloadService.appendLog(
+                                        "${row.display}: ${res.missing} chapter(s) missing — turn on" +
+                                            " auto-download for it or in Settings," +
+                                            " or use Download in the Library",
+                                    )
+                                }
                             }
-                            val res = one(
-                                engine, store, folder, row.rec, row.display, row.local,
-                            )
-                            /* the setting as it is NOW, not as it was when
-                               the sweep snapshotted its targets — the busy
-                               test got a re-ask for the same reason, and a
-                               sweep runs for minutes: un-ticking
-                               auto-download mid-sweep must stick, because
-                               with translation pinned on it is money */
-                            if (res != null && res.missing > 0 &&
-                                try {
-                                    store.novel(folder, row.rec.slug)?.autoDownload == true
-                                } catch (e: Exception) { false }
-                            ) {
-                                fetch.add(res.url)
-                            }
-                            val n = done.incrementAndGet()
-                            onProgress(n, targets.size)
+                            onProgress(done.incrementAndGet(), targets.size)
                         }
                     }
                 }
             }
         }
-        val urls = fetch.toList()
-        val started = urls.count { startDownload(context, it) }
-        return SweepResult(targets.size, urls, started)
+        return SweepResult(targets.size, fetch.toList(), started.get())
     }
+
+    /* The settings as they are NOW, not as they were when the sweep
+       snapshotted its targets — the busy test got a re-ask for the same
+       reason, and a sweep runs for minutes: un-ticking auto-download mid-sweep
+       must stick, because with translation pinned on it is money. Either the
+       app-wide switch or the novel's own box is enough. */
+    private fun wantsDownload(context: Context, store: DownloadStore, folder: String, row: Target): Boolean =
+        StatusAutoCheck.downloadAll(context) || try {
+            store.novel(folder, row.rec.slug)?.autoDownload == true
+        } catch (e: Exception) { false }
 
     /* Queue this novel for download. The service lines it up behind whatever
        is already running, so calling this for several novels in a sweep just

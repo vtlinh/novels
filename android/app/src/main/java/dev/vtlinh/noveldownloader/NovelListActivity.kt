@@ -1389,7 +1389,7 @@ class NovelListActivity : AppCompatActivity() {
                 "Status checked (${result.asked} novel(s))." + when {
                     result.fetchUrls.isEmpty() -> ""
                     result.started == result.fetchUrls.size ->
-                        " Downloading ${result.started} with new chapters."
+                        " Downloading ${result.started} with missing chapters."
                     /* from the background the service start is refused — say
                        so rather than reporting downloads that never began */
                     else ->

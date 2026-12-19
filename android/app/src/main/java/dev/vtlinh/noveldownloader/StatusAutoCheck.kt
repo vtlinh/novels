@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object StatusAutoCheck {
 
     const val DAYS_KEY = "statusCheckDays"
+    private const val DOWNLOAD_ALL_KEY = "autoDownloadAll"
     private const val LAST_KEY = "lastStatusAutoCheck"
     private const val DAY_MS = 24L * 60 * 60 * 1000
 
@@ -24,6 +25,16 @@ object StatusAutoCheck {
 
     fun setDays(context: Context, days: Int) {
         prefs(context).edit().putInt(DAYS_KEY, days.coerceIn(0, 7)).apply()
+    }
+
+    /* "Download new chapters of every novel" — on, a check fetches whatever
+       it finds missing in ANY novel, as if each had its own auto-download
+       ticked; off, only the novels that do. */
+    fun downloadAll(context: Context): Boolean =
+        prefs(context).getBoolean(DOWNLOAD_ALL_KEY, false)
+
+    fun setDownloadAll(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(DOWNLOAD_ALL_KEY, on).apply()
     }
 
     /* Remember that a status sweep just ran (manual or automatic), so the
@@ -85,7 +96,7 @@ object StatusAutoCheck {
             "Automatic status check finished (${result.asked} novel(s))." + when {
                 result.fetchUrls.isEmpty() -> ""
                 result.started == result.fetchUrls.size ->
-                    " Downloading ${result.started} with new chapters."
+                    " Downloading ${result.started} with missing chapters."
                 else ->
                     " ${result.started} of ${result.fetchUrls.size} downloads started" +
                         " — the rest were refused; open the app and check again."

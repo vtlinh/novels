@@ -3,7 +3,8 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
-	Each site on the Browse page now says in a line what you will find there, and whether it is in English or Vietnamese
+	New setting under Automatic status check: download new chapters of every novel. Each novel downloads as soon as it is checked, novels already missing chapters go first. Logs says when a novel is left alone, and no longer counts chapters already downloaded
+1.51.5	Each site on the Browse page now says in a line what you will find there, and whether it is in English or Vietnamese
 1.51.4	The download page sits in the middle of a phone screen
 1.51.3	The download page now lives at novels.linh.vu
 1.51.2	After a site says it is getting too many requests, the download waits longer each time (up to an hour) and then speeds back up step by step, for every novel from that site together
