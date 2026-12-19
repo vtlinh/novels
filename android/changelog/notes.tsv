@@ -3,7 +3,7 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
-	Checking for new chapters downloads what is missing first, and starts each download as soon as that novel is checked
+	Checking for new chapters starts with novels already missing some, and downloads each novel as soon as it is checked
 1.51.4	The download page sits in the middle of a phone screen
 1.51.3	The download page now lives at novels.linh.vu
 1.51.2	After a site says it is getting too many requests, the download waits longer each time (up to an hour) and then speeds back up step by step, for every novel from that site together
