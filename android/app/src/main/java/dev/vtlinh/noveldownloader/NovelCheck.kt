@@ -270,8 +270,8 @@ object NovelCheck {
                                        gap, and Logs is where the reader looks
                                        for why nothing fetched it */
                                     DownloadService.appendLog(
-                                        "${row.display}: ${res.missing} chapter(s) not downloaded" +
-                                            " — auto-download is off for this novel",
+                                        "${row.display}: ${res.missing} chapter(s) missing — turn on" +
+                                            " auto-download, or use Download in the Library",
                                     )
                                 }
                             }
