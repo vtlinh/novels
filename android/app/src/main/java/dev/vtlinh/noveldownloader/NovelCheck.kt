@@ -217,13 +217,12 @@ object NovelCheck {
        rate-limited site runs for many minutes, and nothing was downloading
        meanwhile.
 
-       Novels already known to be missing chapters are checked FIRST, so
-       their downloads start within moments of pressing Check, before the
-       rest of the library is asked about new chapters. They are still
+       Novels set to auto-download that are already known to be missing
+       chapters are checked FIRST, so their downloads start before the rest
+       of the library is asked about new chapters. They are still
        checked rather than queued blind: the check is what moves a novel to
        its site's other host when the recorded one stops answering, and what
-       refuses to act on a listing with a hole in it. Their check usually
-       reads only the end of the listing, so it costs little.
+       refuses to act on a listing with a hole in it.
 
        Starting a download mid-sweep is safe because the sweep visits each
        novel once: the check that renames and dedupes a novel's files has
@@ -239,7 +238,7 @@ object NovelCheck {
         onProgress: suspend (done: Int, total: Int) -> Unit = { _, _ -> },
     ): SweepResult {
         if (targets.isEmpty()) return SweepResult(0, emptyList(), 0)
-        val ordered = targets.sortedByDescending { it.rec.total > it.local }
+        val ordered = targets.sortedByDescending { it.rec.autoDownload && it.rec.total > it.local }
         val done = AtomicInteger(0)
         val started = AtomicInteger(0)
         val fetch = java.util.Collections.synchronizedList(ArrayList<String>())
@@ -257,12 +256,22 @@ object NovelCheck {
                                actually comes. */
                             val res = if (DownloadService.isBusy(Ownership.normKey(row.rec.slug))) null
                             else one(engine, store, folder, row.rec, row.display, row.local)
-                            if (res != null && res.missing > 0 && wantsDownload(store, folder, row)) {
-                                fetch.add(res.url)
-                                if (startDownload(context, res.url)) {
-                                    started.incrementAndGet()
+                            if (res != null && res.missing > 0) {
+                                if (wantsDownload(store, folder, row)) {
+                                    fetch.add(res.url)
+                                    if (startDownload(context, res.url)) {
+                                        started.incrementAndGet()
+                                        DownloadService.appendLog(
+                                            "↓ ${row.display}: downloading ${res.missing} missing chapter(s)",
+                                        )
+                                    }
+                                } else {
+                                    /* said, not silent: the Library shows the
+                                       gap, and Logs is where the reader looks
+                                       for why nothing fetched it */
                                     DownloadService.appendLog(
-                                        "↓ ${row.display}: downloading ${res.missing} missing chapter(s)",
+                                        "${row.display}: ${res.missing} chapter(s) not downloaded" +
+                                            " — auto-download is off for this novel",
                                     )
                                 }
                             }
