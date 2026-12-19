@@ -139,6 +139,13 @@ abstract class SiteContract {
         )
     }
 
+    /* The start screen prints it under the site's name: one short line. */
+    @Test
+    fun `it describes itself in one short line`() {
+        assertTrue("${site.name}: blank blurb", site.blurb.isNotBlank())
+        assertTrue("${site.name}: blurb runs past one line", site.blurb.length <= 60 && '\n' !in site.blurb)
+    }
+
     /* Letters and digits only — the key the app matches a novel's records
        by (Ownership.normKey). standardebooks' slug is a path of two or
        three segments, and a slug cannot hold the "/" between them. */

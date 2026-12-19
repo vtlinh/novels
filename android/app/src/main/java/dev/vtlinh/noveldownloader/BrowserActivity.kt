@@ -367,16 +367,24 @@ class BrowserActivity : AppCompatActivity() {
         val web = findViewById<WebView>(R.id.webview)
         val history = startScreenDomains()
         val list = findViewById<android.widget.ListView>(R.id.recentList)
+        /* each supported site carries a line saying what it offers; a
+           visited domain no site claims has none, and shows its name alone */
         list.adapter = object : android.widget.ArrayAdapter<String>(
-            this, android.R.layout.simple_list_item_1, history,
+            this, android.R.layout.simple_list_item_2, android.R.id.text1, history,
         ) {
             override fun getView(
                 position: Int,
                 convertView: android.view.View?,
                 parent: android.view.ViewGroup,
             ): android.view.View {
-                val v = super.getView(position, convertView, parent) as android.widget.TextView
-                v.setTextColor(getColor(R.color.fg))
+                val v = super.getView(position, convertView, parent)
+                v.findViewById<android.widget.TextView>(android.R.id.text1).setTextColor(getColor(R.color.fg))
+                val blurb = Sites.forUrl("https://${history[position]}/")?.blurb
+                v.findViewById<android.widget.TextView>(android.R.id.text2).apply {
+                    text = blurb
+                    visibility = if (blurb == null) View.GONE else View.VISIBLE
+                    setTextColor(getColor(R.color.muted))
+                }
                 return v
             }
         }

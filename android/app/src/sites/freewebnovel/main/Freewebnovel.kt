@@ -25,6 +25,8 @@ object Freewebnovel : Site {
 
     override val hosts = listOf("freewebnovel.com")
 
+    override val blurb = "Web novels in English, translated and original"
+
     private val urlRe = Regex("^https://(www\\.)?freewebnovel\\.com/", RegexOption.IGNORE_CASE)
 
     override fun matches(url: String) = urlRe.containsMatchIn(url.trim())

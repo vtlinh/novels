@@ -34,6 +34,8 @@ object Bdebooks : Site {
 
     override val hosts = listOf("bdebooks.com")
 
+    override val blurb = "Free ebooks, old and new, downloaded whole"
+
     override val servesFiles = true
 
     override val paginates = false

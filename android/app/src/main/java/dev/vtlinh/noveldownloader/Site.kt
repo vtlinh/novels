@@ -40,6 +40,11 @@ interface Site {
        answers to is the site's own business. */
     val hosts: List<String>
 
+    /* One short line under the site's name on the browser's start screen,
+       saying in the reader's words what they will find there. Required, so
+       a newly added site cannot appear on that screen unexplained. */
+    val blurb: String
+
     /* ---- urls ---- */
 
     /* any url of this site -> (the novel's listing base, its slug) */
