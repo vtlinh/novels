@@ -6,7 +6,8 @@
 <meta name="theme-color" content="#111418">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<title>Novel Downloader</title>
+<title>Novels</title>
+<meta name="description" content="The audio book you always wanted, free, forever.">
 <style>
   :root { --bg:#111418; --card:#1b2026; --fg:#e8eaed; --muted:#9aa0a6; --accent:#4f8cff; }
   * { box-sizing: border-box; margin: 0; }
@@ -36,13 +37,13 @@
 <body>
 <main>
   <img class="logo" src="icon-192.png" alt="">
-  <h1>Novel Downloader</h1>
-  <p class="sub">Download web novels to your phone, chapter by chapter — with browsing, resume, and Claude-powered English translation built in.</p>
+  <h1>Novels</h1>
+  <p class="sub">The audio book you always wanted, free, forever.</p>
   <!-- served from this same domain (the Pages workflow bundles the signed APK
        next to this page), so the tap downloads the file directly instead of
        bouncing through a github.com release redirect -->
-  <a class="download" id="dl" href="novel-downloader.apk" download="novel-downloader.apk">Download for Android</a>
-  <p class="note" id="ver">The app checks for updates and upgrades itself.</p>
+  <a class="download" id="dl" href="novel-downloader.apk" download="novels.apk">Download for Android</a>
+  <p class="note">The app checks for updates and upgrades itself.</p>
 </main>
 <script>
   /* this page replaced an installable web app — clean up its old service
@@ -51,17 +52,6 @@
     navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister()));
   }
   if (window.caches) { caches.keys().then(ks => ks.forEach(k => caches.delete(k))); }
-
-  /* show which build the bundled APK is */
-  fetch("version.json", { cache: "no-store" })
-    .then(r => r.ok ? r.json() : null)
-    .then(v => {
-      if (v && v.versionName) {
-        document.getElementById("ver").textContent =
-          "v" + v.versionName + " — the app checks for updates and upgrades itself.";
-      }
-    })
-    .catch(() => {});
 
   /* if the bundle is missing (first deploy, or a release that never
      published), fall back to downloading from the GitHub release */

@@ -19,18 +19,14 @@ never cost its user. Everything below is how work here keeps to that.
   those are unavailable to the app too. A challenge is reported as a 409 rather
   than returned as if it were the page; `worker-render.js` (Browser Rendering,
   paid plan) is the fallback if a whole site ever starts refusing.
-- **Pages has two rival deploy paths.** The repo's Pages SOURCE setting has
-  been "Deploy from a branch" since July: GitHub's legacy build deploys the
-  raw repo tree on every push to main (399 runs and counting), clobbering
-  pages.yml's artifact — no bundled APK, worker.js served to the world. It
-  went unseen for weeks because the artifact always re-landed on top via
-  pages.yml's workflow_run trigger — until auto-merge's arrival (2026-08-01)
-  killed that trigger: GITHUB_TOKEN-dispatched publish runs don't cascade
-  workflow_run events (measured — zero firings since). The workflows now
-  re-land the artifact by explicit dispatch (android.yml after each publish,
-  auto-merge for publish-less merges), but the real fix only the owner can
-  make: **Settings → Pages → Source = "GitHub Actions"**, which stops the
-  legacy builds altogether. No API the workflows can reach can flip it.
+- **Pages deploys only through `pages.yml`** (Settings → Pages → Source =
+  "GitHub Actions", flipped 2026-12-19) and serves at **novels.linh.vu**: a
+  DNS-only CNAME to `vtlinh.github.io` in Cloudflare, with the custom domain
+  and Enforce HTTPS set in the repo's Pages settings, not by a `CNAME` file
+  (an Actions deploy ignores one). Before the flip, GitHub's legacy branch
+  build deployed the raw repo tree on every push to main, clobbering the
+  artifact; the explicit `pages.yml` dispatches in android.yml and
+  auto-merge were added to re-land it and are now merely redundant.
 - The app fetches novel sites directly (no proxy/CORS). The
   `.github/workflows/android.yml` action builds a signed release APK on every
   push touching `android/` and, on `main`, publishes it (plus `version.json`)
