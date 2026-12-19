@@ -139,11 +139,16 @@ abstract class SiteContract {
         )
     }
 
-    /* The start screen prints it under the site's name: one short line. */
+    /* The start screen prints it under the site's name, on one line beside
+       the language chip and cut off past its end. About 45 characters is
+       what fits across a phone held upright. */
     @Test
     fun `it describes itself in one short line`() {
         assertTrue("${site.name}: blank blurb", site.blurb.isNotBlank())
-        assertTrue("${site.name}: blurb runs past one line", site.blurb.length <= 60 && '\n' !in site.blurb)
+        assertTrue(
+            "${site.name}: blurb is over 45 characters, too long for one line",
+            site.blurb.length <= 45 && '\n' !in site.blurb,
+        )
     }
 
     /* Letters and digits only — the key the app matches a novel's records

@@ -367,10 +367,10 @@ class BrowserActivity : AppCompatActivity() {
         val web = findViewById<WebView>(R.id.webview)
         val history = startScreenDomains()
         val list = findViewById<android.widget.ListView>(R.id.recentList)
-        /* each supported site carries a line saying what it offers; a
-           visited domain no site claims has none, and shows its name alone */
+        /* a supported site shows what it offers and the language it
+           publishes in; a visited domain no site claims shows its name alone */
         list.adapter = object : android.widget.ArrayAdapter<String>(
-            this, android.R.layout.simple_list_item_2, android.R.id.text1, history,
+            this, R.layout.item_site, R.id.siteName, history,
         ) {
             override fun getView(
                 position: Int,
@@ -378,12 +378,15 @@ class BrowserActivity : AppCompatActivity() {
                 parent: android.view.ViewGroup,
             ): android.view.View {
                 val v = super.getView(position, convertView, parent)
-                v.findViewById<android.widget.TextView>(android.R.id.text1).setTextColor(getColor(R.color.fg))
-                val blurb = Sites.forUrl("https://${history[position]}/")?.blurb
-                v.findViewById<android.widget.TextView>(android.R.id.text2).apply {
-                    text = blurb
-                    visibility = if (blurb == null) View.GONE else View.VISIBLE
-                    setTextColor(getColor(R.color.muted))
+                val site = Sites.forUrl("https://${history[position]}/")
+                val shown = if (site == null) View.GONE else View.VISIBLE
+                v.findViewById<android.widget.TextView>(R.id.siteBlurb).apply {
+                    text = site?.blurb
+                    visibility = shown
+                }
+                v.findViewById<android.widget.TextView>(R.id.siteLanguage).apply {
+                    text = if (site?.english == true) "EN" else "VN"
+                    visibility = shown
                 }
                 return v
             }
