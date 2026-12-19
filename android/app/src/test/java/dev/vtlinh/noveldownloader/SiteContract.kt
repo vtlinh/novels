@@ -140,8 +140,8 @@ abstract class SiteContract {
     }
 
     /* The start screen prints it under the site's name, on one line beside
-       the language chip and cut off past its end. About 45 characters is
-       what fits across a phone held upright. */
+       the language chip and cut off past its end. 45 characters is an
+       estimate of what fits on a phone held upright, not a measurement. */
     @Test
     fun `it describes itself in one short line`() {
         assertTrue("${site.name}: blank blurb", site.blurb.isNotBlank())

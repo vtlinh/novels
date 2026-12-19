@@ -18,7 +18,7 @@ object Novelfull : Site {
        does not rather than being a mirror of it */
     override val hosts = listOf("novelfull.com", "novelfull.net")
 
-    override val blurb = "Chinese and Korean web novels in English"
+    override val blurb = "Translated Chinese and Korean web novels"
 
     /* .com and .net serve the same application — same #list-chapter, same
        /slug/chapter-name.html links, same ?page=N pagination — and .net
