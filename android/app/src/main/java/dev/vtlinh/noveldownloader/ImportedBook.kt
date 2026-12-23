@@ -1212,7 +1212,7 @@ object ImportedBook {
                             overprint.moved(newLine = !sameLine)
                             val before = sb.length
                             if (!sameLine) newline() else if (kotlin.math.abs(tx) >= 12.0) space()
-                            overprint.start(gap = sb.length - before)
+                            overprint.start(afterGap = sb.length > before)
                         }
                     }
                 }
@@ -1286,23 +1286,23 @@ object ImportedBook {
 
     /* Shadowed and outlined lettering is the same words printed several
        times, each a hair's breadth from the last, and read as they come they
-       repeat: "Converted to Converted to Converted to". Only the last print
-       is kept. The prints do not all stop at the same letter, so what the
-       last one added past the first is what the next piece of the line
+       repeat: "Converted to Converted to Converted to". Only the fullest
+       print is kept. The prints do not all stop at the same letter, so what
+       the kept one has past the shortest is what the next piece of the line
        starts with, and is taken off there. */
     private class Overprint(private val sb: StringBuilder) {
         private var pieceAt = 0
+        /* where the newest print starts; the kept one is before it */
         private var printAt = 0
-        private var gapBefore = 0
-        private var first: String? = null
-        private var added = ""
+        private var shortest: String? = null
+        private var overhang = ""
         private var carried = ""
 
-        /* a piece of text starts where the buffer now ends, `gap` characters
-           of it put there to set the piece apart */
-        fun start(gap: Int = 0) {
+        /* A piece of text starts where the buffer now ends. After a word gap
+           it is a word of its own, whatever it starts with. */
+        fun start(afterGap: Boolean = false) {
             pieceAt = sb.length
-            gapBefore = gap
+            if (afterGap) carried = ""
         }
 
         /* the same spot is about to be printed over */
@@ -1310,7 +1310,7 @@ object ImportedBook {
             settle()
             val text = sb.substring(minOf(pieceAt, sb.length))
             if (text.isBlank()) return
-            if (first == null) first = text
+            if (shortest == null) shortest = text
             printAt = sb.length
         }
 
@@ -1318,38 +1318,43 @@ object ImportedBook {
         fun moved(newLine: Boolean) {
             settle()
             if (carried.isNotEmpty() && sb.startsWith(carried, pieceAt)) {
-                sb.delete(pieceAt - gapBefore, pieceAt + carried.length)
+                sb.delete(pieceAt, pieceAt + carried.length)
             }
-            carried = if (newLine) "" else added
-            added = ""
-            first = null
+            carried = if (newLine) "" else overhang
+            overhang = ""
+            shortest = null
         }
 
         private fun settle() {
-            val before = first ?: return
+            val short = shortest ?: return
+            val kept = sb.substring(pieceAt, printAt)
             val now = sb.substring(printAt)
             if (now.isEmpty()) return
-            if (!samePrint(before, now)) {
+            if (!samePrint(kept, now)) {
                 /* other words: both stay, and nothing later reaches back past them */
                 pieceAt = printAt
-                gapBefore = 0
-                first = null
-                added = ""
+                shortest = null
+                overhang = ""
                 return
             }
-            sb.delete(pieceAt, printAt)
+            val laterStays = markOf(now).length >= markOf(kept).length
+            if (laterStays) sb.delete(pieceAt, printAt) else sb.setLength(printAt)
             printAt = sb.length
-            added = now.substring(now.commonPrefixWith(before).length)
+            val least = if (markOf(now).length < markOf(short).length) now else short
+            shortest = least
+            val fullest = if (laterStays) now else kept
+            overhang = fullest.substring(fullest.commonPrefixWith(least).length)
         }
 
         /* One print can run on past the other, but only past its end. A
            single mark can also be doubled within a print ("--" for a "-"). */
         private fun samePrint(a: String, b: String): Boolean {
-            fun letters(s: String) = s.trim().let { t -> if (t.all { it == t[0] }) t.take(1) else t }
-            val x = letters(a)
-            val y = letters(b)
+            val x = markOf(a)
+            val y = markOf(b)
             return x.isNotEmpty() && y.isNotEmpty() && (x.startsWith(y) || y.startsWith(x))
         }
+
+        private fun markOf(s: String) = s.trim().let { t -> if (t.all { it == t[0] }) t.take(1) else t }
     }
 
     private fun readLiteral(data: ByteArray, start: Int): Pair<String, Int> {

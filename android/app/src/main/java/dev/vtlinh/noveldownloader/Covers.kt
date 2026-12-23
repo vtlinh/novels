@@ -53,9 +53,10 @@ object Covers {
         } catch (e: Exception) { null }
     }
 
+    /* At most cover size. The picture handed in is used up. */
     fun shrink(bmp: Bitmap): Bitmap {
         val (w, h) = fitInside(bmp.width, bmp.height, MAX_SIDE)
-        return Bitmap.createScaledBitmap(bmp, w, h, true)
+        return Bitmap.createScaledBitmap(bmp, w, h, true).also { if (it !== bmp) bmp.recycle() }
     }
 
     /* Width and height scaled down, never up, so neither passes maxSide. */
