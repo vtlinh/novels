@@ -73,7 +73,7 @@ class ReaderActivity : AppCompatActivity() {
             val plan = ReaderStack.plan(
                 readers.map {
                     val slug = it.intent.getStringExtra("slug")
-                    ReaderStack.Open(slug, it.holdsTts && slug != gone)
+                    ReaderStack.Open(slug, it.holdsTts && (gone == null || slug != gone))
                 },
                 intent.getStringExtra("slug"),
             )
@@ -1125,6 +1125,13 @@ class ReaderActivity : AppCompatActivity() {
        list isn't loaded yet) → full rebuild via recreate. */
     override fun onNewIntent(newIntent: android.content.Intent) {
         super.onNewIntent(newIntent)
+        /* Two quick taps on different novels: the second finds this reader
+           already on top. Give that novel a reader of its own rather than
+           rebuild the one being read aloud into it. */
+        if (holdsTts && newIntent.getStringExtra("slug") != intent.getStringExtra("slug")) {
+            startActivity(android.content.Intent(newIntent).setFlags(0))
+            return
+        }
         /* A save rewrites the file; jumping within the already-loaded buffer
            would keep showing the old text. Rebuild. */
         if (newIntent.getBooleanExtra(Documents.EXTRA_DOCUMENT, false) || asDocument()) {
