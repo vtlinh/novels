@@ -535,6 +535,9 @@ class NovelListActivity : AppCompatActivity() {
         try {
             val recs = store.novels(folder)
             val known = recs.associateBy { store.getTitle(folder, it.slug) ?: Extractor.sanitize(it.title) }
+            /* a book renamed by the reader keeps its folder, whose name then
+               says nothing about the title */
+            val knownByDir = recs.associateBy { store.dirNameFor(folder, it.slug) }
             /* match by punctuation-insensitive key, so "Heaven s Path" folders
                find their "heavens-path" site slug (chapter index included) */
             val knownByNorm = HashMap<String, NovelRec>()
@@ -549,7 +552,7 @@ class NovelListActivity : AppCompatActivity() {
                 if (name.isEmpty() || Documents.isReservedDir(name)) continue
                 val slug = slugify(name)
                 if (slug.isEmpty()) continue
-                val rec = known[name] ?: knownByNorm[Ownership.normKey(slug)]
+                val rec = known[name] ?: knownByDir[name] ?: knownByNorm[Ownership.normKey(slug)]
                 if (rec != null) {
                     /* known novel: refresh its on-disk count once if unindexed */
                     if (store.chapterCount(folder, rec.slug) == 0 && rec.diskCount == 0) {
@@ -1205,6 +1208,7 @@ class NovelListActivity : AppCompatActivity() {
                that no longer exists and pushes the next one into a suffix */
             try { store.releaseFolderName(folder, slug) } catch (e: Exception) {}
             try { DownloadEngine.coverFile(this@NovelListActivity, slug).delete() } catch (e: Exception) {}
+            CoverPicks.delete(this@NovelListActivity, slug)
             withContext(Dispatchers.Main) { render() }
         }
     }

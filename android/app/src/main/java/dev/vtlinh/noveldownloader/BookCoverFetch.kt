@@ -1,6 +1,7 @@
 package dev.vtlinh.noveldownloader
 
 import android.content.Context
+import android.graphics.Bitmap
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -55,6 +56,21 @@ object BookCoverFetch {
             return false
         }
         return lookup(context, slug, dest, id)
+    }
+
+    /* A cover the reader picked. It replaces whatever is there; a search
+       only ever fills an empty place, so it cannot undo the choice. */
+    fun fromUser(context: Context, slug: String, cover: Bitmap): Boolean {
+        val jpeg = java.io.ByteArrayOutputStream()
+        if (!cover.compress(Bitmap.CompressFormat.JPEG, 90, jpeg)) return false
+        return write(DownloadEngine.coverFile(context, slug), jpeg.toByteArray(), onlyIfAbsent = false)
+    }
+
+    /* The book's title changed, so an earlier search that found nothing no
+       longer says anything. */
+    fun allowRetry(context: Context, slug: String) {
+        clearMiss(context, slug)
+        synchronized(lock) { tried.remove(slug) }
     }
 
     private fun lookup(context: Context, slug: String, dest: File, id: BookCover.Identity): Boolean {
@@ -135,6 +151,9 @@ object BookCoverFetch {
         return out.toByteArray()
     }
 
+    /* One at a time: a search finishing while the reader saves a cover
+       shares the .part name, and must see that the place is taken. */
+    @Synchronized
     private fun write(dest: File, bytes: ByteArray, onlyIfAbsent: Boolean): Boolean {
         try {
             if (onlyIfAbsent && dest.exists() && dest.length() > 0L) return false
