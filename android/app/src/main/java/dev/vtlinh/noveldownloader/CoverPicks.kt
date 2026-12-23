@@ -28,7 +28,8 @@ object CoverPicks {
             .filter { it.name.endsWith(".jpg") }.sortedBy { it.name }.map { Uri.fromFile(it) }
 
     fun delete(ctx: Context, slug: String) {
-        dir(ctx, slug).deleteRecursively()
+        /* a blank name would be every book's folder */
+        if (slug.isNotBlank()) dir(ctx, slug).deleteRecursively()
     }
 
     /* Replaces what an earlier file offered. False when this one has
@@ -43,27 +44,30 @@ object CoverPicks {
         fun keep(bmp: Bitmap) {
             out.mkdirs()
             val file = File(out, "%d-%02d.jpg".format(java.util.Locale.ROOT, stamp, saved))
-            file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-            saved++
+            val whole = try {
+                file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            } catch (e: java.io.IOException) { false }
+            if (whole) saved++ else file.delete()
         }
-        try {
-            drawPages(ctx, bytes, ::keep)
-        } catch (e: Exception) {
-            /* the system cannot draw this file; its pictures may still do */
-        }
-        try {
+        /* each on its own: a file the system cannot draw may still hold
+           pictures, and the other way round */
+        optional { drawPages(ctx, bytes, ::keep) }
+        optional {
             for (picture in ImportedBook.pdfPictures(bytes)) {
                 if (saved >= MAX_PICKS) break
                 decode(picture)?.let { keep(it); it.recycle() }
             }
-        } catch (e: java.io.IOException) {
-            /* out of room: offer what was saved */
-        } catch (e: OutOfMemoryError) {
-            /* a huge file; the pages drawn above are enough to choose from */
         }
         if (saved == 0) return false
         before.forEach { it.delete() }
         return true
+    }
+
+    /* Choices for a cover are an extra: the book is already in the library
+       when they are looked for, so no broken or huge file may turn that into
+       a failed import, whose retry would add the book twice. */
+    private inline fun optional(step: () -> Unit) {
+        try { step() } catch (e: Exception) {} catch (e: OutOfMemoryError) {}
     }
 
     private fun drawPages(ctx: Context, bytes: ByteArray, keep: (Bitmap) -> Unit) {
@@ -104,6 +108,6 @@ object CoverPicks {
         if (minOf(opts.outWidth, opts.outHeight) < MIN_SIDE) return null
         opts.inJustDecodeBounds = false
         opts.inSampleSize = maxOf(1, maxOf(opts.outWidth, opts.outHeight) / Covers.MAX_SIDE)
-        return BitmapFactory.decodeByteArray(picture, 0, picture.size, opts)
+        return BitmapFactory.decodeByteArray(picture, 0, picture.size, opts)?.let { Covers.shrink(it) }
     }
 }

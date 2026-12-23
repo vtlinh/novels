@@ -22,7 +22,7 @@ import kotlinx.coroutines.withContext
 
 /* Cover, title and description of a book added from the phone. Many PDFs
    carry none of the three, and there is no site to read them from. X
-   discards; Save writes all of it and answers RESULT_OK. Only the library
+   discards; Save writes all of it, and RESULT_OK says it was tried. Only the library
    record and the cover file change: the book's folder keeps its name, so
    its chapters and the reading spot stay where they are. */
 class BookEditActivity : AppCompatActivity() {
@@ -211,6 +211,9 @@ class BookEditActivity : AppCompatActivity() {
         val description = descriptionInput.text.toString().trim()
         val cover = picked
         saving = true
+        /* now, not at the end: leaving mid-save does not undo it, and the
+           book page has to look again either way */
+        setResult(RESULT_OK)
         refreshButtons()
         lifecycleScope.launch {
             val saved = withContext(Dispatchers.IO) {
@@ -228,7 +231,6 @@ class BookEditActivity : AppCompatActivity() {
             }
             /* a better title may find the cover the old one could not */
             if (title != rec.title) BookCoverFetch.allowRetry(this@BookEditActivity, rec.slug)
-            setResult(RESULT_OK)
             finish()
         }
     }

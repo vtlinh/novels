@@ -195,6 +195,26 @@ class ImportedBookTest {
         assertTrue(book.chapters.single().text.startsWith("no no\nno\nRain"))
     }
 
+    /* Losing a word is worse than reading one twice. */
+    @Test
+    fun `different words a hair apart all stay`() {
+        fun read(ops: String) = ImportedBook.read("x.pdf", pdfPage("/F1 10 Tf $ops 0 -14 Td ($PROSE) Tj", emptyList()))
+            .chapters.single().text.lineSequence().first()
+        assertEquals("HelloHi", read("(Hello) Tj 0.2 0 Td (Hi) Tj"))
+        assertEquals(
+            "The quick brownfox jumpsThe lazy dog",
+            read("(The quick brown) Tj 0.02 0 Td (fox jumps) Tj 0.02 0 Td (The lazy dog) Tj"),
+        )
+        assertEquals("Tomb Next", read("(Tom) Tj 0.2 0 Td (Tomb) Tj 30 0 Td (Next) Tj"))
+    }
+
+    @Test
+    fun `the mask of a see-through picture is not a picture`() {
+        val shown = imageObj(5, jpeg(48)).replace("/Width 1", "/SMask 6 0 R /Width 1")
+        val pdf = ("%PDF-1.4\n" + shown + imageObj(6, jpeg(64))).toByteArray(Charsets.ISO_8859_1)
+        assertEquals(listOf(48), ImportedBook.pdfPictures(pdf).map { it.size }.toList())
+    }
+
     /* The same PDF keeps each page's pictures in an object the page only
        points at, and its map as numbers into a table of colours. */
     @Test

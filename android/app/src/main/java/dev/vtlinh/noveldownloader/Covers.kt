@@ -43,7 +43,7 @@ object Covers {
        Null when it cannot be opened. */
     fun decodePicked(ctx: Context, uri: Uri): Bitmap? {
         /* before Android 9 a photo taken sideways stays sideways */
-        if (Build.VERSION.SDK_INT < 28) return ChapterImages.thumb(ctx, uri, MAX_SIDE)
+        if (Build.VERSION.SDK_INT < 28) return ChapterImages.thumb(ctx, uri, MAX_SIDE)?.let { shrink(it) }
         return try {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri)) { decoder, info, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -51,6 +51,11 @@ object Covers {
                 decoder.setTargetSize(w, h)
             }
         } catch (e: Exception) { null }
+    }
+
+    fun shrink(bmp: Bitmap): Bitmap {
+        val (w, h) = fitInside(bmp.width, bmp.height, MAX_SIDE)
+        return Bitmap.createScaledBitmap(bmp, w, h, true)
     }
 
     /* Width and height scaled down, never up, so neither passes maxSide. */

@@ -870,7 +870,7 @@ object ImportedBook {
 
     private fun pageImages(page: PdfObj, byId: Map<Int, PdfObj>): List<Fig> {
         /* a page may only point at its list of pictures */
-        val resources = PDF_RESOURCES_REF.find(page.dict)?.let { byId[it.groupValues[1].toInt()]?.dict }
+        val resources = PDF_RESOURCES_REF.find(page.dict)?.let { byId[it.groupValues[1].toIntOrNull()]?.dict }
         val m = PDF_XOBJECT.find(resources ?: page.dict)
             ?: return emptyList()
         val out = ArrayList<Fig>()
@@ -890,8 +890,10 @@ object ImportedBook {
     internal fun pdfPictures(bytes: ByteArray): Sequence<ByteArray> {
         val objs = pdfObjects(bytes)
         val byId = objs.associateBy { it.id }
+        /* what makes another picture see-through, not a picture itself */
+        val masks = objs.flatMap { o -> PDF_MASK_REF.findAll(o.dict).map { it.groupValues[1].toIntOrNull() } }.toSet()
         return objs.asSequence()
-            .filter { PDF_SUBTYPE_IMAGE.containsMatchIn(it.dict) }
+            .filter { PDF_SUBTYPE_IMAGE.containsMatchIn(it.dict) && it.id !in masks }
             .mapNotNull { rasterOf(it, byId) }
             .distinctBy { it.contentHashCode() }
     }
@@ -925,7 +927,7 @@ object ImportedBook {
         if (w !in 1..4000 || h !in 1..4000) return null
         val bits = Regex("/BitsPerComponent\\s+(\\d+)").find(dict)?.groupValues?.get(1)?.toIntOrNull() ?: 8
         if (bits != 8) return null
-        val space = PDF_COLORSPACE_REF.find(dict)?.let { byId[it.groupValues[1].toInt()]?.dict } ?: dict
+        val space = PDF_COLORSPACE_REF.find(dict)?.let { byId[it.groupValues[1].toIntOrNull()]?.dict } ?: dict
         val palette = if (space.contains("/Indexed")) paletteOf(space, byId) ?: return null else null
         val cs = when {
             palette != null -> 1
@@ -953,7 +955,7 @@ object ImportedBook {
     private fun paletteOf(space: String, byId: Map<Int, PdfObj>): ByteArray? {
         val m = PDF_INDEXED.find(space) ?: return null
         val size = ((m.groupValues[1].toIntOrNull() ?: return null) + 1) * 3
-        val table = byId[m.groupValues[2].toInt()] ?: return null
+        val table = byId[m.groupValues[2].toIntOrNull()] ?: return null
         val colours = decodeStream(table.dict, table.stream ?: return null) ?: return null
         return colours.takeIf { size in 3..768 && it.size == size }
     }
@@ -1207,10 +1209,10 @@ object ImportedBook {
                         if (sameLine && (tx != 0.0 || ty != 0.0) && kotlin.math.abs(tx) <= still) {
                             overprint.again()
                         } else {
-                            val overlaps = overprint.moved(newLine = !sameLine)
-                            if (!sameLine) newline()
-                            else if (!overlaps && kotlin.math.abs(tx) >= 12.0) space()
-                            overprint.start()
+                            overprint.moved(newLine = !sameLine)
+                            val before = sb.length
+                            if (!sameLine) newline() else if (kotlin.math.abs(tx) >= 12.0) space()
+                            overprint.start(gap = sb.length - before)
                         }
                     }
                 }
@@ -1291,13 +1293,16 @@ object ImportedBook {
     private class Overprint(private val sb: StringBuilder) {
         private var pieceAt = 0
         private var printAt = 0
+        private var gapBefore = 0
         private var first: String? = null
         private var added = ""
         private var carried = ""
 
-        /* a piece of text starts where the buffer now ends */
-        fun start() {
+        /* a piece of text starts where the buffer now ends, `gap` characters
+           of it put there to set the piece apart */
+        fun start(gap: Int = 0) {
             pieceAt = sb.length
+            gapBefore = gap
         }
 
         /* the same spot is about to be printed over */
@@ -1309,27 +1314,41 @@ object ImportedBook {
             printAt = sb.length
         }
 
-        /* The next text goes somewhere else. True when it picks up inside
-           what was just printed over. */
-        fun moved(newLine: Boolean): Boolean {
+        /* the next text goes somewhere else */
+        fun moved(newLine: Boolean) {
             settle()
             if (carried.isNotEmpty() && sb.startsWith(carried, pieceAt)) {
-                sb.delete(pieceAt, pieceAt + carried.length)
+                sb.delete(pieceAt - gapBefore, pieceAt + carried.length)
             }
             carried = if (newLine) "" else added
             added = ""
             first = null
-            return carried.isNotEmpty()
         }
 
         private fun settle() {
             val before = first ?: return
             val now = sb.substring(printAt)
-            /* a different word in the same spot is not a second print */
-            if (now.isEmpty() || now[0] != sb[pieceAt]) return
+            if (now.isEmpty()) return
+            if (!samePrint(before, now)) {
+                /* other words: both stay, and nothing later reaches back past them */
+                pieceAt = printAt
+                gapBefore = 0
+                first = null
+                added = ""
+                return
+            }
             sb.delete(pieceAt, printAt)
             printAt = sb.length
             added = now.substring(now.commonPrefixWith(before).length)
+        }
+
+        /* One print can run on past the other, but only past its end. A
+           single mark can also be doubled within a print ("--" for a "-"). */
+        private fun samePrint(a: String, b: String): Boolean {
+            fun letters(s: String) = s.trim().let { t -> if (t.all { it == t[0] }) t.take(1) else t }
+            val x = letters(a)
+            val y = letters(b)
+            return x.isNotEmpty() && y.isNotEmpty() && (x.startsWith(y) || y.startsWith(x))
         }
     }
 
@@ -2122,6 +2141,7 @@ object ImportedBook {
     private val PDF_COLORSPACE_REF = Regex("/ColorSpace\\s+(\\d+)\\s+\\d+\\s+R")
     /* [/Indexed base last-index colours], the colours in a stream */
     private val PDF_INDEXED = Regex("/Indexed\\b.*?\\s(\\d+)\\s+(\\d+)\\s+\\d+\\s+R\\s*]", RegexOption.DOT_MATCHES_ALL)
+    private val PDF_MASK_REF = Regex("/S?Mask\\s+(\\d+)\\s+\\d+\\s+R")
     private val PDF_SUBTYPE_IMAGE = Regex("/Subtype\\s*/Image\\b")
     private val PDF_FILTER = Regex("/Filter\\s*(\\[.*?]|/\\w+)")
     private val PDF_NAME = Regex("/([A-Za-z0-9]+)")
