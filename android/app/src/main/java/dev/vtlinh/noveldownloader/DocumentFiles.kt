@@ -9,13 +9,13 @@ import android.provider.DocumentsContract
 /* SAF I/O for the documents folder. The naming rules live in Documents. */
 object DocumentFiles {
 
-    fun openReader(ctx: Context, title: String, plainName: String, edited: Boolean = false) {
+    fun openReader(ctx: Context, title: String, plainName: String, replaced: String? = null) {
         ReaderActivity.open(
             ctx,
             Intent(ctx, ReaderActivity::class.java)
                 .putExtra(Documents.EXTRA_DOCUMENT, true)
                 .putExtra(Documents.EXTRA_FILE, plainName)
-                .putExtra(Documents.EXTRA_EDITED, edited)
+                .apply { replaced?.let { putExtra(Documents.EXTRA_REPLACED, it) } }
                 .putExtra("dir", Documents.DIR)
                 .putExtra("title", title)
                 .putExtra("start", plainName)

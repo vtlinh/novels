@@ -66,19 +66,23 @@ class ReaderActivity : AppCompatActivity() {
            or document; which instance shows it is decided here, so a novel
            being read aloud is never rebuilt into a different one. */
         fun open(ctx: android.content.Context, intent: android.content.Intent) {
-            val open = live.filter { !it.isFinishing }
+            val readers = live.filter { !it.isFinishing }
+            /* A document just saved under a new title: its old reader has
+               nothing left to go on reading. */
+            val gone = intent.getStringExtra(Documents.EXTRA_REPLACED)?.let { Documents.slug(it) }
             val plan = ReaderStack.plan(
-                open.map { ReaderStack.Open(it.intent.getStringExtra("slug"), it.holdsTts) },
+                readers.map {
+                    val slug = it.intent.getStringExtra("slug")
+                    ReaderStack.Open(slug, it.holdsTts && slug != gone)
+                },
                 intent.getStringExtra("slug"),
             )
-            for (i in plan.close) open[i].finish()
-            if (plan.reuse) {
-                /* the live reader comes forward and gets onNewIntent */
-                intent.addFlags(
-                    android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP,
-                )
-            }
+            for (i in plan.close) readers[i].finish()
+            /* the live reader comes forward and gets onNewIntent */
+            if (plan.reuse) intent.addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            /* a double tap's second launch lands on the reader the first one
+               is still starting, which `live` does not know yet */
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
             ctx.startActivity(intent)
         }
 
@@ -597,13 +601,13 @@ class ReaderActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         live.add(this)
-        claimTtsIfFree()
         setContentView(R.layout.activity_reader)
         val dirName = intent.getStringExtra("dir") ?: return finish()
         val novelTitle = intent.getStringExtra("title") ?: dirName
         val start = intent.getStringExtra("start") ?: return finish()
         val folder = prefs.getString("tree", null) ?: return finish()
         treeUri = Uri.parse(folder)
+        claimTtsIfFree()
         /* Before the chapter list comes back, so a picture pass during
            open follows this novel rather than the one left open before —
            unless that one is being read aloud. */
@@ -1048,9 +1052,7 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun editDocument() {
-        /* stopped, not paused: saving under a new title opens a new reader,
-           and a paused one would stay behind with the old text */
-        stopTts()
+        if (speaking) pauseTts()
         val file = intent.getStringExtra(Documents.EXTRA_FILE) ?: return
         startActivity(
             android.content.Intent(this, DocumentEditActivity::class.java)
@@ -1128,7 +1130,7 @@ class ReaderActivity : AppCompatActivity() {
         if (newIntent.getBooleanExtra(Documents.EXTRA_DOCUMENT, false) || asDocument()) {
             /* picked again from the list while it is read aloud: nothing
                changed, so there is nothing to cut the reading off for */
-            if (holdsTts && !newIntent.getBooleanExtra(Documents.EXTRA_EDITED, false) &&
+            if (holdsTts && !newIntent.hasExtra(Documents.EXTRA_REPLACED) &&
                 newIntent.getStringExtra("slug") == intent.getStringExtra("slug")
             ) return
             setIntent(newIntent)
@@ -1138,7 +1140,11 @@ class ReaderActivity : AppCompatActivity() {
         val sameNovel = newIntent.getStringExtra("slug") == intent.getStringExtra("slug")
         val start = newIntent.getStringExtra("start")
         val idx = if (sameNovel && start != null) {
-            chapters?.ordered?.indexOf(start) ?: -1
+            /* by number when the name is not there, as onCreate does: a
+               file renamed since is no reason to rebuild and stop reading */
+            chapters?.ordered?.let { names ->
+                names.indexOf(start).takeIf { it >= 0 } ?: names.indexOfFirst { sameChapter(start, it) }
+            } ?: -1
         } else {
             -1
         }

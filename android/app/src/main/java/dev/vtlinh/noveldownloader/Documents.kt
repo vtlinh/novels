@@ -18,8 +18,9 @@ object Documents {
 
     const val EXTRA_DOCUMENT = "document"
     const val EXTRA_FILE = "file"
-    /* the file was just saved, so a reader already showing it must rebuild */
-    const val EXTRA_EDITED = "edited"
+    /* the file name an edit was just saved over, possibly under a new one:
+       a reader already showing it must rebuild */
+    const val EXTRA_REPLACED = "replaced"
 
     /* Names a novel must not take, and the compress pass must not treat as
        a novel folder. Broader than the pasted-text store: a novel titled
