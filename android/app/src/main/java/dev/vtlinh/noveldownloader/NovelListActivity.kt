@@ -1205,6 +1205,7 @@ class NovelListActivity : AppCompatActivity() {
                that no longer exists and pushes the next one into a suffix */
             try { store.releaseFolderName(folder, slug) } catch (e: Exception) {}
             try { DownloadEngine.coverFile(this@NovelListActivity, slug).delete() } catch (e: Exception) {}
+            CoverPicks.delete(this@NovelListActivity, slug)
             withContext(Dispatchers.Main) { render() }
         }
     }

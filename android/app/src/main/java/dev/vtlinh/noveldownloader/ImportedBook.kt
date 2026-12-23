@@ -77,7 +77,17 @@ object ImportedBook {
        phone, or downloaded whole from a site that serves files — so no
        site has a chapter list to check it against, and nothing may rename
        or tidy its chapters as if one did. */
-    fun fromFile(url: String) = url.startsWith(URL_MARK) || Sites.forUrl(url)?.servesFiles == true
+    fun fromFile(url: String) = addedFromPhone(url) || Sites.forUrl(url)?.servesFiles == true
+
+    /* Added from a file on the phone, so no site knows the book: its title,
+       description and cover are the reader's to edit, and nothing else
+       writes them later. */
+    fun addedFromPhone(url: String) = url.startsWith(URL_MARK)
+
+    /* Such a book's title as every screen shows it: on one line, without
+       the author, who has a line of their own. */
+    fun shownTitle(title: String, author: String): String =
+        Extractor.stripAuthor(title.replace(Regex("\\s+"), " ").trim(), author)
 
     fun urlFor(format: Format) = URL_MARK + when (format) {
         Format.PDF -> "pdf"
@@ -786,8 +796,10 @@ object ImportedBook {
         var i = objAt + 4
         while (i < bytes.size && isWs(bytes[i])) i++
         if (i + 1 >= bytes.size || bytes[i] != '<'.code.toByte() || bytes[i + 1] != '<'.code.toByte()) {
-            val end = indexOf(bytes, "endobj", i)
-            return PdfObj(id, "", null) to (if (end < 0) bytes.size else end + 6)
+            val end = indexOf(bytes, "endobj", i).let { if (it < 0) bytes.size else it }
+            /* an array is kept: a picture's colours can be one */
+            val body = if (i < end && bytes[i] == '['.code.toByte()) String(bytes, i, end - i, ISO) else ""
+            return PdfObj(id, body, null) to minOf(bytes.size, end + 6)
         }
         val dictEnd = dictEndForward(bytes, i)
         if (dictEnd <= i + 2) return null
@@ -857,19 +869,34 @@ object ImportedBook {
     }
 
     private fun pageImages(page: PdfObj, byId: Map<Int, PdfObj>): List<Fig> {
-        val m = PDF_XOBJECT.find(page.dict)
+        /* a page may only point at its list of pictures */
+        val resources = PDF_RESOURCES_REF.find(page.dict)?.let { byId[it.groupValues[1].toInt()]?.dict }
+        val m = PDF_XOBJECT.find(resources ?: page.dict)
             ?: return emptyList()
         val out = ArrayList<Fig>()
         for (id in refIds(m.groupValues[1])) {
             val obj = byId[id] ?: continue
             if (!PDF_SUBTYPE_IMAGE.containsMatchIn(obj.dict)) continue
-            val bytes = rasterOf(obj) ?: continue
+            val bytes = rasterOf(obj, byId) ?: continue
             out.add(Fig(bytes, ""))
         }
         return out
     }
 
-    private fun rasterOf(obj: PdfObj): ByteArray? {
+    /* Every picture in the file, whichever page it is on. Unlike pageImages
+       this needs no page to name them: newer PDFs pack their page list away
+       where pdfObjects does not look, but a picture is always an object of
+       its own. */
+    internal fun pdfPictures(bytes: ByteArray): Sequence<ByteArray> {
+        val objs = pdfObjects(bytes)
+        val byId = objs.associateBy { it.id }
+        return objs.asSequence()
+            .filter { PDF_SUBTYPE_IMAGE.containsMatchIn(it.dict) }
+            .mapNotNull { rasterOf(it, byId) }
+            .distinctBy { it.contentHashCode() }
+    }
+
+    private fun rasterOf(obj: PdfObj, byId: Map<Int, PdfObj>): ByteArray? {
         val raw = obj.stream ?: return null
         if (raw.size < 4 || raw.size > 6 * 1024 * 1024) return null
         val dict = obj.dict
@@ -879,7 +906,7 @@ object ImportedBook {
         if (hasFilter(dict, "FlateDecode") || hasFilter(dict, "Fl")) {
             val pixels = decodeStream(dict, raw) ?: return null
             if (isRaster(pixels)) return pixels
-            return pngFromRaw(dict, pixels)
+            return pngFromRaw(dict, pixels, byId)
         }
         if (!dict.contains("/Filter") && isRaster(raw)) return raw
         return null
@@ -890,17 +917,20 @@ object ImportedBook {
         return PDF_NAME.findAll(m.groupValues[1]).any { it.groupValues[1] == name }
     }
 
-    /* An uncompressed gray or colour image, wrapped so a phone can draw it.
+    /* An uncompressed gray, colour or palette image, wrapped so a phone can draw it.
        Anything else (a mask, 1-bit, a CMYK plate) is left out. */
-    private fun pngFromRaw(dict: String, pixels: ByteArray): ByteArray? {
+    private fun pngFromRaw(dict: String, pixels: ByteArray, byId: Map<Int, PdfObj>): ByteArray? {
         val w = Regex("/Width\\s+(\\d+)").find(dict)?.groupValues?.get(1)?.toIntOrNull() ?: return null
         val h = Regex("/Height\\s+(\\d+)").find(dict)?.groupValues?.get(1)?.toIntOrNull() ?: return null
         if (w !in 1..4000 || h !in 1..4000) return null
         val bits = Regex("/BitsPerComponent\\s+(\\d+)").find(dict)?.groupValues?.get(1)?.toIntOrNull() ?: 8
         if (bits != 8) return null
+        val space = PDF_COLORSPACE_REF.find(dict)?.let { byId[it.groupValues[1].toInt()]?.dict } ?: dict
+        val palette = if (space.contains("/Indexed")) paletteOf(space, byId) ?: return null else null
         val cs = when {
-            dict.contains("/DeviceGray") -> 1
-            dict.contains("/DeviceRGB") -> 3
+            palette != null -> 1
+            space.contains("/DeviceGray") || space.contains("/CalGray") -> 1
+            space.contains("/DeviceRGB") || space.contains("/CalRGB") -> 3
             else -> return null
         }
         val stride = w * cs
@@ -915,7 +945,17 @@ object ImportedBook {
             p += stride
         }
         val zipped = deflateBytes(raw) ?: return null
-        return pngWrap(w, h, cs, zipped)
+        return pngWrap(w, h, cs, palette, zipped)
+    }
+
+    /* The colours of an /Indexed picture, when they are red, green and blue
+       in a stream of their own. */
+    private fun paletteOf(space: String, byId: Map<Int, PdfObj>): ByteArray? {
+        val m = PDF_INDEXED.find(space) ?: return null
+        val size = ((m.groupValues[1].toIntOrNull() ?: return null) + 1) * 3
+        val table = byId[m.groupValues[2].toInt()] ?: return null
+        val colours = decodeStream(table.dict, table.stream ?: return null) ?: return null
+        return colours.takeIf { size in 3..768 && it.size == size }
     }
 
     private fun deflateBytes(data: ByteArray): ByteArray? {
@@ -936,15 +976,20 @@ object ImportedBook {
         }
     }
 
-    private fun pngWrap(w: Int, h: Int, cs: Int, idat: ByteArray): ByteArray {
+    private fun pngWrap(w: Int, h: Int, cs: Int, palette: ByteArray?, idat: ByteArray): ByteArray {
         val out = ByteArrayOutputStream()
         out.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
         val ihdr = ByteArray(13)
         writeInt(ihdr, 0, w)
         writeInt(ihdr, 4, h)
         ihdr[8] = 8
-        ihdr[9] = if (cs == 1) 0 else 2
+        ihdr[9] = when {
+            palette != null -> 3
+            cs == 1 -> 0
+            else -> 2
+        }
         pngChunk(out, "IHDR", ihdr)
+        if (palette != null) pngChunk(out, "PLTE", palette)
         pngChunk(out, "IDAT", idat)
         pngChunk(out, "IEND", ByteArray(0))
         return out.toByteArray()
@@ -1119,6 +1164,8 @@ object ImportedBook {
         val stack = ArrayList<Any>()
         var i = 0
         var lastY: Double? = null
+        var fontSize = 1.0
+        val overprint = Overprint(sb)
         fun newline() {
             if (sb.isNotEmpty() && !sb.endsWith("\n")) sb.append('\n')
         }
@@ -1126,7 +1173,9 @@ object ImportedBook {
             if (sb.isNotEmpty() && !sb.endsWith(" ") && !sb.endsWith("\n")) sb.append(' ')
         }
         fun apply(op: String) {
+            if (op in PDF_NEW_LINE_OPS) overprint.moved(newLine = true)
             when (op) {
+                "Tf" -> fontSize = kotlin.math.abs(stack.filterIsInstance<Double>().lastOrNull() ?: 1.0)
                 "Tj" -> stack.filterIsInstance<String>().lastOrNull()?.let { sb.append(it) }
                 "'" -> {
                     newline()
@@ -1153,7 +1202,16 @@ object ImportedBook {
                     if (nums.size >= 2) {
                         val tx = nums[nums.size - 2]
                         val ty = nums[nums.size - 1]
-                        if (ty != 0.0) newline() else if (kotlin.math.abs(tx) >= 12.0) space()
+                        val still = OVERPRINT_SHIFT * fontSize
+                        val sameLine = kotlin.math.abs(ty) <= still
+                        if (sameLine && (tx != 0.0 || ty != 0.0) && kotlin.math.abs(tx) <= still) {
+                            overprint.again()
+                        } else {
+                            val overlaps = overprint.moved(newLine = !sameLine)
+                            if (!sameLine) newline()
+                            else if (!overlaps && kotlin.math.abs(tx) >= 12.0) space()
+                            overprint.start()
+                        }
                     }
                 }
                 "Tm" -> {
@@ -1166,6 +1224,7 @@ object ImportedBook {
                 }
                 "BT" -> lastY = null
             }
+            if (op in PDF_NEW_LINE_OPS) overprint.start()
             stack.clear()
         }
         while (i < data.size) {
@@ -1219,7 +1278,59 @@ object ImportedBook {
                 }
             }
         }
+        overprint.moved(newLine = true)
         return cleanText(sb.toString())
+    }
+
+    /* Shadowed and outlined lettering is the same words printed several
+       times, each a hair's breadth from the last, and read as they come they
+       repeat: "Converted to Converted to Converted to". Only the last print
+       is kept. The prints do not all stop at the same letter, so what the
+       last one added past the first is what the next piece of the line
+       starts with, and is taken off there. */
+    private class Overprint(private val sb: StringBuilder) {
+        private var pieceAt = 0
+        private var printAt = 0
+        private var first: String? = null
+        private var added = ""
+        private var carried = ""
+
+        /* a piece of text starts where the buffer now ends */
+        fun start() {
+            pieceAt = sb.length
+        }
+
+        /* the same spot is about to be printed over */
+        fun again() {
+            settle()
+            val text = sb.substring(minOf(pieceAt, sb.length))
+            if (text.isBlank()) return
+            if (first == null) first = text
+            printAt = sb.length
+        }
+
+        /* The next text goes somewhere else. True when it picks up inside
+           what was just printed over. */
+        fun moved(newLine: Boolean): Boolean {
+            settle()
+            if (carried.isNotEmpty() && sb.startsWith(carried, pieceAt)) {
+                sb.delete(pieceAt, pieceAt + carried.length)
+            }
+            carried = if (newLine) "" else added
+            added = ""
+            first = null
+            return carried.isNotEmpty()
+        }
+
+        private fun settle() {
+            val before = first ?: return
+            val now = sb.substring(printAt)
+            /* a different word in the same spot is not a second print */
+            if (now.isEmpty() || now[0] != sb[pieceAt]) return
+            sb.delete(pieceAt, printAt)
+            printAt = sb.length
+            added = now.substring(now.commonPrefixWith(before).length)
+        }
     }
 
     private fun readLiteral(data: ByteArray, start: Int): Pair<String, Int> {
@@ -1996,12 +2107,21 @@ object ImportedBook {
     )
     private val CJK_CHAPTER = Regex("^第\\s*[0-9０-９]+\\s*[章回].{0,40}$")
 
+    /* How far apart two prints of one word can be, as a share of the letter
+       size. The narrowest letter is several times wider. */
+    private const val OVERPRINT_SHIFT = 0.05
+    private val PDF_NEW_LINE_OPS = setOf("'", "\"", "T*", "Tm", "BT")
+
     private val PDF_TYPE_PAGE = Regex("/Type\\s*/Page\\b")
     private val PDF_TYPE_PAGES = Regex("/Type\\s*/Pages\\b")
     private val PDF_KIDS = Regex("/Kids\\s*\\[(.*?)]", RegexOption.DOT_MATCHES_ALL)
     private val PDF_REF = Regex("(\\d+)\\s+\\d+\\s+R")
     private val PDF_CONTENTS = Regex("/Contents\\s+(\\[.*?]|\\d+\\s+\\d+\\s+R)", RegexOption.DOT_MATCHES_ALL)
     private val PDF_XOBJECT = Regex("/XObject\\s*<<(.*?)>>", RegexOption.DOT_MATCHES_ALL)
+    private val PDF_RESOURCES_REF = Regex("/Resources\\s+(\\d+)\\s+\\d+\\s+R")
+    private val PDF_COLORSPACE_REF = Regex("/ColorSpace\\s+(\\d+)\\s+\\d+\\s+R")
+    /* [/Indexed base last-index colours], the colours in a stream */
+    private val PDF_INDEXED = Regex("/Indexed\\b.*?\\s(\\d+)\\s+(\\d+)\\s+\\d+\\s+R\\s*]", RegexOption.DOT_MATCHES_ALL)
     private val PDF_SUBTYPE_IMAGE = Regex("/Subtype\\s*/Image\\b")
     private val PDF_FILTER = Regex("/Filter\\s*(\\[.*?]|/\\w+)")
     private val PDF_NAME = Regex("/([A-Za-z0-9]+)")

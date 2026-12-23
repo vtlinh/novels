@@ -38,7 +38,7 @@ object BookCover {
        if there is one, has to come from the file or from a search. */
     fun needsLookup(url: String, slug: String, title: String): Boolean =
         usableTitle(title).isNotEmpty() &&
-            (url.startsWith("import:") || slug.startsWith("import-"))
+            (ImportedBook.addedFromPhone(url) || slug.startsWith("import-"))
 
     /* Title, author, and ISBN stored in the file. The file name stands in
        for a title only when the file really is one of these formats and

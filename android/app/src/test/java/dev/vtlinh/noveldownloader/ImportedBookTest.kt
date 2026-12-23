@@ -130,6 +130,104 @@ class ImportedBookTest {
         assertEquals(listOf(a.size, b.size), book.chapters[0].images.map { it.bytes.size })
     }
 
+    /* The credit line under the cover of a real PDF, as its page draws it:
+       every word three or four times, a hair's breadth apart, for a shadow. */
+    @Test
+    fun `shadowed words in a pdf are read once`() {
+        val credit = """
+            /TT4 1 Tf
+            15.96 0 0 15.96 167.52 90.6003 Tm
+            [(Conv)-7.9(e)6.4(r)-1.3(t)-6.2(e)6.4(d to )]TJ
+            -0.015 -0.015 TD
+            [(Conv)-7.9(e)6.4(r)-1.3(t)-6.2(e)6.4(d to )]TJ
+            0.015 0 TD
+            [(Conv)-7.9(e)6.4(r)-1.3(t)-6.2(e)6.4(d to )]TJ
+            -0.015 0.015 TD
+            [(Conv)-7.9(e)6.4(r)-1.3(t)-6.2(e)6.4(d to )-15.1(\223)]TJ
+            8.0075 -0.015 TD
+            (\223)Tj
+            0.015 0 TD
+            (\223)Tj
+            -0.015 0.015 TD
+            [(\223P)14.6(D)12.7(F)]TJ
+            0.5414 -0.015 TD
+            (PDF)Tj
+            0.015 0 TD
+            (PDF)Tj
+            -0.015 0.015 TD
+            [(PDF)-15.6(\224)-0.1( b)24.3(y)-1.7( )]TJ
+            2.3383 -0.015 TD
+            [(\224 b)24.4(y)-1.6( )]TJ
+            0.015 0 TD
+            [(\224 b)24.4(y)-1.6( )]TJ
+            -0.015 0.015 TD
+            [(\224 b)24.4(y)-1.6( )-15.1(-)]TJ
+            2.2932 -0.015 TD
+            (--)Tj
+            0 0.015 TD
+            [(-)-15(>)-0.4(MKM<)]TJ
+            0.2256 -0.015 TD
+            (>MKM<)Tj
+            0.015 0 TD
+            (>MKM<)Tj
+            -0.015 0.015 TD
+            [(>MKM<)-15.3(-)]TJ
+            3.7519 -0.015 TD
+            (--)Tj
+            0 0.015 TD
+            (- )Tj
+            0.2256 -0.015 TD
+            (  )Tj
+            0 0.015 TD
+            ( )Tj
+        """.trimIndent()
+        val book = ImportedBook.read("dune.pdf", pdfPage("$credit\n0 -2 TD\n($PROSE) Tj", emptyList()))
+        assertEquals(
+            "Converted to \u201cPDF\u201d by ->MKM<-",
+            book.chapters.single().text.lineSequence().first(),
+        )
+    }
+
+    @Test
+    fun `words a pdf repeats on purpose stay`() {
+        val text = "/F1 12 Tf 12 0 0 12 66 700 Tm (no ) Tj 20 0 Td (no ) Tj 0 -14 Td (no) Tj 0 -14 Td ($PROSE) Tj"
+        val book = ImportedBook.read("no.pdf", pdfPage(text, emptyList()))
+        assertTrue(book.chapters.single().text.startsWith("no no\nno\nRain"))
+    }
+
+    /* The same PDF keeps each page's pictures in an object the page only
+       points at, and its map as numbers into a table of colours. */
+    @Test
+    fun `a palette picture named through another object is found`() {
+        fun packed(b: ByteArray): String {
+            val out = ByteArrayOutputStream()
+            java.util.zip.DeflaterOutputStream(out).use { it.write(b) }
+            return String(out.toByteArray(), Charsets.ISO_8859_1)
+        }
+        fun stream(id: Int, dict: String, data: String) =
+            "$id 0 obj\n<< $dict /Length ${data.length} >>\nstream\n$data\nendstream\nendobj\n"
+        val colours = byteArrayOf(1, 2, 3, 4, 5, 6)
+        val pdf = "%PDF-1.3\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
+            "2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n" +
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources 5 0 R /Contents 4 0 R >>\nendobj\n" +
+            stream(4, "", "BT ($PROSE) Tj ET") +
+            "5 0 obj\n<< /XObject << /Im1 6 0 R >> >>\nendobj\n" +
+            stream(
+                6,
+                "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 " +
+                    "/ColorSpace 7 0 R /Filter /FlateDecode",
+                packed(byteArrayOf(0, 1, 1, 0)),
+            ) +
+            "7 0 obj\n[ \n/Indexed 9 0 R 1 8 0 R \n]\nendobj\n" +
+            stream(8, "/Filter /FlateDecode", packed(colours)) +
+            "trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+        val bytes = pdf.toByteArray(Charsets.ISO_8859_1)
+        val picture = ImportedBook.read("map.pdf", bytes).chapters.single().images.single().bytes
+        assertEquals("a palette png", 3, picture[25].toInt())
+        assertTrue(String(picture, Charsets.ISO_8859_1).contains("PLTE" + String(colours, Charsets.ISO_8859_1)))
+        assertTrue(picture.contentEquals(ImportedBook.pdfPictures(bytes).single()))
+    }
+
     /* A Kindle picture record can carry bytes ahead of the picture; the
        picture is found at its offset and kept without them. */
     @Test

@@ -3,7 +3,8 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
-	New setting under Automatic status check: download new chapters of every novel. Each novel downloads as soon as it is checked, novels already missing chapters go first. Logs says when a novel is left alone, and no longer counts chapters already downloaded
+	A book you added from a file can have its cover, title and description changed: open its info page and tap the pencil. The cover can be a picture from your phone, or a page or picture from the book's PDF
+1.51.6	New setting under Automatic status check: download new chapters of every novel. Each novel downloads as soon as it is checked, novels already missing chapters go first. Logs says when a novel is left alone, and no longer counts chapters already downloaded
 1.51.5	Each site on the Browse page now says in a line what you will find there, and whether it is in English or Vietnamese
 1.51.4	The download page sits in the middle of a phone screen
 1.51.3	The download page now lives at novels.linh.vu

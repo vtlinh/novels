@@ -3,6 +3,9 @@ package dev.vtlinh.noveldownloader
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Build
 import android.util.LruCache
 
 /* Cover thumbnails for the Library rows and the chapter list header,
@@ -29,5 +32,32 @@ object Covers {
         } catch (e: Exception) { null } ?: return null
         cache.put(key, bmp)
         return bmp
+    }
+
+    /* The longest side a cover the user picks is kept at. The reader and the
+       notification decode the whole file, so a full-size photo must not
+       become the cover as it is. */
+    const val MAX_SIDE = 1200
+
+    /* A picture the user picked, shrunk to cover size and the right way up.
+       Null when it cannot be opened. */
+    fun decodePicked(ctx: Context, uri: Uri): Bitmap? {
+        /* before Android 9 a photo taken sideways stays sideways */
+        if (Build.VERSION.SDK_INT < 28) return ChapterImages.thumb(ctx, uri, MAX_SIDE)
+        return try {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri)) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val (w, h) = fitInside(info.size.width, info.size.height, MAX_SIDE)
+                decoder.setTargetSize(w, h)
+            }
+        } catch (e: Exception) { null }
+    }
+
+    /* Width and height scaled down, never up, so neither passes maxSide. */
+    internal fun fitInside(width: Int, height: Int, maxSide: Int): Pair<Int, Int> {
+        val longest = maxOf(width, height)
+        if (longest <= maxSide) return width to height
+        fun scaled(side: Int) = (side.toLong() * maxSide / longest).toInt().coerceAtLeast(1)
+        return scaled(width) to scaled(height)
     }
 }

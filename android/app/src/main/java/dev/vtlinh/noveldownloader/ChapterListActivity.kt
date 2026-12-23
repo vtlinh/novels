@@ -7,6 +7,7 @@ import android.widget.ArrayAdapter
 import android.widget.ImageView
 import android.widget.ListView
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
@@ -190,7 +191,7 @@ class ChapterListActivity : AppCompatActivity() {
                     this,
                     slug = slugForSettings,
                     dirName = dirName,
-                    title = title,
+                    title = intent.getStringExtra("title") ?: title,
                     reader = null,
                     startTab = SettingsPage.TAB_NOVEL,
                     onClose = { load() },
@@ -227,6 +228,20 @@ class ChapterListActivity : AppCompatActivity() {
         infoBtn.setOnClickListener { showInfo(!onInfoTab) }
         showInfo(onInfoTab)
         bindNovelInfo()
+    }
+
+    private val editBook =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == RESULT_OK) bindNovelInfo()
+        }
+
+    /* A book added from the phone can be renamed, and the title this screen
+       was opened with may be from before that — the reader hands over the
+       one it started with. */
+    private fun useStoredTitle(rec: NovelRec) {
+        val title = ImportedBook.shownTitle(rec.title, rec.author)
+        intent.putExtra("title", title)
+        findViewById<TextView>(R.id.chapterTitle).text = title
     }
 
     /* Info is a view switch, not a new screen — Back from info returns
@@ -336,6 +351,7 @@ class ChapterListActivity : AppCompatActivity() {
             /* What is stored shows at once. Rendering only after the fetch
                left the card holding just the cover for up to the connect
                timeout on every open of a novel whose site was slow. */
+            if (rec != null && ImportedBook.addedFromPhone(rec.url)) useStoredTitle(rec)
             renderNovelInfo(card, panel, rec, slug, prefs)
             /* Old downloads only have author (if that). Pull the rest when the
                synopsis or the site's rating is still missing and we know
@@ -445,6 +461,19 @@ class ChapterListActivity : AppCompatActivity() {
            even before any site info has been scraped. */
         card.visibility = android.view.View.VISIBLE
         bindCover(slug, intent.getStringExtra("title").orEmpty())
+
+        val editBtn = findViewById<ImageView>(R.id.editBookBtn)
+        if (rec != null && ImportedBook.addedFromPhone(rec.url)) {
+            editBtn.visibility = android.view.View.VISIBLE
+            editBtn.setOnClickListener {
+                editBook.launch(
+                    Intent(this, BookEditActivity::class.java)
+                        .putExtra(BookEditActivity.EXTRA_SLUG, slug),
+                )
+            }
+        } else {
+            editBtn.visibility = android.view.View.GONE
+        }
 
         val authorView = findViewById<TextView>(R.id.heroAuthor)
         if (author.isNotEmpty()) {

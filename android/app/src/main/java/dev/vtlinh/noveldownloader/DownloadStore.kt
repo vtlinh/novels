@@ -1107,6 +1107,16 @@ class DownloadStore private constructor(context: Context) :
         )
     }
 
+    /* The reader's own words for a book added from the phone. Blank is an
+       answer here, unlike in setNovelInfo: it clears the description. The
+       folder keeps the name it was given (dir_name). */
+    fun setTitleAndDescription(folder: String, slug: String, title: String, description: String) {
+        writableDatabase.execSQL(
+            "UPDATE novels SET title=?, description=? WHERE folder=? AND slug=?",
+            arrayOf(title, description, folder, slug),
+        )
+    }
+
     fun updateNovelCheck(folder: String, slug: String, total: Int, complete: Boolean) {
         /* Read the old total first. A higher one means chapters arrived;
            the first total a novel ever gets does not. */

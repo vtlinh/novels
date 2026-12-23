@@ -31,6 +31,10 @@ object BookImport {
         for (s in store.chapterSlugs(folder)) taken.add(Ownership.normKey(s))
         val slug = ImportedBook.uniqueSlug(ImportedBook.slugFor(book.title, displayName), taken)
         save(ctx, tree, book, slug, ImportedBook.urlFor(book.format), onProgress)
+        if (book.format == ImportedBook.Format.PDF) {
+            onProgress("Looking for a cover…")
+            CoverPicks.saveFromPdf(ctx, slug, bytes)
+        }
         return ImportedBook.summary(book.title, book.chapters.size, book.byPage)
     }
 
