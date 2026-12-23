@@ -1121,8 +1121,9 @@ class ReaderActivity : AppCompatActivity() {
        chapter of the novel ALREADY being read lands here on the live instance
        — keeping TTS and the loaded buffer — instead of stacking a fresh
        reader on top. Same novel → jump within it (goTo keeps TTS running when
-       it's already reading that chapter). Different novel (or the chapter
-       list isn't loaded yet) → full rebuild via recreate. */
+       it's already reading that chapter). Different novel → a reader of
+       its own if this one is reading aloud, otherwise (or when the chapter
+       list isn't loaded yet) a full rebuild via recreate. */
     override fun onNewIntent(newIntent: android.content.Intent) {
         super.onNewIntent(newIntent)
         /* Two quick taps on different novels: the second finds this reader
