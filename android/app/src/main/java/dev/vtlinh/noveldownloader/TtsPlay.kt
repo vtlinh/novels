@@ -59,7 +59,7 @@ object TtsPlay {
 
     /* A warmup bind that started before the reader opened must not keep
        going. OnInit and the poll run after the constructor returns, and
-       ReaderActivity.onCreate calls onBackground() — without this gate a
+       a reader taking TTS calls onBackground() — without this gate a
        late SUCCESS posts another poll, tick() rebinds at the 4s cadence,
        and two engines is how a play went silent. generation is the token
        onBackground bumps so a callback from the shut-down bind is stale
