@@ -53,11 +53,34 @@ class ReaderActivity : AppCompatActivity() {
            a recreate does not start speaking again. */
         const val EXTRA_PLAY = "play"
 
-        /* the reader instance currently owning TTS. Opening a new reader
-           finishes the old one so two chapters never read at once — but
-           merely leaving to the Library (see leaveReader) keeps the
-           instance alive so playback continues. */
+        /* The one reader that owns TTS: the engine, the media session and the
+           reading notification. A reader opened while another is reading
+           aloud does not take it (see claimTtsIfFree) — it is on standby,
+           with none of those, until something is played in it. */
         @Volatile private var active: ReaderActivity? = null
+
+        /* every reader not yet destroyed; main thread only */
+        private val live = ArrayList<ReaderActivity>()
+
+        /* The way into the reader for every screen. `intent` names the novel
+           or document; which instance shows it is decided here, so a novel
+           being read aloud is never rebuilt into a different one. */
+        fun open(ctx: android.content.Context, intent: android.content.Intent) {
+            val open = live.filter { !it.isFinishing }
+            val plan = ReaderStack.plan(
+                open.map { ReaderStack.Open(it.intent.getStringExtra("slug"), it.holdsTts) },
+                intent.getStringExtra("slug"),
+            )
+            for (i in plan.close) open[i].finish()
+            if (plan.reuse) {
+                /* the live reader comes forward and gets onNewIntent */
+                intent.addFlags(
+                    android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                )
+            }
+            ctx.startActivity(intent)
+        }
 
         /* The process-level TTS warmup stands aside while a reader already
            owns an engine — two binds at once is how a play went silent. */
@@ -445,6 +468,9 @@ class ReaderActivity : AppCompatActivity() {
     private var speechGen = 0L
     private var ttsReady = false
     private var speaking = false
+    /* reading aloud, or paused with the notification still offering Play */
+    private var holdsTts = false
+    private val ownsTts get() = active === this
     private var speakAt = ReaderPlace(0, 0)   // where the NEXT sentence starts
     private var resumeAt: ReaderPlace? = null // sentence being/last spoken
     private var pendingSpeakContinue = false
@@ -570,10 +596,8 @@ class ReaderActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        /* a new reader supersedes any previous one (which stops its TTS) */
-        active?.let { if (it !== this) it.finish() }
-        active = this
-        TtsWarmup.onBackground()
+        live.add(this)
+        claimTtsIfFree()
         setContentView(R.layout.activity_reader)
         val dirName = intent.getStringExtra("dir") ?: return finish()
         val novelTitle = intent.getStringExtra("title") ?: dirName
@@ -581,8 +605,9 @@ class ReaderActivity : AppCompatActivity() {
         val folder = prefs.getString("tree", null) ?: return finish()
         treeUri = Uri.parse(folder)
         /* Before the chapter list comes back, so a picture pass during
-           open follows this novel rather than the one left open before. */
-        rememberReading()
+           open follows this novel rather than the one left open before —
+           unless that one is being read aloud. */
+        if (ownsTts) rememberReading()
 
         english = prefs.getString("readerLang", "en") == "en"
         fontSp = prefs.getFloat(ReadingSettingsPanel.FONT_KEY, ReadingSettingsPanel.FONT_DEFAULT)
@@ -814,20 +839,6 @@ class ReaderActivity : AppCompatActivity() {
         }
         updatePlayBtn()   // engine still binding at this point → show the spinner
 
-        /* The notification's Pause/Play action broadcasts back to us. It is
-           the only sender, and a button labelled with whichever state the
-           reader is not in can only mean toggle. */
-        ttsToggleReceiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(c: android.content.Context?, i: android.content.Intent?) {
-                runOnUiThread { applyMediaAction(MediaKeys.Want.TOGGLE) }
-            }
-        }
-        androidx.core.content.ContextCompat.registerReceiver(
-            this, ttsToggleReceiver,
-            android.content.IntentFilter(TtsService.ACTION_TOGGLE),
-            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-
         /* Bluetooth headphones disconnecting (or wired unplugging) fires the
            system's "audio becoming noisy" broadcast — stop reading right there
            instead of continuing out loud on the phone speaker. pauseTts keeps
@@ -858,6 +869,108 @@ class ReaderActivity : AppCompatActivity() {
                 addAction(VOLUME_CHANGED_ACTION)
                 addAction(STREAM_MUTE_CHANGED_ACTION)
             },
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+
+        updateMediaSessionState()
+
+        findViewById<android.widget.ImageView>(R.id.backBtn).setOnClickListener {
+            if (ChapterImages.backFromPictures(PictureGallery.closeIfOpen())) return@setOnClickListener
+            leaveReader()
+        }
+        findViewById<android.widget.ImageView>(R.id.chaptersBtn).setOnClickListener { openChapterList() }
+        /* highlight + scroll-to-current runs when the drawer opens from
+           an edge swipe, as soon as it starts sliding in */
+        drawer.addDrawerListener(object : androidx.drawerlayout.widget.DrawerLayout.SimpleDrawerListener() {
+            private var prepared = false
+            override fun onDrawerSlide(view: android.view.View, slideOffset: Float) {
+                if (slideOffset > 0f && !prepared) {
+                    prepared = true
+                    /* crumbs are saved hours after this adapter was built */
+                    syncDrawerSleep()
+                    drawerAdapter?.notifyDataSetChanged()
+                    drawerList.post {
+                        drawerList.setSelectionFromTop(
+                            currentChapterIdx, (drawerList.height * 0.2f).toInt(),
+                        )
+                    }
+                }
+                if (slideOffset == 0f) prepared = false
+            }
+        })
+        findViewById<android.widget.ImageView>(R.id.settingsBtn).setOnClickListener { showReaderSettings() }
+        findViewById<android.widget.ImageView>(R.id.speechEditsBtn).setOnClickListener {
+            startActivity(
+                android.content.Intent(this, SpeechEditsActivity::class.java)
+                    .putExtra(SpeechEditsActivity.EXTRA_SLUG, intent.getStringExtra("slug")),
+            )
+        }
+        if (asDocument()) bindDocumentChrome(drawer)
+    }
+
+    /* ---- who owns TTS ---- */
+
+    /* Take TTS unless another reader is using it: opening a novel must not
+       stop the one being read aloud. */
+    private fun claimTtsIfFree() {
+        if (active?.let { it.holdsTts && !it.isFinishing } != true) claimTts()
+    }
+
+    /* Become the reader that owns TTS, ending the reader that had it. The old
+       one lets go of everything HERE, not in its onDestroy: that arrives
+       whenever the system gets to it, and until then its engine would be
+       bound beside ours (which is how a play went silent), its session could
+       take our headset presses, and its focus loss would put its own
+       notification back up over ours. */
+    private fun claimTts() {
+        if (ownsTts) return
+        active?.let {
+            it.releaseTts()
+            it.finish()
+        }
+        active = this
+        TtsWarmup.onBackground()
+        openMediaControls()
+    }
+
+    private fun releaseTts() {
+        if (!ownsTts) return
+        speaking = false
+        holdsTts = false
+        pendingPlayUntil = 0L
+        awaitingSilence = false
+        speechGen++
+        cancelSleepTimer()
+        stopShakeDetection()
+        ttsHandler.removeCallbacks(voicePoll)
+        ttsRetry?.let { ttsHandler.removeCallbacks(it) }
+        try { tts?.stop(); tts?.shutdown() } catch (e: Exception) {}
+        tts = null
+        ttsReady = false
+        silence.stop()
+        abandonAudioFocus()
+        try { mediaSession?.release() } catch (e: Exception) {}
+        mediaSession = null
+        try { ttsToggleReceiver?.let { unregisterReceiver(it) } } catch (e: Exception) {}
+        ttsToggleReceiver = null
+        TtsService.stop(this)
+        active = null
+    }
+
+    /* The notification's button and the headset's. Only the reader that owns
+       TTS has these, so a press can only reach the novel being read. */
+    private fun openMediaControls() {
+        /* The notification's Pause/Play action broadcasts back to us. It is
+           the only sender, and a button labelled with whichever state the
+           reader is not in can only mean toggle. */
+        ttsToggleReceiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context?, i: android.content.Intent?) {
+                runOnUiThread { applyMediaAction(MediaKeys.Want.TOGGLE) }
+            }
+        }
+        androidx.core.content.ContextCompat.registerReceiver(
+            this, ttsToggleReceiver,
+            android.content.IntentFilter(TtsService.ACTION_TOGGLE),
             androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
         )
 
@@ -915,40 +1028,6 @@ class ReaderActivity : AppCompatActivity() {
             })
             isActive = true
         }
-        updateMediaSessionState()
-
-        findViewById<android.widget.ImageView>(R.id.backBtn).setOnClickListener {
-            if (ChapterImages.backFromPictures(PictureGallery.closeIfOpen())) return@setOnClickListener
-            leaveReader()
-        }
-        findViewById<android.widget.ImageView>(R.id.chaptersBtn).setOnClickListener { openChapterList() }
-        /* highlight + scroll-to-current runs when the drawer opens from
-           an edge swipe, as soon as it starts sliding in */
-        drawer.addDrawerListener(object : androidx.drawerlayout.widget.DrawerLayout.SimpleDrawerListener() {
-            private var prepared = false
-            override fun onDrawerSlide(view: android.view.View, slideOffset: Float) {
-                if (slideOffset > 0f && !prepared) {
-                    prepared = true
-                    /* crumbs are saved hours after this adapter was built */
-                    syncDrawerSleep()
-                    drawerAdapter?.notifyDataSetChanged()
-                    drawerList.post {
-                        drawerList.setSelectionFromTop(
-                            currentChapterIdx, (drawerList.height * 0.2f).toInt(),
-                        )
-                    }
-                }
-                if (slideOffset == 0f) prepared = false
-            }
-        })
-        findViewById<android.widget.ImageView>(R.id.settingsBtn).setOnClickListener { showReaderSettings() }
-        findViewById<android.widget.ImageView>(R.id.speechEditsBtn).setOnClickListener {
-            startActivity(
-                android.content.Intent(this, SpeechEditsActivity::class.java)
-                    .putExtra(SpeechEditsActivity.EXTRA_SLUG, intent.getStringExtra("slug")),
-            )
-        }
-        if (asDocument()) bindDocumentChrome(drawer)
     }
 
     /* Documents have no chapters: the list icon becomes Edit, and the
@@ -969,7 +1048,9 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun editDocument() {
-        if (speaking) pauseTts()
+        /* stopped, not paused: saving under a new title opens a new reader,
+           and a paused one would stay behind with the old text */
+        stopTts()
         val file = intent.getStringExtra(Documents.EXTRA_FILE) ?: return
         startActivity(
             android.content.Intent(this, DocumentEditActivity::class.java)
@@ -1034,7 +1115,7 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    /* The chapter list opens the reader with REORDER_TO_FRONT, so picking a
+    /* open() brings the live reader of a novel to the front, so picking a
        chapter of the novel ALREADY being read lands here on the live instance
        — keeping TTS and the loaded buffer — instead of stacking a fresh
        reader on top. Same novel → jump within it (goTo keeps TTS running when
@@ -1045,6 +1126,11 @@ class ReaderActivity : AppCompatActivity() {
         /* A save rewrites the file; jumping within the already-loaded buffer
            would keep showing the old text. Rebuild. */
         if (newIntent.getBooleanExtra(Documents.EXTRA_DOCUMENT, false) || asDocument()) {
+            /* picked again from the list while it is read aloud: nothing
+               changed, so there is nothing to cut the reading off for */
+            if (holdsTts && !newIntent.getBooleanExtra(Documents.EXTRA_EDITED, false) &&
+                newIntent.getStringExtra("slug") == intent.getStringExtra("slug")
+            ) return
             setIntent(newIntent)
             recreate()
             return
@@ -1081,7 +1167,8 @@ class ReaderActivity : AppCompatActivity() {
        default engine is how the voice list went empty before). A failed
        bind is retried with a growing delay instead. */
     private fun initTts(attempt: Int = 0) {
-        if (isDestroyed) return
+        /* on standby another reader's engine is bound; never a second one */
+        if (isDestroyed || !ownsTts) return
         ttsConnecting = true
         ttsInitState = "connecting to Google TTS" +
             (if (attempt > 0) " (retry $attempt)" else "")
@@ -1146,7 +1233,7 @@ class ReaderActivity : AppCompatActivity() {
        alive. Never stacked on a bind already in flight, never from a
        destroyed reader. */
     private fun rebindTts() {
-        if (ttsConnecting || isDestroyed) return
+        if (ttsConnecting || isDestroyed || !ownsTts) return
         try { tts?.shutdown() } catch (e: Exception) {}
         tts = null
         ttsReady = false
@@ -1194,6 +1281,10 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
+    /* The engine to ask about voices: our own, or on standby the one the
+       novel being read aloud is using. Only for asking. */
+    private fun boundTts(): android.speech.tts.TextToSpeech? = if (ownsTts) tts else active?.tts
+
     /* Every voice this reader will offer, in the order the picker lists them —
        A to Z down the label a reader sees, which Voices.sortKey defines and
        explains.
@@ -1212,7 +1303,7 @@ class ReaderActivity : AppCompatActivity() {
        one there?"): the play button asks on every play, pause and poll tick,
        and sorting the whole list to answer it was wasted work. */
     private fun offerable(): Sequence<android.speech.tts.Voice> = try {
-        tts?.voices.orEmpty().asSequence().filter { !GoogleTts.isNetwork(it) }
+        boundTts()?.voices.orEmpty().asSequence().filter { !GoogleTts.isNetwork(it) }
     } catch (e: Exception) {
         emptySequence()
     }
@@ -1235,7 +1326,7 @@ class ReaderActivity : AppCompatActivity() {
     private fun noVoiceNote(lang: String): String {
         val name = Voices.nameOf(lang)
         val why = when (
-            try { tts?.isLanguageAvailable(Voices.localeFor(lang)) } catch (e: Exception) { null }
+            try { boundTts()?.isLanguageAvailable(Voices.localeFor(lang)) } catch (e: Exception) { null }
         ) {
             android.speech.tts.TextToSpeech.LANG_MISSING_DATA ->
                 "$name voice data isn't installed — Android TTS settings below, " +
@@ -1253,7 +1344,7 @@ class ReaderActivity : AppCompatActivity() {
            silently substituting a list is the mistake this note exists to
            correct, and it would be a poor one to repeat one line down. */
         val hidden = try {
-            tts?.voices.orEmpty().any {
+            boundTts()?.voices.orEmpty().any {
                 GoogleTts.isNetwork(it) && Voices.matches(it.locale?.language.orEmpty(), lang)
             }
         } catch (e: Exception) { false }
@@ -1267,6 +1358,12 @@ class ReaderActivity : AppCompatActivity() {
 
     /* voice/rate/pitch are stored PER LANGUAGE ("ttsRate:en", ...) */
     private fun applyTtsConfig(lang: String) {
+        /* Changed from a reader on standby: the settings are shared, so the
+           novel being read picks them up at its next sentence. */
+        if (!ownsTts) {
+            active?.curTtsLang = ""
+            return
+        }
         val t = tts ?: return
         curTtsLang = lang
         t.setSpeechRate(prefs.getFloat("ttsRate:$lang", 1f))
@@ -1537,7 +1634,19 @@ class ReaderActivity : AppCompatActivity() {
             updatePlayBtn()
             return
         }
+        /* Playing here is what ends the novel another reader has been
+           reading — but not for a chapter that is not there to be read. */
+        if (!ownsTts) {
+            if (isFinishing || loadedChapters.getOrNull(place.row) == null) return
+            claimTts()
+            rememberReading()
+        }
         if (!TtsPlay.canSpeak(ttsReady, hasOfferableVoices())) {
+            /* The wait ends in playButtonAction, which reads the paused spot:
+               without this, a double-tap that had to wait for the engine
+               started at the old spot instead of the line tapped. In memory
+               only: the saved spot moves once something is spoken. */
+            if (place.row in loadedChapters.indices) resumeAt = place
             /* The engine drops its binding while the reader sits paused with
                the screen off, which is precisely when the next thing to
                happen is a play press from a headset. Rebinding and returning
@@ -1579,6 +1688,7 @@ class ReaderActivity : AppCompatActivity() {
             }
         }
         speaking = true
+        holdsTts = true
         clearTextSelection()  // remove the start-tap cursor so it can't yank later
         requestAudioFocus()
         /* What actually makes us the media-button session: a player of our
@@ -2000,6 +2110,7 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun stopTts() {
         speaking = false
+        holdsTts = false
         /* nothing is waiting on the engine any more — a play remembered from
            before this stop must not start speaking when the ensureSavedVoice
            poll's next rebind succeeds */
@@ -2011,7 +2122,9 @@ class ReaderActivity : AppCompatActivity() {
         stopShakeDetection()
         tts?.stop()
         speechGen++
-        TtsService.stop(this)
+        /* every open comes through here, and on standby the notification is
+           the other novel's */
+        if (ownsTts) TtsService.stop(this)
         abandonAudioFocus()
         clearHighlight()
         clearTextSelection()   // no tap cursor to yank the scroll up on stop
@@ -2126,8 +2239,11 @@ class ReaderActivity : AppCompatActivity() {
        would render in a different style and color than the play triangle */
     private fun updatePlayBtn() {
         /* engine still binding, or bound with no voices yet \u2192 spinner;
-           triangle/bars only once TTS can actually speak (or is already) */
-        val face = TtsPlay.face(speaking, ttsReady, hasOfferableVoices())
+           triangle/bars only once TTS can actually speak (or is already).
+           On standby nothing is loading: a press takes TTS over, and the
+           spinner shows then. */
+        val face = if (ownsTts) TtsPlay.face(speaking, ttsReady, hasOfferableVoices())
+            else TtsPlay.Face.PLAY
         findViewById<android.widget.ProgressBar>(R.id.ttsSpinner)?.visibility =
             if (face == TtsPlay.Face.SPINNER) android.view.View.VISIBLE else android.view.View.GONE
         findViewById<TextView>(R.id.ttsPlayBtn)?.apply {
@@ -2163,7 +2279,11 @@ class ReaderActivity : AppCompatActivity() {
         reloadSpeechRules()   // pick up any changes made on the Speech-edits screen
         resyncIfRenamed()     // a rename while we were away must not latch saving off
         loadNovelTtsLang()    // the novel-settings pin may have changed while away
-        if (!rememberReading()) return
+        claimTtsIfFree()      // the novel being read may have ended since we opened
+        updatePlayBtn()
+        /* On standby the novel being read aloud stays the one to resume, and
+           the one automatic pictures follow. */
+        if (!ownsTts || !rememberReading()) return
 
         /* coming back into the reader: recover the saved TTS voice. If the
            engine dropped while we were away, rebind it (its success path then
@@ -2174,7 +2294,7 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        if (isFinishing) prefs.edit().remove(ChapterImages.LAST_READING_KEY).apply()
+        if (isFinishing && ownsTts) prefs.edit().remove(ChapterImages.LAST_READING_KEY).apply()
         super.onPause()
     }
 
@@ -2318,27 +2438,13 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        if (active === this) active = null
-        ChapterImagePreview.close()
-        cancelSleepTimer()
+        live.remove(this)
+        releaseTts()
         settleHandler.removeCallbacks(settleRunnable)
-        stopShakeDetection()
-        ttsHandler.removeCallbacks(voicePoll)
-        ttsRetry?.let { ttsHandler.removeCallbacks(it) }
-        try { tts?.stop(); tts?.shutdown() } catch (e: Exception) {}
-        tts = null
-        ttsReady = false
-        silence.stop()
-        abandonAudioFocus()
-        try { mediaSession?.release() } catch (e: Exception) {}
-        mediaSession = null
-        try { ttsToggleReceiver?.let { unregisterReceiver(it) } } catch (e: Exception) {}
-        ttsToggleReceiver = null
         try { noisyReceiver?.let { unregisterReceiver(it) } } catch (e: Exception) {}
         noisyReceiver = null
         try { volumeReceiver?.let { unregisterReceiver(it) } } catch (e: Exception) {}
         volumeReceiver = null
-        TtsService.stop(this)
         super.onDestroy()
     }
 
@@ -2618,7 +2724,7 @@ class ReaderActivity : AppCompatActivity() {
                 } catch (e: Exception) { diag.text = "Couldn't open the Play Store." }
             }
             fun googleInstalled(): Boolean =
-                try { tts?.engines?.any { it.name == GoogleTts.PACKAGE } == true } catch (e: Exception) { false }
+                try { boundTts()?.engines?.any { it.name == GoogleTts.PACKAGE } == true } catch (e: Exception) { false }
             var tick = 0
             fun refresh() {
                 if (!sheet.isShowing) return

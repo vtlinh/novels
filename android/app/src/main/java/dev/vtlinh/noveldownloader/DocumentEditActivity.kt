@@ -147,6 +147,7 @@ class DocumentEditActivity : AppCompatActivity() {
                 this@DocumentEditActivity,
                 Documents.stemOf(written) ?: title,
                 written,
+                edited = true,
             )
             finish()
         }

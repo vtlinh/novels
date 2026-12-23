@@ -311,18 +311,17 @@ class ChapterListActivity : AppCompatActivity() {
     private fun openChapter(name: String, play: Boolean = false) {
         val dirName = intent.getStringExtra("dir") ?: return
         val title = intent.getStringExtra("title") ?: dirName
-        /* REORDER_TO_FRONT: if the reader for this novel is still
-           alive behind us (e.g. reading aloud), bring THAT instance
-           forward (it gets onNewIntent and jumps to the chapter)
-           instead of building a new reader over it. */
-        startActivity(
+        /* If the reader for this novel is still alive behind us (e.g.
+           reading aloud), THAT instance comes forward and jumps to the
+           chapter; another novel being read aloud keeps reading. */
+        ReaderActivity.open(
+            this,
             Intent(this, ReaderActivity::class.java)
                 .putExtra("dir", dirName)
                 .putExtra("title", title)
                 .putExtra("slug", intent.getStringExtra("slug"))
                 .putExtra("start", name)
-                .putExtra(ReaderActivity.EXTRA_PLAY, play)
-                .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+                .putExtra(ReaderActivity.EXTRA_PLAY, play),
         )
         /* Leave so Back from the reader hits Library, not this screen. */
         finish()

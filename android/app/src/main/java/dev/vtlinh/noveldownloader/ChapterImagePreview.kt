@@ -62,7 +62,7 @@ object ChapterImagePreview {
 
     private var shown: Dialog? = null
 
-    fun close() {
+    private fun close() {
         val d = shown ?: return
         shown = null
         if (d.isShowing) d.dismiss()

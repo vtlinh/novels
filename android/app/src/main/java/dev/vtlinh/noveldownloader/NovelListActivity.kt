@@ -232,7 +232,8 @@ class NovelListActivity : AppCompatActivity() {
             }
             val slug = o.getString("slug")
             val startCh = ReaderActivity.resumeChapter(this, slug) ?: return false
-            startActivity(
+            ReaderActivity.open(
+                this,
                 Intent(this, ReaderActivity::class.java)
                     .putExtra("dir", o.getString("dir"))
                     .putExtra("title", o.getString("title"))
@@ -852,7 +853,8 @@ class NovelListActivity : AppCompatActivity() {
                 val ttsChapter = ReadingSpot.parse(prefs.getString(ReadingSpot.TTS_POS + row.rec.slug, null))
                     ?.first?.takeIf { it.isNotEmpty() }
                 if (ttsChapter != null) {
-                    startActivity(
+                    ReaderActivity.open(
+                        ctx,
                         Intent(ctx, ReaderActivity::class.java)
                             .putExtra("dir", dirName).putExtra("title", row.display)
                             .putExtra("slug", row.rec.slug)
@@ -869,8 +871,7 @@ class NovelListActivity : AppCompatActivity() {
                             .putExtra(
                                 "start",
                                 ReaderActivity.resumeChapter(ctx, row.rec.slug) ?: ttsChapter,
-                            )
-                            .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+                            ),
                     )
                     return@setOnClickListener
                 }
