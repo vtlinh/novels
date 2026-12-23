@@ -20,14 +20,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/* Cover, title and description of a book added from the phone. Many PDFs
-   carry none of the three, and there is no site to read them from. X
+/* Cover, title, author and description of a book added from the phone. Many
+   PDFs carry none of them, and there is no site to read them from. X
    discards; Save writes all of it, and RESULT_OK says it was tried. Only the library
    record and the cover file change: the book's folder keeps its name, so
    its chapters and the reading spot stay where they are. */
 class BookEditActivity : AppCompatActivity() {
 
     private lateinit var titleInput: EditText
+    private lateinit var authorInput: EditText
     private lateinit var descriptionInput: EditText
     private lateinit var chooseCoverBtn: Button
     private lateinit var saveBtn: Button
@@ -55,6 +56,7 @@ class BookEditActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_book_edit)
         titleInput = findViewById(R.id.bookTitle)
+        authorInput = findViewById(R.id.bookAuthor)
         descriptionInput = findViewById(R.id.bookDescription)
         saveBtn = findViewById(R.id.saveBtn)
         findViewById<View>(R.id.coverWrap).clipToOutline = true
@@ -81,6 +83,7 @@ class BookEditActivity : AppCompatActivity() {
 
     private fun load(fill: Boolean) {
         titleInput.isEnabled = false
+        authorInput.isEnabled = false
         descriptionInput.isEnabled = false
         lifecycleScope.launch {
             val (rec, cover) = withContext(Dispatchers.IO) {
@@ -96,9 +99,11 @@ class BookEditActivity : AppCompatActivity() {
             }
             if (fill) {
                 titleInput.setText(ImportedBook.shownTitle(rec.title, rec.author))
+                authorInput.setText(rec.author)
                 descriptionInput.setText(rec.description)
             }
             titleInput.isEnabled = true
+            authorInput.isEnabled = true
             descriptionInput.isEnabled = true
             book = rec
             showPicks()
@@ -203,7 +208,8 @@ class BookEditActivity : AppCompatActivity() {
     private fun save() {
         val rec = book ?: return
         if (busyWithCover || saving) return
-        val title = ImportedBook.shownTitle(titleInput.text.toString(), rec.author)
+        val author = ImportedBook.cleanAuthor(authorInput.text.toString())
+        val title = ImportedBook.shownTitle(titleInput.text.toString(), author)
         if (title.isEmpty()) {
             toast("Give the book a title first")
             return
@@ -219,7 +225,7 @@ class BookEditActivity : AppCompatActivity() {
             val saved = withContext(Dispatchers.IO) {
                 (cover == null || BookCoverFetch.fromUser(this@BookEditActivity, rec.slug, cover)) && try {
                     DownloadStore.of(this@BookEditActivity)
-                        .setTitleAndDescription(folder, rec.slug, title, description)
+                        .setBookDetails(folder, rec.slug, title, author, description)
                     true
                 } catch (e: Exception) { false }
             }
@@ -229,8 +235,8 @@ class BookEditActivity : AppCompatActivity() {
                 toast("Could not save the changes. Try again.")
                 return@launch
             }
-            /* a better title may find the cover the old one could not */
-            if (title != rec.title) BookCoverFetch.allowRetry(this@BookEditActivity, rec.slug)
+            /* a better title or author may find the cover the old could not */
+            if (title != rec.title || author != rec.author) BookCoverFetch.allowRetry(this@BookEditActivity, rec.slug)
             finish()
         }
     }

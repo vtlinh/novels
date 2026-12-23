@@ -1056,13 +1056,6 @@ class DownloadStore private constructor(context: Context) :
         )
     }
 
-    fun setAuthor(folder: String, slug: String, author: String) {
-        writableDatabase.execSQL(
-            "UPDATE novels SET author=? WHERE folder=? AND slug=?",
-            arrayOf(author, folder, slug),
-        )
-    }
-
     /* Write every novel-page info field we have. Blank inputs leave the stored
        value alone — a status check that failed to find genres must not wipe
        ones a previous download already recorded. A null rating leaves it
@@ -1108,12 +1101,12 @@ class DownloadStore private constructor(context: Context) :
     }
 
     /* The reader's own words for a book added from the phone. Blank is an
-       answer here, unlike in setNovelInfo: it clears the description. The
-       folder keeps the name it was given (dir_name). */
-    fun setTitleAndDescription(folder: String, slug: String, title: String, description: String) {
+       answer here, unlike in setNovelInfo: it clears the author or the
+       description. The folder keeps the name it was given (dir_name). */
+    fun setBookDetails(folder: String, slug: String, title: String, author: String, description: String) {
         writableDatabase.execSQL(
-            "UPDATE novels SET title=?, description=? WHERE folder=? AND slug=?",
-            arrayOf(title, description, folder, slug),
+            "UPDATE novels SET title=?, author=?, description=? WHERE folder=? AND slug=?",
+            arrayOf(title, author, description, folder, slug),
         )
     }
 
