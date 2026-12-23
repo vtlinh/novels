@@ -198,21 +198,19 @@ class ImportedBookTest {
     /* Losing a word is worse than reading one twice. */
     @Test
     fun `different words a hair apart all stay`() {
-        fun read(ops: String) = ImportedBook.read("x.pdf", pdfPage("/F1 10 Tf $ops 0 -14 Td ($PROSE) Tj", emptyList()))
-            .chapters.single().text.lineSequence().first()
-        assertEquals("HelloHi", read("(Hello) Tj 0.2 0 Td (Hi) Tj"))
+        assertEquals("HelloHi", firstLine("(Hello) Tj 0.2 0 Td (Hi) Tj"))
         assertEquals(
             "The quick brownfox jumpsThe lazy dog",
-            read("(The quick brown) Tj 0.02 0 Td (fox jumps) Tj 0.02 0 Td (The lazy dog) Tj"),
+            firstLine("(The quick brown) Tj 0.02 0 Td (fox jumps) Tj 0.02 0 Td (The lazy dog) Tj"),
         )
     }
 
     @Test
     fun `the fuller of two prints stays`() {
-        fun read(ops: String) = ImportedBook.read("x.pdf", pdfPage("/F1 10 Tf $ops 0 -14 Td ($PROSE) Tj", emptyList()))
-            .chapters.single().text.lineSequence().first()
-        assertEquals("Tomb Next", read("(Tom) Tj 0.2 0 Td (Tomb) Tj 30 0 Td (Next) Tj"))
-        assertEquals("Tomb Next", read("(Tomb) Tj 0.2 0 Td (Tom) Tj 30 0 Td (Next) Tj"))
+        assertEquals("Tomb Next", firstLine("(Tom) Tj 0.2 0 Td (Tomb) Tj 30 0 Td (Next) Tj"))
+        assertEquals("Tomb Next", firstLine("(Tomb) Tj 0.2 0 Td (Tom) Tj 30 0 Td (Next) Tj"))
+        assertEquals("Tomb Next", firstLine("(Tom) Tj 0.2 0 Td (Tomb) Tj 0.2 0 Td (Tom) Tj 30 0 Td (Next) Tj"))
+        assertEquals("the b is the next word's own", "Tomb bye", firstLine("(Tomb) Tj 0.2 0 Td (Tom) Tj 30 0 Td (bye) Tj"))
     }
 
     @Test
@@ -349,6 +347,11 @@ class ImportedBookTest {
         }
         return out.toByteArray()
     }
+
+    /* The first line read from a page drawn by `ops`, in 10-point letters. */
+    private fun firstLine(ops: String): String =
+        ImportedBook.read("x.pdf", pdfPage("/F1 10 Tf $ops 0 -14 Td ($PROSE) Tj", emptyList()))
+            .chapters.single().text.lineSequence().first()
 
     /* One page, two JPEG pictures named from its resource dictionary. */
     private fun pdfPage(text: String, images: List<ByteArray>): ByteArray {

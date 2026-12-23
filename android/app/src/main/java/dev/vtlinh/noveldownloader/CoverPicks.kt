@@ -47,6 +47,8 @@ object CoverPicks {
             var whole = false
             try {
                 whole = file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            } catch (e: java.io.IOException) {
+                /* this one is skipped; the next may be smaller */
             } finally {
                 if (whole) saved++ else file.delete()
             }
