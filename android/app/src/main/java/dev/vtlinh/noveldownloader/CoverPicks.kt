@@ -44,10 +44,14 @@ object CoverPicks {
         fun keep(bmp: Bitmap) {
             out.mkdirs()
             val file = File(out, "%d-%02d.jpg".format(java.util.Locale.ROOT, stamp, saved))
-            val whole = try {
-                file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-            } catch (e: java.io.IOException) { false }
-            if (whole) saved++ else file.delete()
+            var whole = false
+            try {
+                whole = file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            } catch (e: java.io.IOException) {
+                /* this one is skipped; the next may be smaller */
+            } finally {
+                if (whole) saved++ else file.delete()
+            }
         }
         /* each on its own: a file the system cannot draw may still hold
            pictures, and the other way round */
