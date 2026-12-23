@@ -1286,7 +1286,7 @@ object ImportedBook {
 
     /* Shadowed and outlined lettering is the same words printed several
        times, each a hair's breadth from the last, and read as they come they
-       repeat: "Converted to Converted to Converted to". Only the last print
+       repeat: "Converted to Converted to Converted to". Only one print
        is kept. The prints do not all stop at the same letter, so what the
        last one added past the first is what the next piece of the line
        starts with, and is taken off there. */
@@ -1337,19 +1337,22 @@ object ImportedBook {
                 added = ""
                 return
             }
-            sb.delete(pieceAt, printAt)
+            /* the fuller print stays, so no letter goes with the other */
+            val laterStays = markOf(now).length >= markOf(before).length
+            if (laterStays) sb.delete(pieceAt, printAt) else sb.setLength(printAt)
             printAt = sb.length
-            added = now.substring(now.commonPrefixWith(before).length)
+            added = (if (laterStays) now else before).substring(now.commonPrefixWith(before).length)
         }
 
         /* One print can run on past the other, but only past its end. A
            single mark can also be doubled within a print ("--" for a "-"). */
         private fun samePrint(a: String, b: String): Boolean {
-            fun letters(s: String) = s.trim().let { t -> if (t.all { it == t[0] }) t.take(1) else t }
-            val x = letters(a)
-            val y = letters(b)
+            val x = markOf(a)
+            val y = markOf(b)
             return x.isNotEmpty() && y.isNotEmpty() && (x.startsWith(y) || y.startsWith(x))
         }
+
+        private fun markOf(s: String) = s.trim().let { t -> if (t.all { it == t[0] }) t.take(1) else t }
     }
 
     private fun readLiteral(data: ByteArray, start: Int): Pair<String, Int> {

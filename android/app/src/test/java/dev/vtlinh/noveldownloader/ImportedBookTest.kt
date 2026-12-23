@@ -205,7 +205,14 @@ class ImportedBookTest {
             "The quick brownfox jumpsThe lazy dog",
             read("(The quick brown) Tj 0.02 0 Td (fox jumps) Tj 0.02 0 Td (The lazy dog) Tj"),
         )
+    }
+
+    @Test
+    fun `the fuller of two prints stays`() {
+        fun read(ops: String) = ImportedBook.read("x.pdf", pdfPage("/F1 10 Tf $ops 0 -14 Td ($PROSE) Tj", emptyList()))
+            .chapters.single().text.lineSequence().first()
         assertEquals("Tomb Next", read("(Tom) Tj 0.2 0 Td (Tomb) Tj 30 0 Td (Next) Tj"))
+        assertEquals("Tomb Next", read("(Tomb) Tj 0.2 0 Td (Tom) Tj 30 0 Td (Next) Tj"))
     }
 
     @Test
