@@ -179,13 +179,13 @@
                                 </HorizontalScrollView>
                             </LinearLayout>
 
-                            <!-- cover, title and description; only for a book
+                            <!-- cover, title, author and description; only for a book
                                  added from the phone -->
                             <ImageView
                                 android:id="@+id/editBookBtn"
                                 style="@style/ToolbarIcon"
                                 android:src="@drawable/ic_edit"
-                                android:contentDescription="Edit cover, title and description"
+                                android:contentDescription="Edit cover, title, author and description"
                                 android:visibility="gone" />
                         </LinearLayout>
 

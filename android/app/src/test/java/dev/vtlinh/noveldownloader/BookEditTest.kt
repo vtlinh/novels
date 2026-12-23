@@ -32,6 +32,12 @@ class BookEditTest {
     }
 
     @Test
+    fun authorIsOneLineAndMayBeBlank() {
+        assertEquals("Frank Herbert", ImportedBook.cleanAuthor("  Frank\n Herbert "))
+        assertEquals("", ImportedBook.cleanAuthor(" \n "))
+    }
+
+    @Test
     fun coverShrinksToFitAndNeverGrows() {
         assertEquals(900 to 1200, Covers.fitInside(3000, 4000, 1200))
         assertEquals(1200 to 900, Covers.fitInside(4000, 3000, 1200))

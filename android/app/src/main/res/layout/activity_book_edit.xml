@@ -171,6 +171,29 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
+                android:labelFor="@id/bookAuthor"
+                android:text="AUTHOR"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:textColor="@color/muted"
+                android:letterSpacing="0.08" />
+
+            <EditText
+                android:id="@+id/bookAuthor"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_input"
+                android:padding="11dp"
+                android:textSize="16sp"
+                android:textColor="@color/fg"
+                android:inputType="textCapWords"
+                android:importantForAutofill="no" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
                 android:labelFor="@id/bookDescription"
                 android:text="DESCRIPTION"
                 android:textSize="11sp"

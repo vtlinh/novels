@@ -66,7 +66,7 @@ object BookCoverFetch {
         return write(DownloadEngine.coverFile(context, slug), jpeg.toByteArray(), onlyIfAbsent = false)
     }
 
-    /* The book's title changed, so an earlier search that found nothing no
+    /* The book's title or author changed, so an earlier search that found nothing no
        longer says anything. */
     fun allowRetry(context: Context, slug: String) {
         clearMiss(context, slug)

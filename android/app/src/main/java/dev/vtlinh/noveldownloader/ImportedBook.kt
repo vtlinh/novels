@@ -80,7 +80,7 @@ object ImportedBook {
     fun fromFile(url: String) = addedFromPhone(url) || Sites.forUrl(url)?.servesFiles == true
 
     /* Added from a file on the phone, so no site knows the book: its title,
-       description and cover are the reader's to edit, and nothing else
+       author, description and cover are the reader's to edit, and nothing else
        writes them later. */
     fun addedFromPhone(url: String) = url.startsWith(URL_MARK)
 
@@ -1833,7 +1833,8 @@ object ImportedBook {
     }
 
     private fun cleanTitle(s: String) = s.replace('\u0000', ' ').replace(Regex("\\s+"), " ").trim().take(300)
-    private fun cleanAuthor(s: String) = s.replace('\u0000', ' ').replace(Regex("\\s+"), " ").trim().take(200)
+    /* An author's name on one line, from a file or typed by the reader. */
+    fun cleanAuthor(s: String) = s.replace('\u0000', ' ').replace(Regex("\\s+"), " ").trim().take(200)
     private fun cleanDesc(s: String) = s.replace('\u0000', ' ').replace(Regex("\\s+"), " ").trim().take(4000)
 
     private fun decodeBytes(data: ByteArray, encoding: Int): String {
