@@ -51,6 +51,58 @@ object SpeechText {
        the single … character; two dots are left (a range, or ".." ). */
     const val ELLIPSIS = "\\u2026|\\.{3,}"
 
+    /* Some books print an ellipsis with gaps: ". . ." or ". . . .". It is
+       one mark, but each dot looked like a sentence of its own. Returns the
+       end of the spaced run starting at `at`, or null when there is none.
+
+       ReaderText keeps the run in one sentence and apply() closes the gaps;
+       both ask here, so they cannot disagree about what a run is.
+
+       A run stuck to the word after it (". . .and then") counts only when it
+       is three or more lone dots. "He left. ...And then" is a full stop and
+       a new sentence, and "a. .5" is a number. */
+    fun spacedDotsEnd(text: CharSequence, at: Int): Int? {
+        var i = at
+        var end = at
+        var groups = 0
+        var loneDots = true
+        while (true) {
+            val start = i
+            while (i < text.length && isDot(text[i])) i++
+            if (i == start) break
+            if (i - start > 1 || text[start] == '\u2026') loneDots = false
+            groups++
+            end = i
+            while (i < text.length && isGap(text[i])) i++
+        }
+        if (groups < 2) return null
+        val stuckToWord = end < text.length && text[end].isLetterOrDigit()
+        if (stuckToWord && !(loneDots && groups >= 3)) return null
+        return end
+    }
+
+    private fun isDot(c: Char) = c == '.' || c == '\u2026'
+
+    /* Any space that stays on the line, the no-break one included: books
+       use it to keep the dots together. */
+    private fun isGap(c: Char) = c != '\n' && (c.isWhitespace() || c == '\u200B' || c == '\u2060')
+
+    /* ". . ." as "...", so a rule written for "..." matches it. */
+    fun joinSpacedDots(text: String): String {
+        val out = StringBuilder(text.length)
+        var i = 0
+        while (i < text.length) {
+            val end = spacedDotsEnd(text, i)
+            if (end == null) {
+                out.append(text[i++])
+            } else {
+                out.append(text.substring(i, end).filter(::isDot))
+                i = end
+            }
+        }
+        return out.toString()
+    }
+
     private val SINGLE_QUOTE_CHARS = setOf(
         '\'', '\u2018', '\u2019', '\u201A', '\u201B', '`', '\u00B4',
     )
@@ -75,8 +127,9 @@ object SpeechText {
     private val WS = Regex("\\s+")
 
     /* The same rewrite the reader hands to the engine: all-caps folded
-       when the Reading setting is on, trailing space so end-anchored
-       rules fire, one bad rule skipped, whitespace collapsed. When
+       when the Reading setting is on, spaced dots joined, trailing space
+       so end-anchored rules fire, one bad rule skipped, whitespace
+       collapsed. When
        sayNumbers is on, a whole number Google would read as "oh oh oh"
        is then said in words — see sayCardinals. The reader turns that
        off for a Vietnamese chapter. */
@@ -86,7 +139,7 @@ object SpeechText {
         foldCaps: Boolean = FOLD_ALL_CAPS_DEFAULT,
         sayNumbers: Boolean = true,
     ): String {
-        var s = "${if (foldCaps) foldAllCaps(text) else text} "
+        var s = "${joinSpacedDots(if (foldCaps) foldAllCaps(text) else text)} "
         for ((re, rep) in rules) {
             s = try { re.replace(s, rep) } catch (e: Exception) { s }
         }

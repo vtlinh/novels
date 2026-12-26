@@ -310,4 +310,34 @@ class SpeechTextTest {
             SpeechText.apply(emptyList(), "HEALTH: 8,000 OVER 8,000"),
         )
     }
+
+    /* THE DEFECT. ". . ." was spoken one dot at a time, and a rule for
+       "..." never matched it. */
+    @Test
+    fun `spaced dots are spoken as one word`() {
+        fun plain(text: String) = SpeechText.apply(emptyList(), text)
+        assertEquals("Wait ... then go", plain("Wait . . . then go"))
+        assertEquals("Wait....", plain("Wait. . . ."))
+        assertEquals("Wait ..", plain("Wait . ."))
+        assertEquals("Wait ... then", plain("Wait .\u00A0.\u00A0. then"))
+        assertEquals("Wait ... then", plain("Wait .   .  . then"))
+        assertEquals("...and then", plain(". . .and then"))
+        assertEquals("\u2026\u2026 then", plain("\u2026 \u2026 then"))
+    }
+
+    @Test
+    fun `a rule for three dots replaces the spaced ones`() {
+        val rule = Regex(SpeechText.literalPattern("...", false)) to "pause"
+        assertEquals("Wait pause then go", SpeechText.apply(listOf(rule), "Wait . . . then go"))
+        /* the reader's own rules run before the built-in silence */
+        assertEquals("pause", SpeechText.apply(listOf(rule) + punct, ". . ."))
+        assertEquals("Wait then go", spoken("Wait . . . then go"))
+    }
+
+    @Test
+    fun `dots that are not one mark keep their spaces`() {
+        for (text in listOf("He left. ...And then", "a. .5 share", "One. Two. Three.", "One.\n. Two")) {
+            assertEquals(text, SpeechText.joinSpacedDots(text))
+        }
+    }
 }

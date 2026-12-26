@@ -280,4 +280,25 @@ class ReaderTextTest {
         assertEquals(ReaderPlace(3, 12), spoken.afterInsert(insertedAt = 0, inserted = 2))
         assertEquals(spoken, spoken.afterInsert(insertedAt = 2, inserted = 2))
     }
+
+    /* THE DEFECT. Each dot of ". . ." was a sentence of its own. */
+    @Test
+    fun `spaced dots do not split a sentence`() {
+        assertEquals("Wait . . . then go.", sentence("Wait . . . then go. Now."))
+        assertEquals("Wait . . . .", sentence("Wait . . . . Then he went."))
+        assertEquals("\"Wait. . .\"", sentence("\"Wait. . .\" He went."))
+        assertEquals(". . .", sentence(". . .\nHe went."))
+        assertEquals("Wait .\u00A0.\u00A0. then go.", sentence("Wait .\u00A0.\u00A0. then go. Now."))
+    }
+
+    @Test
+    fun `a sentence that opens with dots still starts after the full stop`() {
+        assertEquals("He left.", sentence("He left. ...And then he came back."))
+    }
+
+    @Test
+    fun `a tap on spaced dots starts at their sentence`() {
+        val body = "Go. Wait . . . then go."
+        assertEquals(4, ReaderText.sentStartOf(body, body.lastIndexOf(". then")))
+    }
 }
