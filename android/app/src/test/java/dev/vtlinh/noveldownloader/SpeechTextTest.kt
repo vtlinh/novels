@@ -322,6 +322,8 @@ class SpeechTextTest {
         assertEquals("Wait ... then", plain("Wait .\u00A0.\u00A0. then"))
         assertEquals("Wait ... then", plain("Wait .   .  . then"))
         assertEquals("...and then", plain(". . .and then"))
+        assertEquals("Wait......and then", plain("Wait... . . .and then"))
+        assertEquals("Wait....and then", plain("Wait.. . .and then"))
         assertEquals("\u2026\u2026 then", plain("\u2026 \u2026 then"))
     }
 

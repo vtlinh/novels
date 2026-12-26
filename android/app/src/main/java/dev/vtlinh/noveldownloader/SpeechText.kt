@@ -59,28 +59,29 @@ object SpeechText {
        both ask here, so they cannot disagree about what a run is.
 
        A run stuck to the word after it (". . .and then") counts only when it
-       is three or more lone dots. "He left. ...And then" is a full stop and
-       a new sentence, and "a. .5" is a number. */
+       has three or more groups and the last is a lone dot. "He left. ...And
+       then" is a full stop and a new sentence, and "a. .5" is a number. */
     fun spacedDotsEnd(text: CharSequence, at: Int): Int? {
-        /* a run is measured once, from its first dot: a contents page can
-           hold a line of hundreds */
+        /* "....." is measured from its first dot only: a contents page can
+           hold hundreds. A later dot has no more groups and the same last
+           one, so it could not give a run the first dot did not. */
         if (at > 0 && isDot(text[at - 1])) return null
         var i = at
         var end = at
         var groups = 0
-        var loneDots = true
+        var lastIsLone = false
         while (true) {
             val start = i
             while (i < text.length && isDot(text[i])) i++
             if (i == start) break
-            if (i - start > 1 || text[start] == '\u2026') loneDots = false
+            lastIsLone = i - start == 1 && text[start] == '.'
             groups++
             end = i
             while (i < text.length && isGap(text[i])) i++
         }
         if (groups < 2) return null
         val stuckToWord = end < text.length && text[end].isLetterOrDigit()
-        if (stuckToWord && !(loneDots && groups >= 3)) return null
+        if (stuckToWord && !(lastIsLone && groups >= 3)) return null
         return end
     }
 
