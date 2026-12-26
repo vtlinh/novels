@@ -53,6 +53,8 @@ object ReaderText {
         if (i >= body.length) return null
         var j = i
         while (j < body.length) {
+            /* ". . ." is one mark: only its last dot can end the sentence */
+            SpeechText.spacedDotsEnd(body, j)?.let { j = it - 1 }
             val c = body[j]
             if (c == '\n') break
             if (c == '.' || c == '!' || c == '?' || c == '\u2026') {

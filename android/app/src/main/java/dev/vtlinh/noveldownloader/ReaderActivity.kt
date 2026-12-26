@@ -1984,15 +1984,13 @@ class ReaderActivity : AppCompatActivity() {
     private fun cleanForSpeech(sentence: String, lang: String): String {
         val rules = if (lang == "en") userSpeechRules + defaultSpeechRules else userSpeechRules
         val fold = prefs.getBoolean(SpeechText.FOLD_ALL_CAPS_KEY, SpeechText.FOLD_ALL_CAPS_DEFAULT)
-        /* Folding has to happen even with no rules — Google still shouts
-           an all-caps sentence, and a timeout must not put the shout back.
+        /* Folding and joining ". . ." have to happen even with no rules —
+           Google still shouts an all-caps sentence, and a timeout must not
+           put the shout back.
            English also says 300000 as words; a Vietnamese chapter
            keeps the digits. */
         val say = lang == "en"
-        fun plain(): String {
-            val s = if (fold) SpeechText.foldAllCaps(sentence) else sentence
-            return if (say) SpeechText.sayCardinals(s) else s
-        }
+        fun plain() = SpeechText.apply(emptyList(), sentence, fold, sayNumbers = say)
         if (rules.isEmpty()) return plain()
         val out = SpeechEdits.within(RULE_BUDGET_MS) {
             SpeechText.apply(rules, sentence, fold, sayNumbers = say)
