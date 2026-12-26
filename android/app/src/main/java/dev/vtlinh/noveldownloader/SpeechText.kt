@@ -62,6 +62,9 @@ object SpeechText {
        is three or more lone dots. "He left. ...And then" is a full stop and
        a new sentence, and "a. .5" is a number. */
     fun spacedDotsEnd(text: CharSequence, at: Int): Int? {
+        /* a run is measured once, from its first dot: a contents page can
+           hold a line of hundreds */
+        if (at > 0 && isDot(text[at - 1])) return null
         var i = at
         var end = at
         var groups = 0
@@ -119,7 +122,9 @@ object SpeechText {
             if (c in SINGLE_QUOTE_CHARS) return "(?<!\\w)$SINGLE_QUOTE_CLASS+(?!\\w)"
             if (c in DOUBLE_QUOTE_CHARS) return "(?<!\\w)$DOUBLE_QUOTE_CLASS+(?!\\w)"
         }
-        var p = Regex.escape(pattern)
+        /* apply() closes the gaps in the sentence, so a ". . ." copied from
+           the page has to lose them too or it never matches */
+        var p = Regex.escape(joinSpacedDots(pattern))
         if (wholeWord) p = "\\b(?:$p)\\b"
         return p
     }

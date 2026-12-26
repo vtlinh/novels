@@ -329,6 +329,8 @@ class SpeechTextTest {
     fun `a rule for three dots replaces the spaced ones`() {
         val rule = Regex(SpeechText.literalPattern("...", false)) to "pause"
         assertEquals("Wait pause then go", SpeechText.apply(listOf(rule), "Wait . . . then go"))
+        val asPrinted = Regex(SpeechText.literalPattern(". . .", false)) to "pause"
+        assertEquals("Wait pause then go", SpeechText.apply(listOf(asPrinted), "Wait . . . then go"))
         /* the reader's own rules run before the built-in silence */
         assertEquals("pause", SpeechText.apply(listOf(rule) + punct, ". . ."))
         assertEquals("Wait then go", spoken("Wait . . . then go"))

@@ -288,6 +288,7 @@ class ReaderTextTest {
         assertEquals("Wait . . . .", sentence("Wait . . . . Then he went."))
         assertEquals("\"Wait. . .\"", sentence("\"Wait. . .\" He went."))
         assertEquals(". . .", sentence(". . .\nHe went."))
+        assertEquals("Wait . . .And then go.", sentence("Wait . . .And then go. Now."))
         assertEquals("Wait .\u00A0.\u00A0. then go.", sentence("Wait .\u00A0.\u00A0. then go. Now."))
     }
 
