@@ -461,6 +461,9 @@ class ReaderActivity : AppCompatActivity() {
        empty (see resyncIfRenamed) */
     private var openedOnce = false
     private var english = true
+    /* whether the loaded chapters had their foreign letters left out; the
+       saved setting can be newer until the next openAt */
+    private var hideForeign = ForeignLetters.HIDE_DEFAULT
     private var fontSp = 16f
 
     /* ---- text-to-speech ---- */
@@ -2290,6 +2293,7 @@ class ReaderActivity : AppCompatActivity() {
         super.onResume()
         reloadSpeechRules()   // pick up any changes made on the Speech-edits screen
         resyncIfRenamed()     // a rename while we were away must not latch saving off
+        reloadIfHideForeignChanged()
         loadNovelTtsLang()    // the novel-settings pin may have changed while away
         claimTtsIfFree()      // the novel being read may have ended since we opened
         updatePlayBtn()
@@ -2570,6 +2574,7 @@ class ReaderActivity : AppCompatActivity() {
                     ensureSavedVoice()
                 }
             },
+            onClose = { reloadIfHideForeignChanged() },
         )
     }
 
@@ -2870,7 +2875,10 @@ class ReaderActivity : AppCompatActivity() {
        the run that translated them — so a chapter read in Vietnamese now
        resolves to its English translation and no shift would ever match,
        leaving the reader unable to save its place for the rest of the
-       session. Either heading identifies the chapter. */
+       session. Either heading identifies the chapter.
+
+       Each as written AND as shown: a loaded heading has already lost its
+       foreign letters when the reader asked for that. */
     private suspend fun headingsIn(ch: ChapterListActivity.Companion.Chapters, i: Int): List<String> {
         if (i < 0 || i >= ch.ordered.size) return emptyList()
         val name = ch.ordered[i]
@@ -2882,9 +2890,26 @@ class ReaderActivity : AppCompatActivity() {
                     if (Zips.isGzRef(ref)) Zips.readGz(contentResolver, treeUri!!, Zips.gzDocId(ref))
                     else Saf.readText(contentResolver, treeUri!!, ref)
                 } catch (e: Exception) { null }
-                    ?.lineSequence()?.firstOrNull()?.trim()?.ifEmpty { null }
             }
+                .flatMap { listOf(it, shownText(it)) }
+                .mapNotNull { it.lineSequence().firstOrNull()?.trim()?.ifEmpty { null } }
         }
+    }
+
+    private fun savedHideForeign() =
+        prefs.getBoolean(ForeignLetters.HIDE_KEY, ForeignLetters.HIDE_DEFAULT)
+
+    private fun shownText(raw: String): String = if (hideForeign) ForeignLetters.hide(raw) else raw
+
+    /* Reload at the same paragraph when the setting changed since the
+       loaded chapters were read. Whatever stops it now (a load in flight, a
+       listing a rename has moved) leaves it to the next open or resume. */
+    private fun reloadIfHideForeignChanged() {
+        if (loading || loadedChapters.isEmpty() || savedHideForeign() == hideForeign) return
+        if (DownloadEngine.renameEpochOf(intent.getStringExtra("slug") ?: "") != chaptersEpoch) return
+        val (idx, para) = currentPosition() ?: return
+        if (speaking) pendingSpeakAfterOpen = true
+        openAt(idx, para)
     }
 
     private suspend fun readAt(i: Int): CharSequence? {
@@ -2898,7 +2923,7 @@ class ReaderActivity : AppCompatActivity() {
                 Zips.isGzRef(ref) -> Zips.readGz(contentResolver, treeUri!!, Zips.gzDocId(ref))
                 else -> Saf.readText(contentResolver, treeUri!!, ref)
             } ?: return@withContext null
-            decorateChapter(name, raw)
+            decorateChapter(name, shownText(raw))
         }
     }
 
@@ -3172,6 +3197,7 @@ class ReaderActivity : AppCompatActivity() {
            own could still be undone by that assignment. */
         openedOnce = true
         loading = true
+        hideForeign = savedHideForeign()
         loadReady = false
         prependQueued = false
         val p = pos.coerceIn(0, ch.ordered.size - 1)
