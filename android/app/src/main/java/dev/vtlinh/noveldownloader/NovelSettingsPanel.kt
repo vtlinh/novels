@@ -102,6 +102,7 @@ class NovelSettingsPanel(
 
     init {
         find<TextView>(R.id.novelTitle).text = title
+        if (EnglishOnly.enabled(host)) find<View>(R.id.translateRow).visibility = View.GONE
         find<Button>(R.id.recheckBtn).setOnClickListener { recheck() }
         find<Button>(R.id.redownloadBtn).setOnClickListener { confirmRedownload() }
         bindHelp(R.id.markCompleteHelp, "Complete") { markCompleteHelp }

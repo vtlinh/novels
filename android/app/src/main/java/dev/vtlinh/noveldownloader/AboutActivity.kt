@@ -36,6 +36,12 @@ class AboutActivity : AppCompatActivity() {
 
         findViewById<TextView>(R.id.backBtn).setOnClickListener { finish() }
 
+        if (EnglishOnly.enabled(this)) {
+            findViewById<TextView>(R.id.aboutText).text =
+                "A personal novel reader and downloader. It downloads chapters from the " +
+                    "websites and can read them aloud — all offline once downloaded."
+        }
+
         val versionName = try {
             packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
         } catch (e: Exception) { "?" }

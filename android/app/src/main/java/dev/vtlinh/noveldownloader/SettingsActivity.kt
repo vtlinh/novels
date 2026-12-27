@@ -18,7 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /* App settings: the Storage card (download folder, library size, and
-   "Compress my novels"), the Anthropic API key and Slack bot token,
+   "Compress my novels"), English only, the Anthropic API key and Slack bot token,
    library-wide chapter pictures, library auto status-check interval,
    and reading options. Toggling compression starts a background pass
    that converts every novel to match; new downloads follow the same
@@ -109,6 +109,14 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
+        val englishOnlyCheck = findViewById<CheckBox>(R.id.englishOnlyCheck)
+        englishOnlyCheck.isChecked = EnglishOnly.enabled(this)
+        syncEnglishOnly()
+        englishOnlyCheck.setOnCheckedChangeListener { _, checked ->
+            EnglishOnly.set(this, checked)
+            syncEnglishOnly()
+        }
+
         /* Automatic library status check: 0 = never, 1..7 = minimum days
            between foreground sweeps (StatusAutoCheck, same lifecycle as the
            self-updater). */
@@ -150,6 +158,13 @@ class SettingsActivity : AppCompatActivity() {
             "Makes your downloaded novels and documents smaller so they take up less space. You can still read them as usual.",
         )
         bindHelp(
+            R.id.englishOnlyHelp, "English only",
+            "Hides translation, and the Vietnamese websites on the Browse page. " +
+                "Nothing is translated while this is on, even a novel you set to translate.\n\n" +
+                "Vietnamese novels can still be downloaded, read, and read aloud. " +
+                "Translations you already have are kept and shown.",
+        )
+        bindHelp(
             R.id.apiKeyHelp, "Anthropic API key",
             "Lets the app translate chapters into English. Translation costs money, charged to your Anthropic account.",
         )
@@ -171,18 +186,26 @@ class SettingsActivity : AppCompatActivity() {
             "How often the app looks for new chapters in your novels.",
         )
         bindHelp(
-            R.id.autoDownloadAllHelp, "Download new chapters of every novel",
-            "When the app checks for new chapters, it also downloads every chapter " +
-                "your novels are missing, each novel as soon as it has been checked.\n\n" +
-                "When this is off, only novels with their own auto-download turned on " +
-                "are downloaded. Novels you set to translate are translated as they " +
-                "download, which costs money.",
-        )
-        bindHelp(
             R.id.keepAwakeHelp, "Keep screen awake",
             "Keeps the screen on while the app is reading aloud.",
         )
         bindAutoImage()
+    }
+
+    /* What Settings says about translation, gone while English only is on.
+       The saved key stays where it is. */
+    private fun syncEnglishOnly() {
+        val on = EnglishOnly.enabled(this)
+        findViewById<View>(R.id.apiKeyCard).visibility = if (on) View.GONE else View.VISIBLE
+        bindHelp(
+            R.id.autoDownloadAllHelp, "Download new chapters of every novel",
+            "When the app checks for new chapters, it also downloads every chapter " +
+                "your novels are missing, each novel as soon as it has been checked.\n\n" +
+                "When this is off, only novels with their own auto-download turned on " +
+                "are downloaded." +
+                if (on) "" else " Novels you set to translate are translated as they " +
+                    "download, which costs money.",
+        )
     }
 
     private fun bindAutoImage() {

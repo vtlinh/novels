@@ -312,7 +312,7 @@ class NovelListActivity : AppCompatActivity() {
             return
         }
         folderKey = tree
-        val translate = prefs.getBoolean("translate", false)
+        val translate = prefs.getBoolean("translate", false) && !EnglishOnly.enabled(this)
         val apiKey = (prefs.getString("apiKey", "") ?: "").trim()
         if (translate && apiKey.isEmpty()) {
             findViewById<TextView>(R.id.statusText).text =

@@ -1592,6 +1592,12 @@ class DownloadEngine(
             log("Unsupported URL: $novelUrl")
             return@withContext
         }
+        /* English only wins over every stored translate answer. Asked again
+           at each point that spends, and while a translation runs, where it
+           acts as Stop does: the chapters can take an hour, and a reader who
+           turned it on meanwhile must not be charged for more. */
+        fun mayTranslate() = translate && !EnglishOnly.enabled(context)
+
         val (base, slug) = site.normalize(novelUrl)
         /* asked before any fetch, so nothing is downloaded for it */
         if (site.servesFiles) {
@@ -1958,13 +1964,13 @@ class DownloadEngine(
            with the translate preference left on spent an API call on an
            English title and could then RENAME the whole folder to the
            round-tripped result, which the user never asked for. */
-        if (translate && apiKey.isNotBlank() && !stopRequested &&
+        if (mayTranslate() && apiKey.isNotBlank() && !stopRequested &&
             (!sourceEnglish || forceTranslate)
         ) {
             status("Translating title…")
             val t = translator ?: Translator(context, apiKey, log, status).also { translator = it }
             val english = try {
-                t.ensureEnglishTitle(title, store, folderKey, slug) { stopRequested }
+                t.ensureEnglishTitle(title, store, folderKey, slug) { stopRequested || !mayTranslate() }
             } catch (e: Exception) { log("Title translation failed — ${e.message}"); null }
             if (!english.isNullOrBlank()) {
                 /* Pick a folder; never rename one. See Ownership.translatedFolder
@@ -2514,14 +2520,14 @@ class DownloadEngine(
             )
         } catch (e: Exception) {}
 
-        if (translate && sourceEnglish && !forceTranslate) {
+        if (mayTranslate() && sourceEnglish && !forceTranslate) {
             log("Source is already in English — skipping translation.")
-        } else if (translate && apiKey.isNotBlank() && !stopRequested) {
+        } else if (mayTranslate() && apiKey.isNotBlank() && !stopRequested) {
             try {
                 val t = translator ?: Translator(context, apiKey, log, status).also { translator = it }
                 t.translate(dir, store, folderKey, slug, chapters.mapNotNull { ch ->
                     ch.filename?.takeIf { it in existing || it in thisRunSaved.values }
-                }) { stopRequested }
+                }) { stopRequested || !mayTranslate() }
             } catch (e: Exception) {
                 log("TRANSLATION FAILED — ${e.message}")
             }
