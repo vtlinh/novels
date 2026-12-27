@@ -616,7 +616,7 @@ class ReaderActivity : AppCompatActivity() {
            unless that one is being read aloud. */
         if (ownsTts) rememberReading()
 
-        english = prefs.getString("readerLang", "en") == "en"
+        english = EnglishOnly.enabled(this) || prefs.getString("readerLang", "en") == "en"
         fontSp = prefs.getFloat(ReadingSettingsPanel.FONT_KEY, ReadingSettingsPanel.FONT_DEFAULT)
 
         titleBar = findViewById(R.id.readerTitle)
@@ -2548,7 +2548,11 @@ class ReaderActivity : AppCompatActivity() {
         val link = ReadingSettingsPanel.Reader(
             fontSp = { fontSp },
             adjustFont = { adjustFont(it) },
-            languageSwitch = if (chapters?.translated?.isNotEmpty() == true) {
+            /* a reader left open on the Vietnamese text keeps its way back
+               to English */
+            languageSwitch = if (chapters?.translated?.isNotEmpty() == true &&
+                !(english && EnglishOnly.enabled(this))
+            ) {
                 if (english) "Switch to Tiếng Việt" else "Switch to English"
             } else {
                 null
@@ -2850,7 +2854,11 @@ class ReaderActivity : AppCompatActivity() {
         }
         val pos = currentPosition()
         english = !english
-        prefs.edit().putString("readerLang", if (english) "en" else "vi").apply()
+        /* English only chooses for the reader; keep their own choice for when
+           it is turned off */
+        if (!EnglishOnly.enabled(this)) {
+            prefs.edit().putString("readerLang", if (english) "en" else "vi").apply()
+        }
         openAt(pos?.first ?: (nextIdx - 1).coerceAtLeast(0), pos?.second ?: 0)
     }
 

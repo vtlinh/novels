@@ -109,7 +109,7 @@ class BrowserActivity : AppCompatActivity() {
     }
 
     /* What the start screen lists: EVERY supported site, most recently
-       visited first.
+       visited first — less the Vietnamese ones when English only is on.
 
        It used to list browsing history and nothing else, which meant a site
        became visible only after you had already found it — a newly supported
@@ -133,13 +133,16 @@ class BrowserActivity : AppCompatActivity() {
         fun lastVisit(host: String) =
             seen[host] ?: seen.entries.firstOrNull { (k, _) -> sameSite(k, host) }?.value ?: 0L
 
-        val supported = Sites.all.flatMap { it.hosts }.distinct()
+        val supported = Sites.offered(EnglishOnly.enabled(this)).flatMap { it.hosts }.distinct()
         val ranked = supported.sortedWith(
             compareByDescending<String> { lastVisit(it) }
                 .thenBy { supported.indexOf(it) },
         )
+        /* against every site, not just those listed: a hidden one must not
+           come back as a visited domain */
+        val known = Sites.all.flatMap { it.hosts }
         val others = seen.entries.sortedByDescending { it.value }.map { it.key }
-            .filter { h -> supported.none { sameSite(it, h) } }
+            .filter { h -> known.none { sameSite(it, h) } }
         return ranked + others
     }
 
@@ -164,12 +167,14 @@ class BrowserActivity : AppCompatActivity() {
         /* always open at the site level: the start page of the site the
            saved URL belongs to, or the default site */
         val saved = prefs.getString("url", "") ?: ""
+        val offered = Sites.offered(EnglishOnly.enabled(this))
+        val defaultStart = offered.first().let { "https://${it.hosts.first()}${it.startPath}" }
         val start = try {
             val u = java.net.URI(saved)
-            val site = Sites.forUrl(saved)
+            val site = Sites.forUrl(saved)?.takeIf { it in offered }
             if (site != null && u.host != null) "${u.scheme}://${u.host}${site.startPath}"
-            else "https://truyenfull.today/"
-        } catch (e: Exception) { "https://truyenfull.today/" }
+            else defaultStart
+        } catch (e: Exception) { defaultStart }
 
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
@@ -367,6 +372,7 @@ class BrowserActivity : AppCompatActivity() {
         val web = findViewById<WebView>(R.id.webview)
         val history = startScreenDomains()
         val list = findViewById<android.widget.ListView>(R.id.recentList)
+        val englishOnly = EnglishOnly.enabled(this)
         /* a supported site shows what it offers and the language it
            publishes in; a visited domain no site claims shows its name alone */
         list.adapter = object : android.widget.ArrayAdapter<String>(
@@ -386,7 +392,8 @@ class BrowserActivity : AppCompatActivity() {
                 }
                 v.findViewById<android.widget.TextView>(R.id.siteLanguage).apply {
                     text = if (site?.english == true) "EN" else "VN"
-                    visibility = shown
+                    /* every listed site is English then, so it says nothing */
+                    visibility = if (englishOnly) View.GONE else shown
                 }
                 return v
             }
@@ -462,7 +469,7 @@ class BrowserActivity : AppCompatActivity() {
         val box = findViewById<CheckBox>(R.id.browseTranslate)
         /* nothing downloadable here, so nothing to offer translating */
         val site = Sites.forUrl(url)
-        if (site == null) { box.visibility = View.GONE; return }
+        if (site == null || EnglishOnly.enabled(this)) { box.visibility = View.GONE; return }
         val english = site.english
         box.visibility = View.VISIBLE
         /* detach while setting isChecked so syncing doesn't count as a tick */
@@ -526,7 +533,7 @@ class BrowserActivity : AppCompatActivity() {
             return
         }
         val box = findViewById<CheckBox>(R.id.browseTranslate)
-        val translate = box.isEnabled && box.isChecked
+        val translate = box.isEnabled && box.isChecked && !EnglishOnly.enabled(this)
         val key = apiKey()
         if (translate && key.isEmpty()) {
             promptForApiKey(onSaved = { startDownload(url) }, onCancel = {})

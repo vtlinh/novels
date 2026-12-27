@@ -21,6 +21,11 @@ object Sites {
         Standardebooks, Gutenberg, Bdebooks,
     )
 
+    /* The sites the app suggests. With English only on, a Vietnamese one is
+       left out here but still answers forUrl: its novels keep downloading. */
+    fun offered(englishOnly: Boolean): List<Site> =
+        if (englishOnly) all.filter { it.english } else all
+
     fun forUrl(url: String): Site? = all.firstOrNull { it.matches(url) }
 
     /* Host the novel was downloaded from, for the info screen. Not the

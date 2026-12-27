@@ -15,6 +15,20 @@ class SitesTest {
     private val novelfull = Sites.all.first { it.name == "novelfull" }
 
     @Test
+    fun `english only offers no vietnamese site but still answers for one`() {
+        val offered = Sites.offered(englishOnly = true)
+        assertTrue(offered.isNotEmpty() && offered.all { it.english })
+        assertEquals(Sites.all.filter { it.english }, offered)
+        assertFalse(truyenfull in offered)
+        assertEquals(truyenfull, Sites.forUrl("https://truyenfull.today/tu-tien/"))
+    }
+
+    @Test
+    fun `without english only every site is offered`() {
+        assertEquals(Sites.all, Sites.offered(englishOnly = false))
+    }
+
+    @Test
     fun `a truyenfull chapter path is in the listing`() {
         assertTrue(truyenfull.isChapterInList("/tu-tien/chuong-100/", "tu-tien"))
     }

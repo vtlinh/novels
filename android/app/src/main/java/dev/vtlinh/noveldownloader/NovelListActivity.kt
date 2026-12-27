@@ -287,7 +287,8 @@ class NovelListActivity : AppCompatActivity() {
         val site = Sites.forUrl(typed)
         if (site == null) {
             findViewById<TextView>(R.id.statusText).text =
-                "Enter a novel URL from " + Sites.all.flatMap { it.hosts }.joinToString(", ")
+                "Enter a novel URL from " +
+                    Sites.offered(EnglishOnly.enabled(this)).flatMap { it.hosts }.joinToString(", ")
             return
         }
         val url = try {
@@ -312,7 +313,7 @@ class NovelListActivity : AppCompatActivity() {
             return
         }
         folderKey = tree
-        val translate = prefs.getBoolean("translate", false)
+        val translate = prefs.getBoolean("translate", false) && !EnglishOnly.enabled(this)
         val apiKey = (prefs.getString("apiKey", "") ?: "").trim()
         if (translate && apiKey.isEmpty()) {
             findViewById<TextView>(R.id.statusText).text =

@@ -169,8 +169,57 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- ══ Anthropic API key ══ -->
+        <!-- ══ Language ══ -->
         <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:orientation="vertical"
+            android:background="@drawable/bg_settings_card"
+            android:padding="18dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Language"
+                android:textSize="16sp"
+                android:textStyle="bold"
+                android:textColor="@color/fg" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <CheckBox
+                    android:id="@+id/englishOnlyCheck"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:paddingStart="6dp"
+                    android:text="English only"
+                    android:textSize="14sp"
+                    android:textColor="@color/fg"
+                    app:buttonTint="@color/accent" />
+
+                <ImageView
+                    android:id="@+id/englishOnlyHelp"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:layout_marginStart="4dp"
+                    android:padding="5dp"
+                    android:src="@drawable/ic_help"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:contentDescription="About English only" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- ══ Anthropic API key (translation only) ══ -->
+        <LinearLayout
+            android:id="@+id/apiKeyCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
