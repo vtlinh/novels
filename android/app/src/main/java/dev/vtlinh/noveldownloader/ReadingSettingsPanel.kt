@@ -7,9 +7,8 @@ import androidx.appcompat.app.AppCompatActivity
 
 /* The Reading tab of the settings page (SettingsPage): font size, pauses,
    all-caps, other languages, sleep timer, shake to reset. Everything here
-   is a saved
-   preference the reader reads when it opens, so the tab works from the
-   chapter list too. `reader` is the reader this page was opened from, if
+   is a saved preference the reader reads when it opens, so the tab works
+   from the chapter list too. `reader` is the reader this page was opened from, if
    any — it applies a change on the spot, and offers what only makes sense
    inside it: the language switch and the chapter picture button. */
 class ReadingSettingsPanel(

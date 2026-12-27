@@ -2902,10 +2902,16 @@ class ReaderActivity : AppCompatActivity() {
     private fun shownText(raw: String): String = if (hideForeign) ForeignLetters.hide(raw) else raw
 
     /* Reload at the same paragraph when the setting changed since the
-       loaded chapters were read. Whatever stops it now (a load in flight, a
-       listing a rename has moved) leaves it to the next open or resume. */
+       loaded chapters were read: here, or on a settings page opened while
+       this reader was in the background. A load in flight is waited out. A
+       listing a rename has moved leaves it to the next open or resume. */
     private fun reloadIfHideForeignChanged() {
-        if (loading || loadedChapters.isEmpty() || savedHideForeign() == hideForeign) return
+        if (isFinishing || isDestroyed || savedHideForeign() == hideForeign) return
+        if (loading) {
+            list.postDelayed({ reloadIfHideForeignChanged() }, 300)
+            return
+        }
+        if (loadedChapters.isEmpty()) return
         if (DownloadEngine.renameEpochOf(intent.getStringExtra("slug") ?: "") != chaptersEpoch) return
         val (idx, para) = currentPosition() ?: return
         if (speaking) pendingSpeakAfterOpen = true

@@ -98,13 +98,15 @@ object ForeignLetters {
                 out.append(line[i++])
                 continue
             }
-            /* a straight quote opens or closes; touching the words is what
-               says which */
-            val quoteBefore = out.endsWith('"')
-            val quoteAfter = end < line.length && line[end] == '"'
+            /* a straight quote opens or closes; which one shows in what is on
+               its other side */
+            val quoteBefore = out.endsWith('"') &&
+                (out.length == 1 || out[out.length - 2].let { it.isWhitespace() || it in OPENING })
+            val quoteAfter = line.getOrNull(end) == '"' &&
+                line.getOrNull(end + 1)?.isLetterOrDigit() != true
             i = end
-            while (i < line.length && line[i] == ' ') i++
-            while (out.endsWith(' ')) out.setLength(out.length - 1)
+            while (i < line.length && line[i].isWhitespace()) i++
+            while (out.isNotEmpty() && out.last().isWhitespace()) out.setLength(out.length - 1)
             val starts = out.isEmpty() || quoteBefore || out.last() in OPENING
             val ends = i == line.length || quoteAfter || line[i] in TIGHT
             if (!starts && !ends) out.append(' ')
