@@ -162,7 +162,7 @@ class SettingsActivity : AppCompatActivity() {
             "Hides translation, and the Vietnamese websites on the Browse page. " +
                 "Nothing is translated while this is on, even a novel you set to translate.\n\n" +
                 "Vietnamese novels can still be downloaded, read, and read aloud. " +
-                "Translations you already have are kept and shown.",
+                "Translations you already have are kept, and those novels open in English.",
         )
         bindHelp(
             R.id.apiKeyHelp, "Anthropic API key",

@@ -287,7 +287,8 @@ class NovelListActivity : AppCompatActivity() {
         val site = Sites.forUrl(typed)
         if (site == null) {
             findViewById<TextView>(R.id.statusText).text =
-                "Enter a novel URL from " + Sites.all.flatMap { it.hosts }.joinToString(", ")
+                "Enter a novel URL from " +
+                    Sites.offered(EnglishOnly.enabled(this)).flatMap { it.hosts }.joinToString(", ")
             return
         }
         val url = try {

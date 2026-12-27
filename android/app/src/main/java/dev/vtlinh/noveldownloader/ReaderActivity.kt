@@ -2854,7 +2854,11 @@ class ReaderActivity : AppCompatActivity() {
         }
         val pos = currentPosition()
         english = !english
-        prefs.edit().putString("readerLang", if (english) "en" else "vi").apply()
+        /* English only chooses for the reader; keep their own choice for when
+           it is turned off */
+        if (!EnglishOnly.enabled(this)) {
+            prefs.edit().putString("readerLang", if (english) "en" else "vi").apply()
+        }
         openAt(pos?.first ?: (nextIdx - 1).coerceAtLeast(0), pos?.second ?: 0)
     }
 

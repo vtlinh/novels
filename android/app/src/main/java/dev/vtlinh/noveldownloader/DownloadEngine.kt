@@ -2520,14 +2520,24 @@ class DownloadEngine(
             )
         } catch (e: Exception) {}
 
+        /* English only stops new translation, not the collecting of chapters
+           an interrupted run already paid for: they are kept for 29 days, and
+           once lost would be bought again when the setting is turned off. */
+        val collectOnly = EnglishOnly.enabled(context) && try {
+            store.pendingFor(folderKey, slug, System.currentTimeMillis()).any { it.wantTitle == null }
+        } catch (e: Exception) { false }
         if (mayTranslate() && sourceEnglish && !forceTranslate) {
             log("Source is already in English — skipping translation.")
-        } else if (mayTranslate() && apiKey.isNotBlank() && !stopRequested) {
+        } else if ((mayTranslate() || collectOnly) && apiKey.isNotBlank() && !stopRequested) {
             try {
                 val t = translator ?: Translator(context, apiKey, log, status).also { translator = it }
-                t.translate(dir, store, folderKey, slug, chapters.mapNotNull { ch ->
+                /* nothing to send when only collecting */
+                val toTranslate = if (collectOnly) emptyList() else chapters.mapNotNull { ch ->
                     ch.filename?.takeIf { it in existing || it in thisRunSaved.values }
-                }) { stopRequested || !mayTranslate() }
+                }
+                t.translate(dir, store, folderKey, slug, toTranslate) {
+                    stopRequested || (!collectOnly && !mayTranslate())
+                }
             } catch (e: Exception) {
                 log("TRANSLATION FAILED — ${e.message}")
             }

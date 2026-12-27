@@ -223,8 +223,7 @@ class ReadingSettingsPanel(
         val foreign = card()
         cardTitle(foreign, "Other languages")
         val foreignCheck = android.widget.CheckBox(ctx).apply {
-            text = if (EnglishOnly.enabled(ctx)) "Leave out letters that aren't English"
-            else "Leave out letters that aren't English or Vietnamese"
+            text = "Leave out letters that aren't English or Vietnamese"
             textSize = 14f; setTextColor(color(R.color.fg))
             setPadding(dp(6), dp(10), 0, 0)
             isChecked = prefs.getBoolean(ForeignLetters.HIDE_KEY, ForeignLetters.HIDE_DEFAULT)
