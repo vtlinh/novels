@@ -81,7 +81,7 @@ class DownloadEngine(
         fun coverFile(context: Context, slug: String): java.io.File =
             java.io.File(context.filesDir, "covers/$slug.jpg")
 
-        private const val UA =
+        internal const val UA =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
 
         /* Does the novel page read as English? (>50% of its characters are
@@ -1068,7 +1068,7 @@ class DownloadEngine(
             siteRating = site.rating(doc),
         )
         saveCover(slug, doc)
-        if (!coverFile(context, slug).exists()) BookCoverFetch.fromFile(context, slug, bytes, "$slug.epub")
+        if (SiteCover.missing(context, slug)) BookCoverFetch.fromFile(context, slug, bytes, "$slug.epub")
         log("${book.title} — ${book.chapters.size} chapters, saved from the site's EPUB")
         status(ImportedBook.summary(book.title, book.chapters.size, book.byPage))
     }
@@ -1108,21 +1108,7 @@ class DownloadEngine(
 
     /* fetch the novel-page cover once into app-private storage (non-fatal) */
     private fun saveCover(slug: String, doc: org.jsoup.nodes.Document) {
-        try {
-            val f = coverFile(context, slug)
-            if (f.exists()) return
-            val url = doc.selectFirst("meta[property=og:image]")?.attr("content")?.ifEmpty { null }
-                ?: doc.selectFirst(".book img")?.absUrl("src")?.ifEmpty { null }
-                ?: return
-            client.newCall(
-                Request.Builder().url(url).header("User-Agent", UA).build(),
-            ).execute().use { r ->
-                if (!r.isSuccessful) return
-                val bytes = r.body?.bytes() ?: return
-                f.parentFile?.mkdirs()
-                f.writeBytes(bytes)
-            }
-        } catch (e: Exception) {}
+        SiteCover.save(context, slug, SiteCover.link(doc)) { log("· $slug: $it") }
     }
 
     /* The listing had a hole in it, so the check refused to act. Distinct

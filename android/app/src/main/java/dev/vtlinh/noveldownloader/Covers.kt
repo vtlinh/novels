@@ -7,6 +7,7 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.util.LruCache
+import java.io.File
 
 /* Cover thumbnails for the Library rows and the chapter list header,
    decoded once and kept. Both screens decoded the cover file on the main
@@ -32,6 +33,21 @@ object Covers {
         } catch (e: Exception) { null } ?: return null
         cache.put(key, bmp)
         return bmp
+    }
+
+    /* Whether this phone can show these bytes as a picture. Reads only the
+       size, not the whole image. */
+    fun isPicture(bytes: ByteArray): Boolean {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        return bounds.outWidth > 0 && bounds.outHeight > 0
+    }
+
+    /* The same for a file. A file that is not there is not a picture. */
+    fun isPicture(file: File): Boolean {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        return bounds.outWidth > 0 && bounds.outHeight > 0
     }
 
     /* The longest side a cover the user picks is kept at. The reader and the

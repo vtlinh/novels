@@ -72,6 +72,7 @@ data class NovelPageInfo(
     /* the page's readers' rating out of 10; 0 when the page was read and
        prints none, null when no page was read */
     val rating: Double? = null,
+    val cover: SiteCover.Link? = null,
 ) {
     val isBlank: Boolean
         get() = author.isNullOrBlank() && altNames.isNullOrBlank() &&
@@ -94,6 +95,7 @@ data class NovelPageInfo(
             statusLabel = site.statusLabel(doc)
                 ?: if (site.isCompleted(doc)) "Completed" else null,
             rating = site.rating(doc) ?: 0.0,
+            cover = SiteCover.link(doc),
         )
 
         /* Fetch the novel page and scrape its info. Null on network / unsupported. */
@@ -107,10 +109,7 @@ data class NovelPageInfo(
             val html = try {
                 client.newCall(
                     Request.Builder().url(base)
-                        .header(
-                            "User-Agent",
-                            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36",
-                        )
+                        .header("User-Agent", DownloadEngine.UA)
                         .header("Accept-Language", "vi,en;q=0.8")
                         .build(),
                 ).execute().use { r ->
