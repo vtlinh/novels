@@ -109,10 +109,7 @@ data class NovelPageInfo(
             val html = try {
                 client.newCall(
                     Request.Builder().url(base)
-                        .header(
-                            "User-Agent",
-                            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36",
-                        )
+                        .header("User-Agent", DownloadEngine.UA)
                         .header("Accept-Language", "vi,en;q=0.8")
                         .build(),
                 ).execute().use { r ->

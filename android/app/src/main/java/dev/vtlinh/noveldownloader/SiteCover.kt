@@ -42,7 +42,6 @@ object SiteCover {
         if (link == null) return false
         try {
             if (!missing(context, slug)) return false
-            DownloadEngine.coverFile(context, slug).delete()
             val image = download(link)
             if (!Covers.isPicture(image)) throw IOException("the site did not send a picture")
             return BookCoverFetch.fromSite(context, slug, image)

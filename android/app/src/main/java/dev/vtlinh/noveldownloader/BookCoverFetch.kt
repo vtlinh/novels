@@ -38,7 +38,7 @@ object BookCoverFetch {
             noteTried(slug)
             return true
         }
-        if (dest.exists() && dest.length() > 0L) return false
+        if (Covers.isPicture(dest)) return false
         val id = BookCover.identity(bytes, displayName) ?: return false
         return lookup(context, slug, dest, id)
     }
@@ -48,7 +48,7 @@ object BookCoverFetch {
     fun forNovel(context: Context, slug: String, title: String, author: String): Boolean {
         if (slug.isBlank() || title.isBlank()) return false
         val dest = DownloadEngine.coverFile(context, slug)
-        if (dest.exists() && dest.length() > 0L) return false
+        if (Covers.isPicture(dest)) return false
         if (missed(context, slug)) return false
         val id = BookCover.Identity(title.trim(), author.trim(), null)
         if (BookCover.queries(id).isEmpty()) {
@@ -157,20 +157,21 @@ object BookCoverFetch {
     }
 
     /* One at a time: a search finishing while the reader saves a cover
-       shares the .part name, and must see that the place is taken. */
+       shares the .part name, and must see that the place is taken. A file
+       that is not a picture does not take it. */
     @Synchronized
     private fun write(dest: File, bytes: ByteArray, onlyIfAbsent: Boolean): Boolean {
         try {
-            if (onlyIfAbsent && dest.exists() && dest.length() > 0L) return false
+            if (onlyIfAbsent && Covers.isPicture(dest)) return false
             dest.parentFile?.mkdirs()
             val tmp = File(dest.parentFile, dest.name + ".part")
             tmp.writeBytes(bytes)
-            if (onlyIfAbsent && dest.exists() && dest.length() > 0L) {
+            if (onlyIfAbsent && Covers.isPicture(dest)) {
                 tmp.delete()
                 return false
             }
             if (!tmp.renameTo(dest)) {
-                if (onlyIfAbsent && dest.exists() && dest.length() > 0L) {
+                if (onlyIfAbsent && Covers.isPicture(dest)) {
                     tmp.delete()
                     return false
                 }
