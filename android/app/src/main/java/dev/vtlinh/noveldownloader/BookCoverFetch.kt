@@ -66,10 +66,10 @@ object BookCoverFetch {
         return write(DownloadEngine.coverFile(context, slug), jpeg.toByteArray(), onlyIfAbsent = false)
     }
 
-    /* The cover from the novel's own page. The caller has checked that the
-       place holds no picture, so whatever is there is not one. */
+    /* The cover from the novel's own page. Only fills an empty place, as a
+       search does. */
     internal fun fromSite(context: Context, slug: String, image: ByteArray): Boolean =
-        write(DownloadEngine.coverFile(context, slug), image, onlyIfAbsent = false)
+        write(DownloadEngine.coverFile(context, slug), image, onlyIfAbsent = true)
 
     /* The book's title or author changed, so an earlier search that found nothing no
        longer says anything. */

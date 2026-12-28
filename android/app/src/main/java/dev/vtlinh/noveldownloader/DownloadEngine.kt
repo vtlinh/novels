@@ -81,7 +81,7 @@ class DownloadEngine(
         fun coverFile(context: Context, slug: String): java.io.File =
             java.io.File(context.filesDir, "covers/$slug.jpg")
 
-        private const val UA =
+        internal const val UA =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
 
         /* Does the novel page read as English? (>50% of its characters are

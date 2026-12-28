@@ -360,9 +360,7 @@ class ChapterListActivity : AppCompatActivity() {
                a challenge-protected novel) or a page with no synopsis leaves
                the condition true for good, since setNovelInfo skips blank
                fields, and the site was asked again on every open. */
-            val coverMissing = withContext(Dispatchers.IO) {
-                try { SiteCover.missing(this@ChapterListActivity, slug) } catch (e: Exception) { false }
-            }
+            val coverMissing = withContext(Dispatchers.IO) { SiteCover.missing(this@ChapterListActivity, slug) }
             if (rec != null && (rec.description.isEmpty() || rec.siteRating <= 0 || coverMissing) &&
                 rec.url.isNotEmpty() && infoTried.add(slug)
             ) {
@@ -380,7 +378,6 @@ class ChapterListActivity : AppCompatActivity() {
                             statusLabel = info.statusLabel,
                             siteRating = info.rating,
                         )
-                        SiteCover.save(this@ChapterListActivity, slug, info.cover, DownloadService::appendLog)
                         info
                     } catch (e: Exception) { null }
                 }
@@ -389,6 +386,11 @@ class ChapterListActivity : AppCompatActivity() {
                         try { DownloadStore.of(this@ChapterListActivity).novel(folder, slug) } catch (e: Exception) { rec }
                     }
                     renderNovelInfo(card, panel, rec, slug, prefs)
+                    /* after the text is up: a slow picture must not hold it back */
+                    val saved = withContext(Dispatchers.IO) {
+                        SiteCover.save(this@ChapterListActivity, slug, fetched.cover, DownloadService::appendLog)
+                    }
+                    if (saved) bindCover(slug, intent.getStringExtra("title").orEmpty())
                 }
             }
             /* A file added to the library has no site cover. Look one up
