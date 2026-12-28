@@ -3,7 +3,8 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
-	New setting, English only: hides translation and the Vietnamese websites. Vietnamese novels can still be downloaded, read, and read aloud
+	The checkbox to leave out letters that aren't English or Vietnamese is now on the main Settings page, under Reading
+1.52.7	New setting, English only: hides translation and the Vietnamese websites. Vietnamese novels can still be downloaded, read, and read aloud
 1.52.6	Reading settings can leave out Chinese, Korean and other foreign writing, on the page and when reading aloud, in every novel
 1.52.5	Dots printed with spaces between them, like . . . are read as one mark instead of one sentence each. A speech edit for ... now changes them too
 1.52.4	The author of a book you added from a file can be changed too, next to its cover, title and description

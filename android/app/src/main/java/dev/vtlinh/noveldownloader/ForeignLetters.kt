@@ -2,7 +2,7 @@ package dev.vtlinh.noveldownloader
 
 import java.lang.Character.UnicodeScript
 
-/* Reading settings → Other languages. Leaves out of a chapter's text the
+/* Settings → Reading: the checkbox that leaves out of a chapter's text the
    letters neither English nor Vietnamese is written in: a name a translator
    left in Chinese, a line of the Korean original. Applied to the copy the
    reader shows and speaks; the file is never changed.

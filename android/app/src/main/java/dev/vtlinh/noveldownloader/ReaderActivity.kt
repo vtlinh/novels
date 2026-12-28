@@ -2578,7 +2578,6 @@ class ReaderActivity : AppCompatActivity() {
                     ensureSavedVoice()
                 }
             },
-            onClose = { reloadIfHideForeignChanged() },
         )
     }
 
@@ -2910,8 +2909,8 @@ class ReaderActivity : AppCompatActivity() {
     private fun shownText(raw: String): String = if (hideForeign) ForeignLetters.hide(raw) else raw
 
     /* Reload at the same paragraph when the setting changed since the
-       loaded chapters were read: here, or on a settings page opened while
-       this reader was in the background. A load in flight is waited out. A
+       loaded chapters were read: the Settings page can be opened while this
+       reader is in the background. A load in flight is waited out. A
        listing a rename has moved leaves it to the next open or resume. */
     private fun reloadIfHideForeignChanged() {
         if (isFinishing || isDestroyed || savedHideForeign() == hideForeign) return

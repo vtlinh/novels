@@ -735,6 +735,36 @@
                     android:focusable="true"
                     android:contentDescription="About Keep screen awake" />
             </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <CheckBox
+                    android:id="@+id/hideForeignCheck"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:paddingStart="6dp"
+                    android:text="Leave out letters that aren\'t English or Vietnamese"
+                    android:textSize="14sp"
+                    android:textColor="@color/fg"
+                    app:buttonTint="@color/accent" />
+
+                <ImageView
+                    android:id="@+id/hideForeignHelp"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:layout_marginStart="4dp"
+                    android:padding="5dp"
+                    android:src="@drawable/ic_help"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:contentDescription="About leaving out other languages" />
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 </ScrollView>
