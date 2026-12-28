@@ -3,7 +3,7 @@ package dev.vtlinh.noveldownloader
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/* What the "Other languages" reading setting leaves out of a chapter. */
+/* What the setting for other languages leaves out of a chapter. */
 class ForeignLettersTest {
 
     /* enough English around `line` that the chapter is not mostly foreign */

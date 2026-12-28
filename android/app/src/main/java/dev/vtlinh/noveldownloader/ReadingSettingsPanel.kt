@@ -6,9 +6,9 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 
 /* The Reading tab of the settings page (SettingsPage): font size, pauses,
-   all-caps, other languages, sleep timer, shake to reset. Everything here
-   is a saved preference the reader reads when it opens, so the tab works
-   from the chapter list too. `reader` is the reader this page was opened from, if
+   all-caps, sleep timer, shake to reset. Everything here is a saved
+   preference the reader reads when it opens, so the tab works from the
+   chapter list too. `reader` is the reader this page was opened from, if
    any — it applies a change on the spot, and offers what only makes sense
    inside it: the language switch and the chapter picture button. */
 class ReadingSettingsPanel(
@@ -218,21 +218,6 @@ class ReadingSettingsPanel(
         }
         caps.addView(capsCheck)
         hint(caps, "A sentence written in full capitals is spoken as ordinary text, and speech-edit replacements see the lowercase form. The page on screen does not change.")
-
-        /* ── Other languages ── */
-        val foreign = card()
-        cardTitle(foreign, "Other languages")
-        val foreignCheck = android.widget.CheckBox(ctx).apply {
-            text = "Leave out letters that aren't English or Vietnamese"
-            textSize = 14f; setTextColor(color(R.color.fg))
-            setPadding(dp(6), dp(10), 0, 0)
-            isChecked = prefs.getBoolean(ForeignLetters.HIDE_KEY, ForeignLetters.HIDE_DEFAULT)
-            setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean(ForeignLetters.HIDE_KEY, checked).apply()
-            }
-        }
-        foreign.addView(foreignCheck)
-        hint(foreign, "Chinese, Korean, Russian and other foreign writing is not shown or read aloud, in every novel. Accented letters like é, numbers, punctuation and emojis stay. A chapter written mostly in another language is shown as it is. Your files do not change.")
 
         /* ── Sleep timer ── */
         val sleep = card()

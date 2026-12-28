@@ -153,6 +153,13 @@ class SettingsActivity : AppCompatActivity() {
             prefs.edit().putBoolean("keepAwake", checked).apply()
         }
 
+        val hideForeignCheck = findViewById<CheckBox>(R.id.hideForeignCheck)
+        hideForeignCheck.isChecked =
+            prefs.getBoolean(ForeignLetters.HIDE_KEY, ForeignLetters.HIDE_DEFAULT)
+        hideForeignCheck.setOnCheckedChangeListener { _, checked ->
+            prefs.edit().putBoolean(ForeignLetters.HIDE_KEY, checked).apply()
+        }
+
         bindHelp(
             R.id.compressHelp, "Compress my novels",
             "Makes your downloaded novels and documents smaller so they take up less space. You can still read them as usual.",
@@ -188,6 +195,13 @@ class SettingsActivity : AppCompatActivity() {
         bindHelp(
             R.id.keepAwakeHelp, "Keep screen awake",
             "Keeps the screen on while the app is reading aloud.",
+        )
+        bindHelp(
+            R.id.hideForeignHelp, "Leave out other languages",
+            "Chinese, Korean, Russian and other foreign writing is not shown or read " +
+                "aloud, in every novel. Accented letters like é, numbers, punctuation and " +
+                "emojis stay. A chapter written mostly in another language is shown as it " +
+                "is. Your files do not change.",
         )
         bindAutoImage()
     }
