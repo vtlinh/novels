@@ -353,12 +353,17 @@ class ChapterListActivity : AppCompatActivity() {
             if (rec != null && ImportedBook.addedFromPhone(rec.url)) useStoredTitle(rec)
             renderNovelInfo(card, panel, rec, slug, prefs)
             /* Old downloads only have author (if that). Pull the rest when the
-               synopsis or the site's rating is still missing and we know
-               where the novel lives — once per process. A failed fetch (offline,
+               synopsis, the site's rating or the cover is still missing and we know
+               where the novel lives — once per process. A rating stored as none is
+               asked for again too: readers may have voted since, and a page whose
+               layout changed was stored as having none. A failed fetch (offline,
                a challenge-protected novel) or a page with no synopsis leaves
                the condition true for good, since setNovelInfo skips blank
                fields, and the site was asked again on every open. */
-            if (rec != null && (rec.description.isEmpty() || rec.siteRating < 0) &&
+            val coverMissing = withContext(Dispatchers.IO) {
+                try { SiteCover.missing(this@ChapterListActivity, slug) } catch (e: Exception) { false }
+            }
+            if (rec != null && (rec.description.isEmpty() || rec.siteRating <= 0 || coverMissing) &&
                 rec.url.isNotEmpty() && infoTried.add(slug)
             ) {
                 val url = rec.url
@@ -375,6 +380,7 @@ class ChapterListActivity : AppCompatActivity() {
                             statusLabel = info.statusLabel,
                             siteRating = info.rating,
                         )
+                        SiteCover.save(this@ChapterListActivity, slug, info.cover, DownloadService::appendLog)
                         info
                     } catch (e: Exception) { null }
                 }

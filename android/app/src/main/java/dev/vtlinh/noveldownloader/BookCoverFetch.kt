@@ -66,6 +66,11 @@ object BookCoverFetch {
         return write(DownloadEngine.coverFile(context, slug), jpeg.toByteArray(), onlyIfAbsent = false)
     }
 
+    /* The cover from the novel's own page. The caller has checked that the
+       place holds no picture, so whatever is there is not one. */
+    internal fun fromSite(context: Context, slug: String, image: ByteArray): Boolean =
+        write(DownloadEngine.coverFile(context, slug), image, onlyIfAbsent = false)
+
     /* The book's title or author changed, so an earlier search that found nothing no
        longer says anything. */
     fun allowRetry(context: Context, slug: String) {
@@ -137,7 +142,7 @@ object BookCoverFetch {
         }
     }
 
-    private fun readLimited(input: java.io.InputStream, max: Int): ByteArray? {
+    internal fun readLimited(input: java.io.InputStream, max: Int): ByteArray? {
         val out = java.io.ByteArrayOutputStream()
         val buf = ByteArray(8192)
         var total = 0

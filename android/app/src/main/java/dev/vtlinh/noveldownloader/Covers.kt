@@ -34,6 +34,14 @@ object Covers {
         return bmp
     }
 
+    /* Whether this phone can show these bytes as a picture. Reads only the
+       size, not the whole image. */
+    fun isPicture(bytes: ByteArray): Boolean {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        return bounds.outWidth > 0 && bounds.outHeight > 0
+    }
+
     /* The longest side a cover the user picks is kept at. The reader and the
        notification decode the whole file, so a full-size photo must not
        become the cover as it is. */

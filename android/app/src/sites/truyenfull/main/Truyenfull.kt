@@ -78,7 +78,14 @@ object Truyenfull : Site {
 
     override fun description(doc: Document) = SiteHelp.descriptionText(doc)
 
-    override fun rating(doc: Document) = SiteHelp.schemaRating(doc)
+    /* truyenfull.live dropped the schema.org tags the older pages carry and
+       prints only the sentence under the stars:
+       "Đánh giá: 9.7/10 từ 3 lượt". Both kinds of page are read. */
+    private val ratingLineRe = Regex("Đánh giá:\\s*([\\d.]+)\\s*/\\s*([\\d.]+)\\s*từ\\s*([\\d.,]+)\\s*lượt")
+
+    override fun rating(doc: Document): Double? = SiteHelp.schemaRating(doc)
+        ?: ratingLineRe.find(doc.selectFirst(".rate")?.text().orEmpty())
+            ?.destructured?.let { (value, best, votes) -> SiteHelp.scaledRating(value, best, votes) }
 
     override fun chapterContent(doc: Document) =
         SiteHelp.firstOf(doc, listOf("#chapter-c", ".chapter-c", "div[itemprop=articleBody]", ".box-chap"))

@@ -72,6 +72,7 @@ data class NovelPageInfo(
     /* the page's readers' rating out of 10; 0 when the page was read and
        prints none, null when no page was read */
     val rating: Double? = null,
+    val cover: SiteCover.Link? = null,
 ) {
     val isBlank: Boolean
         get() = author.isNullOrBlank() && altNames.isNullOrBlank() &&
@@ -94,6 +95,7 @@ data class NovelPageInfo(
             statusLabel = site.statusLabel(doc)
                 ?: if (site.isCompleted(doc)) "Completed" else null,
             rating = site.rating(doc) ?: 0.0,
+            cover = SiteCover.link(doc),
         )
 
         /* Fetch the novel page and scrape its info. Null on network / unsupported. */

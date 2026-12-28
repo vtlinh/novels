@@ -7,11 +7,12 @@ none. A rating nobody has voted on is none — read-novel.com prints "nan from
 
 Read straight off the raw HTML with regular expressions, never through the
 app's parser, so SiteContract compares the adapters against a measurement
-rather than against themselves. The three shapes the corpus holds:
+rather than against themselves. The shapes the corpus holds:
 
   schema.org microdata    itemprop="ratingValue" / "bestRating" / "ratingCount"
   "Rating: X/Y from N"    novelfull's info block
   "X / Y ( N votes )"     freewebnovel's p.vote
+  "ratingValue":X in JSON   truyenfull.live's page data since December 2026
   "X out of Y ... Ratings: N"   bdebooks' p.bkp-score__num and its count
 
 Run from the repository root:  python3 tools/measure-ratings.py
@@ -42,6 +43,9 @@ SHAPES = [
         re.S,
     ),
     re.compile(r'class="vote">\s*' + NUM + r"\s*/\s*([\d.]+)\s*\(\s*" + COUNT + r"\s*votes?", re.S),
+    re.compile(
+        r'"ratingValue":' + NUM + r',"bestRating":([\d.]+),"worstRating":[\d.]+,"ratingCount":' + COUNT,
+    ),
     re.compile(
         r'class="bkp-score__num">\s*' + NUM + r"\s*<small>\s*out of\s*([\d.]+)\s*</small>.*?"
         r'class="bkp-score__count">\s*Ratings:\s*' + COUNT,
