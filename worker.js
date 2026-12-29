@@ -1,7 +1,8 @@
 /*
  * Cloudflare Worker for the Novel Downloader — a fetch proxy for DEVELOPMENT.
  *
- * The app does not use this and must not: it fetches novel sites directly,
+ * The app uses only the /app/ routes: its own updates, and the log of how they
+ * went. It must not use the proxy: it fetches novel sites directly,
  * which is the point of it being a native app (no CORS, no middleman). This
  * exists so work on the app can read a real page — capturing the test
  * pages in android/app/src/sites/<site>/test/resources/, checking what a
@@ -24,6 +25,7 @@
  *        &head=1                  metadata only, as JSON
  *        &fresh=1                 skip the edge cache
  *   POST /fetch-many  {"urls":[…]}   up to 50 in one call
+ *   GET  /update-logs             what installed apps logged about their updates
  *   GET  /health
  *
  * Token: header `x-fetch-token`, or `?token=` for convenience from a shell.
@@ -186,6 +188,70 @@ async function releaseAsset(env, name) {
   return new Response(r.body, { status: 200, headers });
 }
 
+/* ---- how updates went on the phone ----
+ *
+ * The app posts its update log here, gzipped, so a failed update can be looked
+ * into without the phone. The app cannot hold a secret (its APK is public), so
+ * posting takes no token; what keeps that safe is how little it accepts: one
+ * small gzip file per device id, overwritten each time and deleted after two
+ * weeks. Reading needs the token.
+ */
+const LOG_TTL_SECONDS = 14 * 24 * 60 * 60;
+const LOG_MAX_BYTES = 16 * 1024;
+const LOG_MAX_TEXT = 256 * 1024;
+
+async function saveUpdateLog(request, env) {
+  if (!env.UPDATE_LOGS) return deny(503, "UPDATE_LOGS is not bound");
+  const device = request.headers.get("x-device") || "";
+  if (!/^[0-9a-f]{32}$/.test(device)) return deny(400, "bad device id");
+  /* before reading the body, so a huge one is never held in memory */
+  const length = Number(request.headers.get("content-length"));
+  if (!(length > 0 && length <= LOG_MAX_BYTES)) return deny(413, "log missing or too large");
+  const body = await request.arrayBuffer();
+  const head = new Uint8Array(body);
+  if (body.byteLength > LOG_MAX_BYTES || head[0] !== 0x1f || head[1] !== 0x8b) {
+    return deny(400, "not a gzipped log");
+  }
+  try {
+    await env.UPDATE_LOGS.put(device, body, {
+      expirationTtl: LOG_TTL_SECONDS,
+      metadata: { at: new Date().toISOString() },
+    });
+  } catch (e) {
+    /* KV takes one write a second per key; the app sends again later */
+    return deny(503, "could not save the log");
+  }
+  return new Response(null, { status: 204 });
+}
+
+/* Anyone could have posted it, so never unpack more than a log can hold. */
+async function gunzip(bytes) {
+  const reader = new Response(bytes).body.pipeThrough(new DecompressionStream("gzip")).getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  while (text.length < LOG_MAX_TEXT) {
+    const { done, value } = await reader.read();
+    if (done) return text;
+    text += decoder.decode(value, { stream: true });
+  }
+  await reader.cancel();
+  return text.slice(0, LOG_MAX_TEXT);
+}
+
+async function readUpdateLogs(env) {
+  if (!env.UPDATE_LOGS) return deny(503, "UPDATE_LOGS is not bound");
+  const { keys } = await env.UPDATE_LOGS.list({ limit: 100 });
+  const logs = await Promise.all(keys.map(async ({ name, metadata }) => {
+    let text;
+    try {
+      const bytes = await env.UPDATE_LOGS.get(name, "arrayBuffer");
+      text = bytes ? await gunzip(bytes) : "";
+    } catch (e) { text = `unreadable: ${e}`; }
+    return { device: name, at: metadata?.at, text };
+  }));
+  return Response.json({ logs });
+}
+
 /* Redirects are followed BY HAND so the allowlist is applied to every hop.
  * `redirect: "follow"` checked only the URL the caller supplied: one open
  * redirect on either novel site — or a hostile response from one — and the
@@ -228,10 +294,17 @@ export default {
       return releaseAsset(env, RELEASE_ASSETS[url.pathname]);
     }
 
+    /* No token either — see saveUpdateLog. */
+    if (url.pathname === "/app/update-log" && request.method === "POST") {
+      return saveUpdateLog(request, env);
+    }
+
     const secret = env.FETCH_TOKEN;
     if (!secret) return deny(500, "FETCH_TOKEN is not set — npx wrangler secret put FETCH_TOKEN");
     const given = request.headers.get("x-fetch-token") || url.searchParams.get("token") || "";
     if (!tokenOk(given, secret)) return deny(401, "bad or missing token");
+
+    if (url.pathname === "/update-logs") return readUpdateLogs(env);
 
     /* Batch capture: one call for a whole set of fixtures. 50 is the free
      * tier's subrequest ceiling. No throttling of our own — Cloudflare paces

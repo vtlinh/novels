@@ -4,8 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ProcessLifecycleOwner
 
 /* Receives the PackageInstaller session result for a self-update. When the
    system still requires confirmation (Android < 12, or this app is not yet
@@ -14,6 +12,15 @@ import androidx.lifecycle.ProcessLifecycleOwner
    never hit that branch. */
 class InstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        handle(context, intent)
+        /* now, because after an automatic install nobody may open the app
+           for a while */
+        val done = goAsync()
+        val app = context.applicationContext
+        Thread { try { UpdateLog.send(app) } finally { done.finish() } }.start()
+    }
+
+    private fun handle(context: Context, intent: Intent) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, NO_STATUS)
         if (status == NO_STATUS) return               // not a session result at all
         val session = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
@@ -24,20 +31,29 @@ class InstallReceiver : BroadcastReceiver() {
                 val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
                 /* Android drops a window opened while the app is off screen,
                    without an error. Offer the install again instead. */
-                val onScreen = ProcessLifecycleOwner.get().lifecycle.currentState
-                    .isAtLeast(Lifecycle.State.STARTED)
-                if (!onScreen) {
+                if (!AutoInstall.onScreen()) {
+                    UpdateLog.add(context, "Android wants a confirmation, but the app isn't open. Waiting for a tap.")
+                    Updater.giveUpAutoInstall(context)
                     Updater.setInstallStatus(null)
                     Updater.reofferPendingUpdate(context)
                     return
                 }
                 confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                try { context.startActivity(confirm) } catch (e: Exception) {}
+                UpdateLog.add(context, "Android asked for a confirmation.")
+                try {
+                    context.startActivity(confirm)
+                } catch (e: Exception) {
+                    UpdateLog.add(context, "The confirmation could not open (${e.message}).")
+                }
             }
-            PackageInstaller.STATUS_SUCCESS -> Updater.cancelUpdateNotification(context)
+            PackageInstaller.STATUS_SUCCESS -> {
+                UpdateLog.add(context, "Installed. Now on v${Updater.versionName(context)}.")
+                Updater.cancelUpdateNotification(context)
+            }
             /* The user turned down the system's confirmation. The build is
                fine, so say so and put the offer back. */
             PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                UpdateLog.add(context, "The confirmation was turned down.")
                 Updater.setInstallStatus("Install was cancelled — tap Install to retry.")
                 Updater.reofferPendingUpdate(context)
             }
@@ -50,8 +66,10 @@ class InstallReceiver : BroadcastReceiver() {
                    every time, so keeping the bytes and re-offering them is an
                    endless loop the user can't break. Storage and the like are
                    about this moment, not this build — those keep it. */
+                Updater.giveUpAutoInstall(context)
                 if (status in TERMINAL) Updater.rejectPendingUpdate(context)
                 val why = describe(status, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
+                UpdateLog.add(context, "Failed, code $status: $why")
                 Updater.setInstallStatus(why)
                 Updater.notifyInstallFailed(context, why)
             }

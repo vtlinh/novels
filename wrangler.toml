@@ -29,3 +29,8 @@ compatibility_date = "2026-07-01"
 
 [observability]
 enabled = true
+
+# The app's update logs. Entries delete themselves after two weeks (worker.js).
+[[kv_namespaces]]
+binding = "UPDATE_LOGS"
+id = "92c1338d10fa4de3913782d2c84b844a"

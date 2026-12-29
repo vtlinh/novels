@@ -79,6 +79,10 @@ object ChapterImages {
        wait. The process-wide loop owns each look; this scope is only
        the short adopt-on-open pass. */
     private val work = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /* the background loop is only sitting out the gap between two pictures */
+    @Volatile var waitingForNext = false
+        private set
     /* Cuts the loop's sleep short. The sleep is up to a day long, and
        turning automatic pictures on while it ran did nothing until it
        ended, though Settings says the first picture is asked for right
@@ -821,7 +825,12 @@ object ChapterImages {
             )
             if (wait <= 0L) return
             report("Waiting ${waitLabel(wait)} before making the next picture")
-            withTimeoutOrNull(wait) { wake.receive() }
+            waitingForNext = true
+            try {
+                withTimeoutOrNull(wait) { wake.receive() }
+            } finally {
+                waitingForNext = false
+            }
         }
     }
 

@@ -15,16 +15,17 @@ import android.view.View
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /* About: app description, author, source, and the update control. Version
    opens the release notes in a dialog — the notes themselves are not
-   inline. Nothing here installs on its own — the button downloads a newer
-   build and then turns into "Install", which is the only thing that
-   commits it. That mirrors the notification the background check posts. */
+   inline. Nothing on this page installs on its own — the button downloads a
+   newer build and then turns into "Install". That mirrors the notification the background check posts. */
 class AboutActivity : AppCompatActivity() {
 
     private val btn by lazy { findViewById<Button>(R.id.checkUpdateBtn) }
@@ -59,7 +60,12 @@ class AboutActivity : AppCompatActivity() {
         btn.setOnClickListener {
             /* an already-downloaded build turns this into the Install tap */
             val pending = Updater.pendingUpdateName(this)
-            if (pending != null) installPending(pending) else checkForUpdate()
+            if (pending != null) {
+                UpdateLog.add(this, "Install tapped on the About page.")
+                installPending(pending)
+            } else {
+                checkForUpdate()
+            }
         }
 
         /* Not on a rebuild, nor when reopened from Recents: both carry the
@@ -68,13 +74,16 @@ class AboutActivity : AppCompatActivity() {
         if (savedInstanceState == null && !fromRecents &&
             intent.action == Updater.ACTION_INSTALL_UPDATE
         ) {
+            UpdateLog.add(this, "Install tapped on the notification.")
             Updater.holdAutoCheck()
             Updater.cancelUpdateNotification(this)
             installOnResume = true
         }
 
         lifecycleScope.launch {
-            Updater.installStatus.collect { if (it != null) showInstallStatus() }
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                Updater.installStatus.collect { if (it != null) showInstallStatus() }
+            }
         }
     }
 
@@ -131,6 +140,7 @@ class AboutActivity : AppCompatActivity() {
         /* the OS blocks installs unless "Install unknown apps" is granted to
            this app — send the user to the toggle */
         if (!Updater.canInstall(this)) {
+            UpdateLog.add(this, "Novels isn't allowed to install apps yet, opening that setting.")
             status.text = "Allow Novels to install updates in the screen that opens, " +
                 "then tap Install again."
             Updater.openInstallPermission(this)
@@ -150,7 +160,10 @@ class AboutActivity : AppCompatActivity() {
            megabytes of copying, far too slow for the main thread */
         lifecycleScope.launch {
             val why = withContext(Dispatchers.IO) { Updater.installPending(applicationContext) }
-            if (why != null) Updater.setInstallStatus(why)
+            if (why != null) {
+                UpdateLog.add(applicationContext, why)
+                Updater.setInstallStatus(why)
+            }
         }
     }
 
@@ -208,6 +221,12 @@ class AboutActivity : AppCompatActivity() {
             }
         }
         return sb
+    }
+
+    /* How the last install went is old news once the page is closed. */
+    override fun onDestroy() {
+        if (isFinishing) Updater.setInstallStatus(null)
+        super.onDestroy()
     }
 
     override fun onResume() {

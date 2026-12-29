@@ -7,6 +7,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /* Watches the whole app's foreground lifecycle so the self-update check,
    the optional library status auto-check, and a TTS load all run from ANY
@@ -24,9 +25,12 @@ class App : Application() {
         /* if we're now running the version we had cached, the update went
            through — delete the leftover APK (kept otherwise for a retry) */
         try { Updater.cleanupIfInstalled(applicationContext) } catch (e: Exception) {}
+        registerActivityLifecycleCallbacks(AutoInstall.editorWatch)
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
+                    AutoInstall.cancel(applicationContext)
+                    scope.launch(Dispatchers.IO) { UpdateLog.send(applicationContext) }
                     Updater.autoCheck(applicationContext, scope)
                     StatusAutoCheck.autoCheck(applicationContext, scope)
                     TtsWarmup.onForeground(applicationContext)
@@ -48,6 +52,8 @@ class App : Application() {
                 }
                 override fun onStop(owner: LifecycleOwner) {
                     TtsWarmup.onBackground()
+                    AutoInstall.schedule(applicationContext)
+                    scope.launch(Dispatchers.IO) { UpdateLog.send(applicationContext) }
                 }
             },
         )

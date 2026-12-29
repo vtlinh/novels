@@ -11,7 +11,8 @@ never cost its user. Everything below is how work here keeps to that.
   ONLY — an authenticated, host-restricted fetch proxy so a session with no
   browser can read a real page (capturing the pages under each site's
   `android/app/src/sites/<site>/test/resources/`, checking a selector against
-  what a site actually serves). The app must never call it. `tools/README.md` covers
+  what a site actually serves). The app must never call the proxy; it uses only the
+  `/app/` routes, for its own updates and the log of how they went. `tools/README.md` covers
   deploy and use; `node worker.test.mjs` checks its guards offline. It DOES
   reach novelfull.com, which answers a direct curl with a JS interstitial —
   measured, after an earlier note here predicted the opposite. What is
