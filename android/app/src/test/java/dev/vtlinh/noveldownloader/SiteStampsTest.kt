@@ -32,7 +32,7 @@ class SiteStampsTest {
     fun `the same name goes however it is spelled`() {
         for (stamp in listOf(
             "pandanovelcom", "pandanovel.com", "PandaNovel", "panda-novel.c0m", "p a n d a-n.o.v.e.l.c.o.m",
-            "pan(d)a n0vel . c-o-m", "раndа nоvеl", "ｐａｎｄａｎｏｖｅｌ．ｃｏｍ", "pan\u200Bda\u200Bnovel",
+            "pan(d)a n0vel . c-o-m", "раndа nоvеl", "pαndα noνel", "ｐａｎｄａｎｏｖｅｌ．ｃｏｍ", "pan\u200Bda\u200Bnovel",
         )) {
             assertEquals(stamp, "He ran. She hid.", SiteStamps.strip("He ran. $stamp She hid."))
         }
@@ -57,7 +57,16 @@ class SiteStampsTest {
         unchanged("I posted it on Webnovel.com (chapter 12) in 2019.")
         unchanged("The .com boom made him rich.")
         unchanged("  two  spaces  stay . . . and so does pan-fried  food")
+        unchanged("Cơm.")
+        unchanged("...Cơm!")
+        unchanged("“Cốm?”")
         unchanged("Quyển tiểu thuyết này rất hay, 世界 привет.")
+    }
+
+    @Test
+    fun `quotes close up around a stamp`() {
+        assertEquals("“Run!”", SiteStamps.strip("“pan,d a-n0vel,c-o-m Run!”"))
+        assertEquals("“Run!”", SiteStamps.strip("“Run! pan,d a-n0vel,c-o-m”"))
     }
 
     @Test
@@ -74,7 +83,7 @@ class SiteStampsTest {
 
         val next = body(Readnovel, page("novel1613-"))
         assertFalse(next.contains("𝕔𝚘𝔪"))
-        assertTrue(next.contains("planted in her by the organization.\n") || next.endsWith("by the organization."))
+        assertTrue(next.lines().any { it.endsWith("planted in her by the organization.") })
 
         val fire = body(Readnovel, page("novel1584-"))
         assertFalse(fire.contains("ire.n") || fire.contains("highest quality"))

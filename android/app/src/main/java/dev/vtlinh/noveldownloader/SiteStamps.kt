@@ -47,8 +47,11 @@ object SiteStamps {
        with "novel" in it, ending like a web address. */
     private val ANY_SITE_RE = Regex("[a-z]*novel[a-z]*($TLD)")
 
-    /* The end of an address whose name went on another line. */
+    /* The end of an address whose name went on another line. Only straight
+       after a single dot: "Cơm." (rice) is a whole line of Vietnamese, and
+       reads as "com" once its accents are off. */
     private val LONE_TLD_RE = Regex(TLD)
+    private val ONE_DOT_RE = Regex("\\s*\\.[^.\\s]+\\s*")
 
     private val TOKEN_RE = Regex("\\S+")
 
@@ -59,7 +62,7 @@ object SiteStamps {
         add("ꜰꜱɑɡıɩ", "fsagii")
         /* Cyrillic, then Greek */
         add("авсԁенһіјкӏмоԛрѕтхуѵԝ", "abcdehhijklmoqpstxyvw")
-        add("αεικνορτυχ", "aeiknoptyx")
+        add("αεικνορτυχ", "aeikvoptux")
         add("013457@$", "oleastas")
     }
 
@@ -67,8 +70,8 @@ object SiteStamps {
        the line from `start[k]` up to `end[k]`. */
     private class Plain(val line: String) {
         val text = StringBuilder()
-        private val starts = ArrayList<Int>()
-        private val ends = ArrayList<Int>()
+        private val starts = IntArray(line.length)
+        private val ends = IntArray(line.length)
 
         fun start(k: Int) = starts[k]
         fun end(k: Int) = ends[k]
@@ -80,9 +83,9 @@ object SiteStamps {
                 val next = i + Character.charCount(cp)
                 val c = plainLetter(cp)
                 if (c != null) {
+                    starts[text.length] = i
+                    ends[text.length] = next
                     text.append(c)
-                    starts.add(i)
-                    ends.add(next)
                 }
                 i = next
             }
@@ -152,9 +155,7 @@ object SiteStamps {
     }
 
     private fun isLoneTld(p: Plain): Boolean =
-        LONE_TLD_RE.matches(p.text) &&
-            (p.line.trimStart().startsWith('.') || p.lookalike(0, p.text.length)) &&
-            p.oneWord(0, p.text.length)
+        LONE_TLD_RE.matches(p.text) && ONE_DOT_RE.matches(p.line)
 
     private fun stamps(p: Plain): List<IntRange> {
         if (!p.text.contains("novel")) return emptyList()
@@ -201,7 +202,8 @@ object SiteStamps {
         if (after.startsWith('.') && (before.isEmpty() || before.last() in ENDS_SENTENCE)) {
             after = after.drop(1).trimStart()
         }
-        val tight = before.isEmpty() || after.isEmpty() || after[0] in ",.!?;:)”’"
+        val tight = before.isEmpty() || after.isEmpty() ||
+            before.last() in "([“‘" || after[0] in ",.!?;:)]”’"
         return if (tight) before + after else "$before $after"
     }
 }
