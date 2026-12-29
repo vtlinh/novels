@@ -55,6 +55,11 @@
   }
   if (window.caches) { caches.keys().then(ks => ks.forEach(k => caches.delete(k))); }
 
+  /* count the download, in the log that vtlinh/linh.vu keeps (server/index.ts there) */
+  document.getElementById("dl").addEventListener("click", () => {
+    navigator.sendBeacon("https://linh.vu/log?event=download&name=Novels");
+  });
+
   /* if the bundle is missing (first deploy, or a release that never
      published), fall back to downloading from the GitHub release */
   fetch("novel-downloader.apk", { method: "HEAD" })
