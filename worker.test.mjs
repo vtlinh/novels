@@ -312,5 +312,57 @@ await check("a missing FETCH_TOKEN fails closed", async () => {
   eq(r.status, 500, "status");
 });
 
+/* ---- update logs ---- */
+
+const kv = () => {
+  const store = new Map();
+  return {
+    store,
+    put: async (k, v, o) => { store.set(k, { v, o }); },
+    get: async k => store.get(k)?.v ?? null,
+    list: async () => ({ keys: [...store].map(([name, { o }]) => ({ name, metadata: o.metadata })) }),
+  };
+};
+const DEVICE = "0123456789abcdef0123456789abcdef";
+const zip = async text => new Uint8Array(await new Response(
+  new Response(text).body.pipeThrough(new CompressionStream("gzip")),
+).arrayBuffer());
+const post = (env, body, device = DEVICE, length = body.byteLength) => worker.fetch(
+  new Request("https://w.example/app/update-log", {
+    method: "POST", body, headers: { "x-device": device, "content-length": String(length) },
+  }), env, CTX);
+
+await check("a log comes back to a token holder, and expires", async () => {
+  const env = { ...ENV, UPDATE_LOGS: kv() };
+  eq((await post(env, await zip("Installed. Now on v1."))).status, 204, "post");
+  eq(env.UPDATE_LOGS.store.get(DEVICE).o.expirationTtl, 14 * 86400, "ttl");
+  const r = await worker.fetch(
+    new Request("https://w.example/update-logs", { headers: { "x-fetch-token": ENV.FETCH_TOKEN } }), env, CTX);
+  const { logs } = await r.json();
+  eq(logs.length, 1, "logs");
+  eq(logs[0].text, "Installed. Now on v1.", "text");
+});
+
+await check("logs are not readable without the token", async () => {
+  const r = await worker.fetch(new Request("https://w.example/update-logs"), { ...ENV, UPDATE_LOGS: kv() }, CTX);
+  eq(r.status, 401, "status");
+});
+
+await check("a log that is too big, not gzip, or oddly named is refused", async () => {
+  const env = { ...ENV, UPDATE_LOGS: kv() };
+  eq((await post(env, new Uint8Array(16 * 1024 + 1))).status, 413, "too big");
+  eq((await post(env, new TextEncoder().encode("plain"))).status, 400, "not gzip");
+  eq((await post(env, await zip("x"), "../other")).status, 400, "device id");
+  eq(env.UPDATE_LOGS.store.size, 0, "stored");
+});
+
+await check("a log that unpacks to something huge is cut short", async () => {
+  const env = { ...ENV, UPDATE_LOGS: kv() };
+  eq((await post(env, await zip("a".repeat(3 * 1024 * 1024)))).status, 204, "post");
+  const r = await worker.fetch(
+    new Request("https://w.example/update-logs", { headers: { "x-fetch-token": ENV.FETCH_TOKEN } }), env, CTX);
+  eq((await r.json()).logs[0].text.length, 256 * 1024, "length");
+});
+
 console.log(failures === 0 ? "\nall guards hold" : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

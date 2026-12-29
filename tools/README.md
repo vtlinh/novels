@@ -1,7 +1,7 @@
 # The dev fetch Worker
 
 `worker.js` at the repo root is a small, authenticated fetch proxy for the
-supported novel sites. **The app does not use it and must not** — it fetches sites
+supported novel sites. **The app does not use the proxy and must not** — it fetches sites
 directly, which is the point of it being a native app. This exists so work on
 the app can read a real page: capturing the test fixtures in
 `android/app/src/sites/<site>/test/resources/`, checking what a site's HTML actually
@@ -56,6 +56,18 @@ curl -H "x-fetch-token: $NOVELS_TOKEN" \
 useful for reading, wrong for capturing a fixture, which has to be the page as
 served. `&fresh=1` skips the five-minute edge cache. `POST /fetch-many` takes
 up to 50 URLs in one call.
+
+## Update logs
+
+The app posts a log of how each of its own updates went (`UpdateLog.kt`),
+gzipped, to `POST /app/update-log`. The Worker keeps the latest one per phone
+in the `novels-update-logs` KV namespace and it deletes itself after 14 days.
+To read them:
+
+```sh
+curl -s -H "x-fetch-token: $NOVELS_TOKEN" "$NOVELS_WORKER/update-logs" \
+  | jq -r '.logs[] | "\(.device) \(.at)\n\(.text)\n"'
+```
 
 ## Challenges
 

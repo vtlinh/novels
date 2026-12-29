@@ -28,9 +28,10 @@ import java.util.zip.ZipFile
    the APK plus a version.json carrying the build's versionCode. On app start
    and each return to the foreground the two are compared; if the release is
    newer the APK is downloaded straight away so it's ready to go, and a
-   notification offers to install it. Installing waits for the user to tap
-   Install — it restarts the app, so it's never done out from under them.
-   That tap commits a PackageInstaller session with USER_ACTION_NOT_REQUIRED:
+   notification offers to install it. Installing closes the app, so it waits
+   for the user to tap Install, or for the app to be left alone long enough
+   that nobody would notice (AutoInstall). Either one commits a
+   PackageInstaller session with USER_ACTION_NOT_REQUIRED:
    once this app is the installer of record of itself (true from the first
    self-performed update on), Android 12+ applies it with no further
    confirmation — before that the system shows its own one-tap dialog (via
@@ -41,12 +42,12 @@ object Updater {
        assets answer 404 to a device with no credential — every installed copy
        would quietly stop finding updates, with nothing on the device able to
        recover from it. The Worker holds a read-only GitHub token and serves
-       these two files, and only these two, without one. */
-    private const val BASE = "https://truyenfull.vtlinh87.workers.dev/app"
+       these two files without one. It also takes the update log (UpdateLog). */
+    internal const val BASE = "https://truyenfull.vtlinh87.workers.dev/app"
     private const val VERSION_URL = "$BASE/version.json"
     private const val APK_URL = "$BASE/app-release.apk"
 
-    private val client = OkHttpClient.Builder()
+    internal val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
@@ -99,10 +100,16 @@ object Updater {
             /* a build this device already refused isn't news — offering it
                again just replaces the reason it failed with another prompt */
             if (isRejected(context, latest.first)) return@launch
-            val apk = ensureApk(context, latest.first) ?: return@launch
+            val apk = ensureApk(context, latest.first)
+            if (apk == null) {
+                UpdateLog.add(context, "v${latest.second} is out but could not be downloaded.")
+                return@launch
+            }
             if (apk.length() <= 0L) return@launch
             rememberPendingName(context, latest.second)
             notifyUpdateReady(context, latest.second, notesFromApk(apk, latest.second))
+            /* the app may have been left while this was downloading */
+            if (!AutoInstall.onScreen()) AutoInstall.schedule(context)
         }
     }
 
@@ -123,6 +130,8 @@ object Updater {
     /* the versionCode of a build this device refused to install, so we stop
        offering that exact one */
     private const val REJECTED_VERSION_KEY = "rejectedUpdateCode"
+    /* the versionCode of a build that could not go in without the user */
+    private const val AUTO_GAVE_UP_KEY = "autoInstallGaveUpCode"
     const val ACTION_INSTALL_UPDATE = "dev.vtlinh.noveldownloader.INSTALL_UPDATE"
     private const val PENDING_NAME_KEY = "pendingUpdateName"
 
@@ -259,6 +268,19 @@ object Updater {
     fun isRejected(context: Context, versionCode: Long): Boolean =
         versionCode >= 0 && prefs(context).getLong(REJECTED_VERSION_KEY, -1L) == versionCode
 
+    /* An automatic install of the waiting build needed the user, or failed.
+       Trying it again on every exit would only fail the same way, so it is
+       left for a tap. The next build gets its own try. */
+    fun giveUpAutoInstall(context: Context) {
+        prefs(context).edit()
+            .putLong(AUTO_GAVE_UP_KEY, prefs(context).getLong(CACHED_VERSION_KEY, -1L)).apply()
+    }
+
+    fun autoInstallGaveUp(context: Context): Boolean {
+        val cached = prefs(context).getLong(CACHED_VERSION_KEY, -1L)
+        return cached >= 0 && prefs(context).getLong(AUTO_GAVE_UP_KEY, -1L) == cached
+    }
+
     /* The install didn't happen but the build is fine — a dismissed
        confirmation, or a session we abandoned ourselves. Put the "ready to
        install" notification back so the tap is still there to make; without
@@ -284,13 +306,17 @@ object Updater {
         cancelUpdateNotification(context)
     }
 
-    /* Install the APK autoCheck already fetched — the Install tap's endpoint.
-       Returns false if there's nothing newer waiting. */
-    /* Why a commit didn't happen — null when it did. The caller needs to tell
-       "there is nothing to install" from "the system refused", because those
-       need opposite handling and the old shared `false` reported both as a
-       missing file while leaving a real failure permanently stuck. */
-    fun installPending(context: Context): String? {
+    /* Install the APK autoCheck already fetched. One at a time: a tap can land
+       while an automatic install is still copying. `stillWanted` is asked once
+       more just before the commit, after which nothing can stop it.
+
+       Returns what went wrong, to show the user. Null when there is nothing
+       to report: the update was handed over, or no longer wanted. "Nothing to
+       install" and "the system refused" need telling apart, because a shared
+       `false` once reported both as a missing file and left a real failure
+       permanently stuck. */
+    @Synchronized
+    fun installPending(context: Context, stillWanted: () -> Boolean = { true }): String? {
         val cached = prefs(context).getLong(CACHED_VERSION_KEY, -1L)
         if (cached <= currentVersionCode(context)) return "There is no newer version waiting."
         val f = apkFile(context)
@@ -304,7 +330,7 @@ object Updater {
         return try {
             currentSession = PREPARING_SESSION
             abandonSessions(context)
-            install(context, f)
+            install(context, f, stillWanted)
             null
         } catch (e: Exception) {
             /* createSession/openWrite/commit threw — low storage, or the
@@ -347,6 +373,21 @@ object Updater {
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
         return PackageInfoCompat.getLongVersionCode(info)
     }
+
+    fun versionName(context: Context): String =
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?"
+
+    /* Android only skips its confirmation when the app installed itself last
+       time, so the log says who did. */
+    private fun installedBy(context: Context): String = try {
+        if (Build.VERSION.SDK_INT < 30) "unknown"
+        else when (val by = context.packageManager
+            .getInstallSourceInfo(context.packageName).installingPackageName) {
+            null -> "unknown"
+            context.packageName -> "Novels itself"
+            else -> by
+        }
+    } catch (e: Exception) { "unknown" }
 
     suspend fun latestVersion(): Pair<Long, String>? = withContext(Dispatchers.IO) {
         try {
@@ -461,7 +502,7 @@ object Updater {
        (Android 12+, this app is its own installer of record); otherwise the
        system posts its confirmation UI via InstallReceiver. The process is
        killed by the system as the update applies. */
-    fun install(context: Context, apk: File) {
+    private fun install(context: Context, apk: File, stillWanted: () -> Boolean) {
         val pi = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(context.packageName)
@@ -484,6 +525,16 @@ object Updater {
                 apk.inputStream().use { it.copyTo(out) }
                 session.fsync(out)
             }
+            if (!stillWanted()) {
+                UpdateLog.add(context, "Stopped before installing: the app is in use again.")
+                session.abandon()
+                return
+            }
+            UpdateLog.add(
+                context,
+                "Handing the update to Android ${Build.VERSION.RELEASE} " +
+                    "(from v${versionName(context)}, installed by ${installedBy(context)}).",
+            )
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             val pending = PendingIntent.getBroadcast(

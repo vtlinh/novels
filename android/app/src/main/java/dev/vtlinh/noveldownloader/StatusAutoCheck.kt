@@ -19,6 +19,8 @@ object StatusAutoCheck {
 
     private val running = AtomicBoolean(false)
 
+    fun isRunning(): Boolean = running.get()
+
     /* 0 = never; 1..7 = minimum days since the last auto sweep. */
     fun days(context: Context): Int =
         prefs(context).getInt(DAYS_KEY, 0).coerceIn(0, 7)

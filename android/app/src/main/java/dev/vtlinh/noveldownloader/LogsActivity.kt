@@ -10,10 +10,12 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/* Download, status-check, and Slack image lines. The library no longer
+/* App update, download, status-check, and Slack image lines. The library no longer
    prints them inline — open this screen from the drawer. */
 class LogsActivity : AppCompatActivity() {
 
@@ -62,6 +64,16 @@ class LogsActivity : AppCompatActivity() {
             }
             rendered = lines
             scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        }
+
+        val updates = findViewById<TextView>(R.id.logsUpdates)
+        lifecycleScope.launch {
+            val lines = withContext(Dispatchers.IO) { UpdateLog.read(applicationContext) }
+            if (lines.isNotEmpty()) {
+                updates.text = "App updates\n$lines\n"
+                updates.visibility = View.VISIBLE
+                scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+            }
         }
 
         render(DownloadService.logFlow.value)

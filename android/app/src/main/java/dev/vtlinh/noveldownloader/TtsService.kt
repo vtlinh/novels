@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.support.v4.media.session.MediaSessionCompat
 import androidx.core.app.NotificationCompat
 
@@ -37,7 +38,20 @@ class TtsService : Service() {
            whichever of the two the reader is not doing. */
         const val ACTION_TOGGLE = "dev.vtlinh.noveldownloader.TTS_TOGGLE"
 
+        /* Whether a novel is being read aloud now, and when that last
+           stopped (elapsedRealtime). An update waits for quiet. */
+        @Volatile var speaking = false
+            private set
+        @Volatile var quietSince = -AutoInstall.IDLE_MS
+            private set
+
+        private fun setSpeaking(now: Boolean) {
+            if (speaking && !now) quietSince = SystemClock.elapsedRealtime()
+            speaking = now
+        }
+
         fun start(ctx: Context, title: String, speaking: Boolean, token: MediaSessionCompat.Token?, slug: String?) {
+            setSpeaking(speaking)
             ctx.startForegroundService(
                 Intent(ctx, TtsService::class.java)
                     .putExtra("title", title)
@@ -48,6 +62,7 @@ class TtsService : Service() {
         }
 
         fun stop(ctx: Context) {
+            setSpeaking(false)
             ctx.stopService(Intent(ctx, TtsService::class.java))
         }
 

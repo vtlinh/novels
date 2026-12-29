@@ -3,7 +3,8 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
-	Installing an update works on the first tap, and the About page no longer says it was cancelled while it is still going through
+	Updates install by themselves once the app has been unused for 5 minutes and nothing is read aloud
+1.53.7	Installing an update works on the first tap, and the About page no longer says it was cancelled while it is still going through
 1.53.6	More spellings of website names inside chapters are left out, such as p anda nOvel.cO,m
 1.53.5	The website counts how many times the app is downloaded
 1.53.4	A line of Vietnamese that says only Cơm (rice) is no longer mistaken for part of a website name

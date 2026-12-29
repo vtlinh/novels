@@ -65,13 +65,29 @@
         android:background="@drawable/bg_log"
         android:padding="12dp">
 
-        <TextView
-            android:id="@+id/logsText"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:fontFamily="monospace"
-            android:textSize="11sp"
-            android:textColor="@color/fg"
-            android:textIsSelectable="true" />
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/logsUpdates"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:textSize="11sp"
+                android:textColor="@color/fg"
+                android:textIsSelectable="true"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/logsText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:textSize="11sp"
+                android:textColor="@color/fg"
+                android:textIsSelectable="true" />
+        </LinearLayout>
     </ScrollView>
 </LinearLayout>
