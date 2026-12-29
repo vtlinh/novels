@@ -61,6 +61,30 @@ class AboutActivity : AppCompatActivity() {
             val pending = Updater.pendingUpdateName(this)
             if (pending != null) installPending(pending) else checkForUpdate()
         }
+
+        /* Not on a rebuild, nor when reopened from Recents: both carry the
+           old tap's intent, and nobody tapped Install this time. */
+        val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !fromRecents &&
+            intent.action == Updater.ACTION_INSTALL_UPDATE
+        ) {
+            Updater.holdAutoCheck()
+            Updater.cancelUpdateNotification(this)
+            installOnResume = true
+        }
+
+        lifecycleScope.launch {
+            Updater.installStatus.collect { if (it != null) showInstallStatus() }
+        }
+    }
+
+    /* the Install tap on the notification, carried out once this page is on
+       screen so the system's confirmation can open over it */
+    private var installOnResume = false
+
+    private fun showInstallStatus() {
+        showPendingIfAny()
+        Updater.installStatus.value?.let { status.text = it }
     }
 
     /* reflect whatever the background check left on disk */
@@ -76,6 +100,7 @@ class AboutActivity : AppCompatActivity() {
 
     private fun checkForUpdate() {
         btn.isEnabled = false
+        Updater.setInstallStatus(null)
         status.text = "Checking…"
         lifecycleScope.launch {
             val latest = Updater.latestVersion()
@@ -112,21 +137,20 @@ class AboutActivity : AppCompatActivity() {
             return
         }
         Updater.cancelUpdateNotification(this)
-        /* a healthy install kills this process within seconds, so still being
-           here afterwards means the session stalled — another tap abandons it
-           and re-commits the cached APK (no re-download) */
-        status.text = "Installing v$versionName… — tap again if nothing happens."
-        installInFlight = true
+        /* A healthy install kills this process within seconds. Still being
+           here after that means the session stalled, and another tap abandons
+           it and re-commits the cached APK (no re-download). Say it can take
+           a moment, because a tap too soon abandons an install that was
+           going through. */
+        Updater.setInstallStatus(
+            "Installing v$versionName… The app closes when it's done. " +
+                "If nothing happens after a minute, tap Install again.",
+        )
         /* committing streams the whole APK into the install session — tens of
-           megabytes of copying that froze the screen on the tap, long enough
-           on a slow device to earn an ANR. The receiver does it off-thread
-           for the same reason; this path never did. */
+           megabytes of copying, far too slow for the main thread */
         lifecycleScope.launch {
             val why = withContext(Dispatchers.IO) { Updater.installPending(applicationContext) }
-            if (why != null) {
-                installInFlight = false
-                status.text = why
-            }
+            if (why != null) Updater.setInstallStatus(why)
         }
     }
 
@@ -186,19 +210,18 @@ class AboutActivity : AppCompatActivity() {
         return sb
     }
 
-    private var installInFlight = false
-
     override fun onResume() {
         super.onResume()
-        val wasInstalling = installInFlight
-        installInFlight = false
-        val pending = showPendingIfAny()
-        /* back here while an install was in flight means the confirmation
-           was dismissed — say so, after the label refresh so it isn't
-           immediately overwritten */
-        if (wasInstalling && pending) {
-            btn.isEnabled = true
-            status.text = "Install was cancelled — tap Install to retry."
+        /* Coming back from the system's confirmation says nothing about the
+           answer: it closes on Install as well as on Cancel. InstallReceiver
+           reports how it went. */
+        showInstallStatus()
+        if (installOnResume) {
+            installOnResume = false
+            val pending = Updater.pendingUpdateName(this)
+            /* the download can be cleared from the cache between the notice
+               and the tap: fetch it again */
+            if (pending != null) installPending(pending) else checkForUpdate()
         }
     }
 }

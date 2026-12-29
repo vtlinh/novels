@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 
 /* Receives the PackageInstaller session result for a self-update. When the
    system still requires confirmation (Android < 12, or this app is not yet
@@ -13,29 +15,32 @@ import android.content.pm.PackageInstaller
 class InstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, NO_STATUS)
+        if (status == NO_STATUS) return               // not a session result at all
+        val session = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+        if (Updater.isStaleSession(session)) return
         when (status) {
-            NO_STATUS -> return                       // not a session result at all
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 @Suppress("DEPRECATION")
                 val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
+                /* Android drops a window opened while the app is off screen,
+                   without an error. Offer the install again instead. */
+                val onScreen = ProcessLifecycleOwner.get().lifecycle.currentState
+                    .isAtLeast(Lifecycle.State.STARTED)
+                if (!onScreen) {
+                    Updater.setInstallStatus(null)
+                    Updater.reofferPendingUpdate(context)
+                    return
+                }
                 confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 try { context.startActivity(confirm) } catch (e: Exception) {}
             }
             PackageInstaller.STATUS_SUCCESS -> Updater.cancelUpdateNotification(context)
-            /* Every commit shares one PendingIntent, so a session abandoned to
-               clear a stalled install reports ABORTED down the same channel as
-               a real failure — and saying "the install was cancelled" while
-               the replacement session is committing normally is just noise.
-               A genuine user cancellation comes back around as a retry. */
-            PackageInstaller.STATUS_FAILURE_ABORTED ->
-                /* Not silent — just not called a failure. This also arrives
-                   when we abandon a stalled session to make room for a fresh
-                   commit, and "the install was cancelled" while the
-                   replacement is committing is a lie. Put the offer back
-                   instead: if the user really did dismiss the dialog, the
-                   update is still there to install; if we abandoned it
-                   ourselves, the commit in flight supersedes this. */
+            /* The user turned down the system's confirmation. The build is
+               fine, so say so and put the offer back. */
+            PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                Updater.setInstallStatus("Install was cancelled — tap Install to retry.")
                 Updater.reofferPendingUpdate(context)
+            }
             /* Everything else is a failure, and every one of them used to
                land here and stop. The tap that started the install is long
                gone by now, so nothing was left saying the update didn't
@@ -46,10 +51,9 @@ class InstallReceiver : BroadcastReceiver() {
                    endless loop the user can't break. Storage and the like are
                    about this moment, not this build — those keep it. */
                 if (status in TERMINAL) Updater.rejectPendingUpdate(context)
-                Updater.notifyInstallFailed(
-                    context,
-                    describe(status, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)),
-                )
+                val why = describe(status, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
+                Updater.setInstallStatus(why)
+                Updater.notifyInstallFailed(context, why)
             }
         }
     }

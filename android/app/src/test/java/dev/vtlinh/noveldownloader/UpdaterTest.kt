@@ -2,6 +2,7 @@ package dev.vtlinh.noveldownloader
 
 import android.app.NotificationManager
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -14,5 +15,15 @@ class UpdaterTest {
         assertTrue(Updater.UPDATE_IMPORTANCE > NotificationManager.IMPORTANCE_LOW)
         assertTrue(Updater.UPDATE_IMPORTANCE > NotificationManager.IMPORTANCE_MIN)
         assertTrue(Updater.UPDATE_IMPORTANCE > NotificationManager.IMPORTANCE_DEFAULT)
+    }
+
+    @Test
+    fun `only the latest install's result counts`() {
+        assertFalse(Updater.isStaleSession(current = 7, sessionId = 7))
+        assertTrue(Updater.isStaleSession(current = 7, sessionId = 6))
+        /* the old session is abandoned before the new one has an id */
+        assertTrue(Updater.isStaleSession(current = -1, sessionId = 6))
+        /* begun before this process started */
+        assertFalse(Updater.isStaleSession(current = null, sessionId = 6))
     }
 }
