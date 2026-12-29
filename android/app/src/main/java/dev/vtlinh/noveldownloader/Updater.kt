@@ -30,7 +30,8 @@ import java.util.zip.ZipFile
    newer the APK is downloaded straight away so it's ready to go, and a
    notification offers to install it. Installing closes the app, so it waits
    for the user to tap Install, or for the app to be left alone long enough
-   that nobody would notice (AutoInstall). Either one commits a PackageInstaller session with USER_ACTION_NOT_REQUIRED:
+   that nobody would notice (AutoInstall). Either one commits a
+   PackageInstaller session with USER_ACTION_NOT_REQUIRED:
    once this app is the installer of record of itself (true from the first
    self-performed update on), Android 12+ applies it with no further
    confirmation — before that the system shows its own one-tap dialog (via
@@ -41,7 +42,7 @@ object Updater {
        assets answer 404 to a device with no credential — every installed copy
        would quietly stop finding updates, with nothing on the device able to
        recover from it. The Worker holds a read-only GitHub token and serves
-       these two files, and only these two, without one. */
+       these two files without one. It also takes the update log (UpdateLog). */
     internal const val BASE = "https://truyenfull.vtlinh87.workers.dev/app"
     private const val VERSION_URL = "$BASE/version.json"
     private const val APK_URL = "$BASE/app-release.apk"
@@ -307,11 +308,13 @@ object Updater {
 
     /* Install the APK autoCheck already fetched. One at a time: a tap can land
        while an automatic install is still copying. `stillWanted` is asked once
-       more just before the commit, after which nothing can stop it. */
-    /* Why a commit didn't happen — null when it did. The caller needs to tell
-       "there is nothing to install" from "the system refused", because those
-       need opposite handling and the old shared `false` reported both as a
-       missing file while leaving a real failure permanently stuck. */
+       more just before the commit, after which nothing can stop it.
+
+       Returns what went wrong, to show the user. Null when there is nothing
+       to report: the update was handed over, or no longer wanted. "Nothing to
+       install" and "the system refused" need telling apart, because a shared
+       `false` once reported both as a missing file and left a real failure
+       permanently stuck. */
     @Synchronized
     fun installPending(context: Context, stillWanted: () -> Boolean = { true }): String? {
         val cached = prefs(context).getLong(CACHED_VERSION_KEY, -1L)

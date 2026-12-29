@@ -15,7 +15,8 @@ import androidx.lifecycle.ProcessLifecycleOwner
 
 /* Installs a downloaded update by itself once nobody is using the app: off
    screen for five minutes, nothing read aloud in that time, and no work going
-   on that closing the app would cut short.
+   on that closing the app would cut short. A paused reading counts as quiet:
+   it can stay paused for days, and the place in the novel is saved.
 
    A system job rather than a timer in this process: Android freezes an app
    that has left the screen, and a frozen timer never fires. */
@@ -26,7 +27,7 @@ object AutoInstall {
 
     /* Screens that may hold typing not saved yet. */
     @Volatile private var openEditors = 0
-    private var lastHold: String? = null
+    @Volatile private var lastHold: String? = null
 
     fun onScreen(): Boolean = ProcessLifecycleOwner.get().lifecycle.currentState
         .isAtLeast(Lifecycle.State.STARTED)
