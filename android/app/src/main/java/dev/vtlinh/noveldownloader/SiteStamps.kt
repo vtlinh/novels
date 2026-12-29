@@ -62,7 +62,7 @@ object SiteStamps {
         add("ꜰꜱɑɡıɩ", "fsagii")
         /* Cyrillic, then Greek */
         add("авсԁенһіјкӏмоԛрѕтхуѵԝ", "abcdehhijklmoqpstxyvw")
-        add("αεικνορτυχ", "aeiknoptyx")
+        add("αεικνορτυχ", "aeikvoptux")
         add("013457@$", "oleastas")
     }
 
@@ -202,7 +202,8 @@ object SiteStamps {
         if (after.startsWith('.') && (before.isEmpty() || before.last() in ENDS_SENTENCE)) {
             after = after.drop(1).trimStart()
         }
-        val tight = before.isEmpty() || after.isEmpty() || after[0] in ",.!?;:)”’"
+        val tight = before.isEmpty() || after.isEmpty() ||
+            before.last() in "([“‘" || after[0] in ",.!?;:)]”’"
         return if (tight) before + after else "$before $after"
     }
 }
