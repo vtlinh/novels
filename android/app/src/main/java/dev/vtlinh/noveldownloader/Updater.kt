@@ -11,6 +11,9 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -49,6 +52,35 @@ object Updater {
         .build()
 
     @Volatile private var lastAutoCheck = 0L
+
+    /* Opening the app from the notification's Install brings it to the
+       foreground, which would run the check and post the same "update ready"
+       notice again, over the install it just started. */
+    fun holdAutoCheck() {
+        lastAutoCheck = System.currentTimeMillis()
+    }
+
+    /* What the About page says about the install in progress, or how the last
+       one ended. Null when there is nothing to say. */
+    private val _installStatus = MutableStateFlow<String?>(null)
+    val installStatus: StateFlow<String?> = _installStatus.asStateFlow()
+
+    fun setInstallStatus(status: String?) {
+        _installStatus.value = status
+    }
+
+    /* The session the latest Install tap committed. Null in a process that
+       has not started one: a result arriving there is the only news of an
+       install begun before the process died. */
+    @Volatile private var currentSession: Int? = null
+    private const val PREPARING_SESSION = -1
+
+    /* Every commit reports to the same receiver, so a session abandoned to
+       make room for a new one must not be read as the new one's result. */
+    fun isStaleSession(sessionId: Int): Boolean = isStaleSession(currentSession, sessionId)
+
+    internal fun isStaleSession(current: Int?, sessionId: Int): Boolean =
+        current != null && sessionId != current
 
     /* Runs whenever the app is brought to the foreground (from ANY screen —
        ProcessLifecycleOwner), throttled to once a minute. Fetches a newer
@@ -143,9 +175,15 @@ object Updater {
             ensureUpdateChannel(nm)
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_IMMUTABLE else 0)
-            val install = PendingIntent.getBroadcast(
+            /* An activity, not a receiver: Android 12+ stops a receiver
+               started from a notification from opening any window, so with
+               the app off screen the system's confirmation never appeared
+               and the tap did nothing. */
+            val install = PendingIntent.getActivity(
                 context, 1,
-                Intent(context, UpdateReceiver::class.java).setAction(ACTION_INSTALL_UPDATE),
+                Intent(context, AboutActivity::class.java)
+                    .setAction(ACTION_INSTALL_UPDATE)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 flags,
             )
             val open = PendingIntent.getActivity(
@@ -264,6 +302,7 @@ object Updater {
             return "The downloaded update was no longer on the device. It will be fetched again."
         }
         return try {
+            currentSession = PREPARING_SESSION
             abandonSessions(context)
             install(context, f)
             null
@@ -439,6 +478,7 @@ object Updater {
             params.setRequestUpdateOwnership(true)
         }
         val sessionId = pi.createSession(params)
+        currentSession = sessionId
         pi.openSession(sessionId).use { session ->
             session.openWrite("app.apk", 0, apk.length()).use { out ->
                 apk.inputStream().use { it.copyTo(out) }
