@@ -57,6 +57,9 @@ class SiteStampsTest {
         unchanged("I posted it on Webnovel.com (chapter 12) in 2019.")
         unchanged("The .com boom made him rich.")
         unchanged("  two  spaces  stay . . . and so does pan-fried  food")
+        unchanged("Cơm.")
+        unchanged("...Cơm!")
+        unchanged("“Cốm?”")
         unchanged("Quyển tiểu thuyết này rất hay, 世界 привет.")
     }
 
@@ -74,7 +77,7 @@ class SiteStampsTest {
 
         val next = body(Readnovel, page("novel1613-"))
         assertFalse(next.contains("𝕔𝚘𝔪"))
-        assertTrue(next.contains("planted in her by the organization.\n") || next.endsWith("by the organization."))
+        assertTrue(next.lines().any { it.endsWith("planted in her by the organization.") })
 
         val fire = body(Readnovel, page("novel1584-"))
         assertFalse(fire.contains("ire.n") || fire.contains("highest quality"))
