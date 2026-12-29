@@ -33,9 +33,35 @@ class SiteStampsTest {
         for (stamp in listOf(
             "pandanovelcom", "pandanovel.com", "PandaNovel", "panda-novel.c0m", "p a n d a-n.o.v.e.l.c.o.m",
             "pan(d)a n0vel . c-o-m", "раndа nоvеl", "pαndα noνel", "ｐａｎｄａｎｏｖｅｌ．ｃｏｍ", "pan\u200Bda\u200Bnovel",
+            "p anda nOvel.cO,m", "panda novel.com", "panda nOvel",
         )) {
             assertEquals(stamp, "He ran. She hid.", SiteStamps.strip("He ran. $stamp She hid."))
         }
+    }
+
+    /* The stamp is respelled every time, so no list of examples covers it. */
+    @Test
+    fun `random spellings of the address all go`() {
+        val random = kotlin.random.Random(1)
+        var tried = 0
+        repeat(20_000) {
+            val stamp = "pandanovelcom".mapIndexed { i, c ->
+                val shown = when (random.nextInt(6)) {
+                    0 -> c.uppercaseChar()
+                    1 -> mapOf('o' to '0', 'a' to '@', 'e' to '3')[c] ?: c
+                    else -> c
+                }
+                val gap = if (i > 0 && random.nextInt(3) == 0) listOf(" ", ",", ".", "-", "_", ", ").random(random) else ""
+                gap + shown
+            }.joinToString("")
+            /* "panda novel" and "com" with nothing disguised: could be words */
+            if (Regex("(?i)panda[\\W_]+novel[\\W_]+com").matches(stamp) &&
+                !stamp.contains(Regex("[a-z][A-Z]|novel\\.com"))
+            ) return@repeat
+            tried++
+            assertEquals(stamp, "He ran. She hid.", SiteStamps.strip("He ran. $stamp She hid."))
+        }
+        assertTrue("only $tried tried", tried > 19_000)
     }
 
     @Test
@@ -52,6 +78,8 @@ class SiteStampsTest {
         unchanged("He put down the novel; next came the letter.")
         unchanged("He closed the novel—next to it lay a knife.")
         unchanged("She threw the novel, fire caught it at once.")
+        unchanged("A Panda Novel, Commended by All")
+        unchanged("The Novel Next Door")
         unchanged("A panda. Novel ideas came to him.")
         unchanged("Selling the novel. Net profit: 100")
         unchanged("I posted it on Webnovel.com (chapter 12) in 2019.")

@@ -18,7 +18,8 @@ import java.text.Normalizer
    The cut is made in the file a download saves, which is the only copy, so
    ordinary words that happen to spell a name have to stay: "a panda novel",
    "the novel; next". Words set apart where the name itself has a word break
-   are never enough. It has to be written as one word, or be disguised. */
+   are never enough. It has to be written as one word, be disguised, or run
+   straight on into ".com". */
 object SiteStamps {
 
     /* Names seen in chapters, a space at each word break. */
@@ -98,12 +99,12 @@ object SiteStamps {
             line[starts[it]].lowercaseChar() !in 'a'..'z'
         }
 
-        /* Punctuation inside a word: "pan,d", "c-o-m". Not where the name has
-           its own word break, and not beside a space, where it is only the
-           sentence going on. */
-        fun splitWord(from: Int, to: Int, wordBreak: Int = -1) = (from + 1 until to).any {
-            val gap = gap(it)
-            it != wordBreak && gap.isNotEmpty() && gap.none(Char::isWhitespace)
+        /* A word broken up, "pan,d", "p anda", "c-o-m", or with a capital in
+           the middle of it, "nOvel". Not where the name has its own word
+           break: anything can stand there in an ordinary sentence. */
+        fun brokenWord(from: Int, to: Int, wordBreak: Int = -1) = (from + 1 until to).any {
+            it != wordBreak && (gap(it).isNotEmpty() ||
+                line[starts[it]].isUpperCase() && line[starts[it - 1]].isLowerCase())
         }
 
         fun oneWord(from: Int, to: Int) = (from + 1 until to).all { gap(it).isEmpty() }
@@ -182,14 +183,18 @@ object SiteStamps {
         val nameEnd = name.last + 1
         if (!p.standsAlone(m.range.first, m.range.last + 1)) return false
         val tld = m.groups.drop(2).firstOrNull()?.range
-        /* "…novel. Net profit": an address does not go on after a space,
-           unless that part is disguised too */
-        val address = tld != null && !p.gap(tld.first).any(Char::isWhitespace)
-        if (tld != null && !address &&
-            !p.lookalike(tld.first, tld.last + 1) && !p.splitWord(tld.first, tld.last + 1)
-        ) return false
-        return p.oneWord(name.first, nameEnd) || p.lookalike(name.first, nameEnd) ||
-            p.splitWord(name.first, nameEnd, name.first + wordBreak)
+        val tldDisguised = tld != null &&
+            (p.lookalike(tld.first, tld.last + 1) || p.brokenWord(tld.first, tld.last + 1))
+        if (p.oneWord(name.first, nameEnd) || p.lookalike(name.first, nameEnd) ||
+            p.brokenWord(name.first, nameEnd, name.first + wordBreak)
+        ) {
+            /* "…pandanovel. Net profit": of the endings, only this one is
+               also a word, so after a space it is left alone */
+            return tld == null || tldDisguised || p.text.substring(tld) != "net" ||
+                p.gap(tld.first).none(Char::isWhitespace)
+        }
+        /* two ordinary words, so only the ending can give them away */
+        return tld != null && (tldDisguised || p.gap(tld.first) in setOf("", "."))
     }
 
     private const val ENDS_SENTENCE = ".!?…\"”’"
