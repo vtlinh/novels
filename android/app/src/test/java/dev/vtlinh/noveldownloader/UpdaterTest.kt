@@ -26,4 +26,18 @@ class UpdaterTest {
         /* begun before this process started */
         assertFalse(Updater.isStaleSession(current = null, sessionId = 6))
     }
+
+    @Test
+    fun `a stop is only called cancelled when the user did it`() {
+        assertTrue("cancelled" in InstallReceiver.abortedText("INSTALL_FAILED_ABORTED: User rejected permissions"))
+        assertFalse("cancelled" in InstallReceiver.abortedText("INSTALL_FAILED_VERIFICATION_FAILURE"))
+        assertFalse("cancelled" in InstallReceiver.abortedText(null))
+    }
+
+    @Test
+    fun `a phone that refuses quiet installs is recognised`() {
+        assertTrue(Updater.isQuietRefusal("INSTALL_FAILED_ABORTED: Permission denied"))
+        assertFalse(Updater.isQuietRefusal("INSTALL_FAILED_ABORTED: User rejected permissions"))
+        assertFalse(Updater.isQuietRefusal(null))
+    }
 }
