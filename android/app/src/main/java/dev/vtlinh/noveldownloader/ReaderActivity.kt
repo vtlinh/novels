@@ -2884,8 +2884,8 @@ class ReaderActivity : AppCompatActivity() {
        leaving the reader unable to save its place for the rest of the
        session. Either heading identifies the chapter.
 
-       Each as written AND as shown: a loaded heading has already lost its
-       foreign letters when the reader asked for that. */
+       Each as written AND as shown: a loaded heading has already lost any
+       website stamp, and its foreign letters when the reader asked for that. */
     private suspend fun headingsIn(ch: ChapterListActivity.Companion.Chapters, i: Int): List<String> {
         if (i < 0 || i >= ch.ordered.size) return emptyList()
         val name = ch.ordered[i]
@@ -2906,7 +2906,13 @@ class ReaderActivity : AppCompatActivity() {
     private fun savedHideForeign() =
         prefs.getBoolean(ForeignLetters.HIDE_KEY, ForeignLetters.HIDE_DEFAULT)
 
-    private fun shownText(raw: String): String = if (hideForeign) ForeignLetters.hide(raw) else raw
+    /* Stamps go first: some are drawn with foreign letters, and could not be
+       recognised once those were gone. Done here as well as at download, for
+       the chapters saved before it was. */
+    private fun shownText(raw: String): String {
+        val text = SiteStamps.strip(raw)
+        return if (hideForeign) ForeignLetters.hide(text) else text
+    }
 
     /* Reload at the same paragraph when the setting changed since the
        loaded chapters were read: the Settings page can be opened while this

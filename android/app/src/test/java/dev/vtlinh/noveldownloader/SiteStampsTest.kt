@@ -1,0 +1,103 @@
+package dev.vtlinh.noveldownloader
+
+import dev.vtlinh.noveldownloader.sites.Novelfull
+import dev.vtlinh.noveldownloader.sites.Readnovel
+import org.jsoup.Jsoup
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/* Website names stamped into chapters. The first case is a saved chapter as
+   its reader saw it, since the site no longer serves that stamp; the page
+   cases are captured ones. */
+class SiteStampsTest {
+
+    private fun unchanged(line: String) = assertEquals(line, SiteStamps.strip(line))
+
+    private fun body(site: Site, path: String): String =
+        Extractor.parseChapter(Jsoup.parse(Manifests.page(path)), "x", 1, site)
+
+    @Test
+    fun `a stamp inside a paragraph goes and the paragraph stays`() {
+        assertEquals(
+            "caused their HP to decrease near zero. Ren pushed Isolde aside",
+            SiteStamps.strip(
+                "caused their HP to decrease near zero. pan,d a-n0vel,c-o-m Ren pushed Isolde aside",
+            ),
+        )
+    }
+
+    @Test
+    fun `the same name goes however it is spelled`() {
+        for (stamp in listOf(
+            "pandanovelcom", "pandanovel.com", "PandaNovel", "panda-novel.c0m", "p a n d a-n.o.v.e.l.c.o.m",
+            "pan(d)a n0vel . c-o-m", "раndа nоvеl", "ｐａｎｄａｎｏｖｅｌ．ｃｏｍ", "pan\u200Bda\u200Bnovel",
+        )) {
+            assertEquals(stamp, "He ran. She hid.", SiteStamps.strip("He ran. $stamp She hid."))
+        }
+    }
+
+    @Test
+    fun `a website not known by name goes when its address is disguised`() {
+        assertEquals("He ran.", SiteStamps.strip("He ran. 𝐟𝐫𝐞𝐞webn𝐨vel.𝐜𝐨𝐦"))
+        assertEquals("He ran. She hid.", SiteStamps.strip("He ran. b0xnovel.cоm She hid."))
+    }
+
+    /* the saved file is the only copy, so these must survive */
+    @Test
+    fun `ordinary words that spell a name stay`() {
+        unchanged("She was writing a panda novel. Communities loved it.")
+        unchanged("He finished the panda novel, commented on it, and slept.")
+        unchanged("He put down the novel; next came the letter.")
+        unchanged("He closed the novel—next to it lay a knife.")
+        unchanged("She threw the novel, fire caught it at once.")
+        unchanged("A panda. Novel ideas came to him.")
+        unchanged("Selling the novel. Net profit: 100")
+        unchanged("I posted it on Webnovel.com (chapter 12) in 2019.")
+        unchanged("The .com boom made him rich.")
+        unchanged("  two  spaces  stay . . . and so does pan-fried  food")
+        unchanged("Quyển tiểu thuyết này rất hay, 世界 привет.")
+    }
+
+    @Test
+    fun `lines are kept one for one`() {
+        assertEquals("One\n\nTwo", SiteStamps.strip("One\npᴀɴᴅᴀ ɴ0ᴠᴇʟ\nTwo"))
+        assertEquals("One\n\nTwo", SiteStamps.strip("One\n .ᴄᴏᴍ\nTwo"))
+    }
+
+    @Test
+    fun `captured pages lose their stamps`() {
+        val panda = body(Novelfull, "novelfull/chapters/net-picking-up-girls-with-my-system__chapter-1.html")
+        assertFalse(panda.contains("ɴ0ᴠᴇʟ") || panda.contains("ᴄᴏᴍ"))
+        assertTrue(panda.contains("one too?”\nIt was a mark made of runes."))
+
+        val next = body(Readnovel, page("novel1613-"))
+        assertFalse(next.contains("𝕔𝚘𝔪"))
+        assertTrue(next.contains("planted in her by the organization.\n") || next.endsWith("by the organization."))
+
+        val fire = body(Readnovel, page("novel1584-"))
+        assertFalse(fire.contains("ire.n") || fire.contains("highest quality"))
+        assertTrue(fire.contains("creating a whirlwind around him.\nThe speed at which"))
+
+        val eat = body(Readnovel, page("novel1579-"))
+        assertFalse(eat.contains("ire.net") || eat.contains("highest quality"))
+        assertTrue(eat.contains("“Let’s go find something to eat.”\n"))
+    }
+
+    /* Every chapter page there is: nothing else is cut from any of them. */
+    @Test
+    fun `no other captured chapter is touched`() {
+        val cut = Manifests.rows("chapters.tsv").map { it.split('\t')[1] }.filter { path ->
+            val page = Jsoup.parse(Manifests.page(path)).body()
+            for (p in page.select("p")) p.appendText("\n").prependText("\n")
+            val text = page.wholeText()
+            val furniture = Regex("(?i)freewebnovel|novelfull")
+            text.lines().any { !furniture.containsMatchIn(it) && SiteStamps.strip(it) != it }
+        }.map { it.substringAfterLast('/').substringBefore('-') }.toSet()
+        assertEquals(setOf("net", "novel1613", "novel1584", "novel1579"), cut)
+    }
+
+    private fun page(start: String) = Manifests.rows("chapters.tsv")
+        .map { it.split('\t')[1] }.single { it.startsWith("readnovel/chapters/$start") }
+}

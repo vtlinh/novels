@@ -1,0 +1,207 @@
+package dev.vtlinh.noveldownloader
+
+import java.text.Normalizer
+
+/* The name of another novel website, stamped into the middle of a chapter by
+   the site the text was copied from, and disguised so that searching for the
+   name does not find it:
+
+     …decrease near zero. pan,d a-n0vel,c-o-m Ren pushed Isolde aside…
+     pᴀɴᴅᴀ ɴ0ᴠᴇʟ
+     …planted in her by the organization. 𝐧𝑜𝑽ℯ𝑳𝓃𝑒xt.𝕔𝚘𝔪
+     seaʀᴄh thё Nôvel(F)ire.nёt website on Google to access chapters of…
+
+   The disguise is never the same twice, so the spelling is not what is
+   matched. Each line is read as the plain letters it looks like, with
+   everything between them skipped, and the names are looked for in that.
+
+   The cut is made in the file a download saves, which is the only copy, so
+   ordinary words that happen to spell a name have to stay: "a panda novel",
+   "the novel; next". Words set apart where the name itself has a word break
+   are never enough. It has to be written as one word, or be disguised. */
+object SiteStamps {
+
+    /* Names seen in chapters, a space at each word break. */
+    private val NAMES = listOf("panda novel", "novel next", "novel fire")
+
+    private const val TLD = "(?:com|net|org)"
+
+    /* Sentences seen around a name, spelled without their spaces. */
+    private const val BEFORE = "(?:searchthe)?"
+    private const val AFTER =
+        "(?:websiteongoogletoaccesschaptersofnovelsearlyandinthehighestquality)?"
+
+    private class Shape(name: String) {
+        private val solid = name.replace(" ", "")
+        val wordBreak = name.indexOf(' ')
+
+        /* longest first; a shorter reading is tried when a longer one ends
+           in the middle of a word */
+        val forms = listOf("$BEFORE($solid)($TLD)$AFTER", "$BEFORE($solid)($TLD)", "($solid)")
+            .map { Regex(it) }
+    }
+
+    private val SHAPES = NAMES.map { Shape(it) }
+
+    /* A name not listed above, such as fr𝐞ewebnovel.𝐜om: one unbroken word
+       with "novel" in it, ending like a web address. */
+    private val ANY_SITE_RE = Regex("[a-z]*novel[a-z]*($TLD)")
+
+    /* The end of an address whose name went on another line. */
+    private val LONE_TLD_RE = Regex(TLD)
+
+    private val TOKEN_RE = Regex("\\S+")
+
+    /* What Unicode does not itself reduce to the letter it looks like. */
+    private val LOOKALIKES: Map<Char, Char> = buildMap {
+        fun add(from: String, to: String) = from.forEachIndexed { i, c -> put(c, to[i]) }
+        add("ᴀʙᴄᴅᴇɢʜɪᴊᴋʟᴍɴᴏᴘʀᴛᴜᴠᴡʏᴢ", "abcdeghijklmnoprtuvwyz")
+        add("ꜰꜱɑɡıɩ", "fsagii")
+        /* Cyrillic, then Greek */
+        add("авсԁенһіјкӏмоԛрѕтхуѵԝ", "abcdehhijklmoqpstxyvw")
+        add("αεικνορτυχ", "aeiknoptyx")
+        add("013457@$", "oleastas")
+    }
+
+    /* One line read as plain letters: `text[k]` stands for the characters of
+       the line from `start[k]` up to `end[k]`. */
+    private class Plain(val line: String) {
+        val text = StringBuilder()
+        private val starts = ArrayList<Int>()
+        private val ends = ArrayList<Int>()
+
+        fun start(k: Int) = starts[k]
+        fun end(k: Int) = ends[k]
+
+        init {
+            var i = 0
+            while (i < line.length) {
+                val cp = line.codePointAt(i)
+                val next = i + Character.charCount(cp)
+                val c = plainLetter(cp)
+                if (c != null) {
+                    text.append(c)
+                    starts.add(i)
+                    ends.add(next)
+                }
+                i = next
+            }
+        }
+
+        fun gap(k: Int) = line.substring(ends[k - 1], starts[k])
+
+        /* a character that is not the letter it stands for */
+        fun lookalike(from: Int, to: Int) = (from until to).any {
+            line[starts[it]].lowercaseChar() !in 'a'..'z'
+        }
+
+        /* Punctuation inside a word: "pan,d", "c-o-m". Not where the name has
+           its own word break, and not beside a space, where it is only the
+           sentence going on. */
+        fun splitWord(from: Int, to: Int, wordBreak: Int = -1) = (from + 1 until to).any {
+            val gap = gap(it)
+            it != wordBreak && gap.isNotEmpty() && gap.none(Char::isWhitespace)
+        }
+
+        fun oneWord(from: Int, to: Int) = (from + 1 until to).all { gap(it).isEmpty() }
+
+        /* neither end is in the middle of a longer word */
+        fun standsAlone(from: Int, to: Int): Boolean {
+            val before = starts[from]
+            val after = ends[to - 1]
+            return (before == 0 || !Character.isLetterOrDigit(line.codePointBefore(before))) &&
+                (after == line.length || !Character.isLetterOrDigit(line.codePointAt(after)))
+        }
+    }
+
+    private fun plainLetter(cp: Int): Char? {
+        if (cp < 128) {
+            val c = cp.toChar().lowercaseChar()
+            return if (c in 'a'..'z') c else LOOKALIKES[c] ?: UNKNOWN.takeIf { c.isDigit() }
+        }
+        if (!Character.isLetterOrDigit(cp) && Character.getType(cp) != Character.OTHER_SYMBOL.toInt()) {
+            return null
+        }
+        /* bold, script, full-width and circled letters become plain ones, and
+           accents come off */
+        val c = Normalizer.normalize(String(Character.toChars(cp)), Normalizer.Form.NFKD)
+            .filter { it.category != CharCategory.NON_SPACING_MARK }
+            .singleOrNull()?.lowercaseChar() ?: return UNKNOWN
+        return if (c in 'a'..'z') c else LOOKALIKES[c] ?: UNKNOWN
+    }
+
+    /* a letter that looks like none of ours: it ends any name */
+    private const val UNKNOWN = '#'
+
+    /* The text without its stamps. Lines are kept one for one, emptied rather
+       than removed, because the reading spot is a count of lines. A line with
+       no stamp comes back exactly as it was. */
+    fun strip(text: String): String {
+        val lines = text.split('\n')
+        val kept = lines.map(::stripLine)
+        return if (kept == lines) text else kept.joinToString("\n")
+    }
+
+    private fun stripLine(line: String): String {
+        val plain = Plain(line)
+        if (isLoneTld(plain)) return ""
+        var out = line
+        /* from the end, so the positions before a cut still hold */
+        for (r in stamps(plain).sortedByDescending { it.first }) out = cut(out, r)
+        return out
+    }
+
+    private fun isLoneTld(p: Plain): Boolean =
+        LONE_TLD_RE.matches(p.text) &&
+            (p.line.trimStart().startsWith('.') || p.lookalike(0, p.text.length)) &&
+            p.oneWord(0, p.text.length)
+
+    private fun stamps(p: Plain): List<IntRange> {
+        if (!p.text.contains("novel")) return emptyList()
+        val found = ArrayList<IntRange>()
+        fun add(r: IntRange) {
+            if (found.none { it.first <= r.last && r.first <= it.last }) found.add(r)
+        }
+        for (shape in SHAPES) for (form in shape.forms) for (m in form.findAll(p.text)) {
+            if (isStamp(p, m, shape.wordBreak)) add(p.start(m.range.first) until p.end(m.range.last))
+        }
+        for (token in TOKEN_RE.findAll(p.line)) {
+            val word = Plain(token.value)
+            val tld = ANY_SITE_RE.matchEntire(word.text)?.groups?.get(1)?.range?.first ?: continue
+            if ('.' in word.gap(tld) && word.lookalike(0, word.text.length)) {
+                val at = token.range.first
+                add(at + word.start(0) until at + word.end(word.text.length - 1))
+            }
+        }
+        return found
+    }
+
+    private fun isStamp(p: Plain, m: MatchResult, wordBreak: Int): Boolean {
+        val name = m.groups[1]!!.range
+        val nameEnd = name.last + 1
+        if (!p.standsAlone(m.range.first, m.range.last + 1)) return false
+        val tld = m.groups.drop(2).firstOrNull()?.range
+        /* "…novel. Net profit": an address does not go on after a space,
+           unless that part is disguised too */
+        val address = tld != null && !p.gap(tld.first).any(Char::isWhitespace)
+        if (tld != null && !address &&
+            !p.lookalike(tld.first, tld.last + 1) && !p.splitWord(tld.first, tld.last + 1)
+        ) return false
+        return p.oneWord(name.first, nameEnd) || p.lookalike(name.first, nameEnd) ||
+            p.splitWord(name.first, nameEnd, name.first + wordBreak)
+    }
+
+    private const val ENDS_SENTENCE = ".!?…\"”’"
+
+    /* Takes `r` out and closes the gap it leaves. */
+    private fun cut(line: String, r: IntRange): String {
+        val before = line.substring(0, r.first).trimEnd()
+        var after = line.substring(r.last + 1).trimStart()
+        /* the full stop that ended the stamp, not the sentence before it */
+        if (after.startsWith('.') && (before.isEmpty() || before.last() in ENDS_SENTENCE)) {
+            after = after.drop(1).trimStart()
+        }
+        val tight = before.isEmpty() || after.isEmpty() || after[0] in ",.!?;:)”’"
+        return if (tight) before + after else "$before $after"
+    }
+}
