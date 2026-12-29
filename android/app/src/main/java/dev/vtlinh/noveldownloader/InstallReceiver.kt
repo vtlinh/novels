@@ -58,6 +58,12 @@ class InstallReceiver : BroadcastReceiver() {
                 val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
                 val legacy = intent.getIntExtra(EXTRA_LEGACY_STATUS, 0)
                 UpdateLog.add(context, "Stopped, code $status/$legacy: ${message ?: "no reason given"}")
+                val retry = !byUser(message) && Updater.noteStoppedByPhone(context, message)
+                if (retry && AutoInstall.onScreen()) {
+                    UpdateLog.add(context, "Trying again with a confirmation.")
+                    installAsking(context.applicationContext)
+                    return
+                }
                 Updater.setInstallStatus(abortedText(message))
                 Updater.reofferPendingUpdate(context)
             }
@@ -80,6 +86,16 @@ class InstallReceiver : BroadcastReceiver() {
         }
     }
 
+    /* off the main thread: it copies the whole update again */
+    private fun installAsking(app: Context) {
+        Thread {
+            Updater.installPending(app, quiet = false)?.let { why ->
+                UpdateLog.add(app, why)
+                Updater.setInstallStatus(why)
+            }
+        }.start()
+    }
+
     private fun describe(status: Int, msg: String?): String {
         val what = when (status) {
             PackageInstaller.STATUS_FAILURE_BLOCKED -> "The system blocked the install."
@@ -99,8 +115,10 @@ class InstallReceiver : BroadcastReceiver() {
         /* hidden in the SDK: the exact reason behind the public status */
         private const val EXTRA_LEGACY_STATUS = "android.content.pm.extra.LEGACY_STATUS"
 
+        private fun byUser(message: String?) = message?.contains("User rejected") == true
+
         internal fun abortedText(message: String?): String =
-            if (message?.contains("User rejected") == true) {
+            if (byUser(message)) {
                 "Install was cancelled — tap Install to retry."
             } else {
                 "Your phone stopped the install — tap Install to retry."

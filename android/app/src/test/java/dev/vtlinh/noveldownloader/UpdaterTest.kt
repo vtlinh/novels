@@ -33,4 +33,11 @@ class UpdaterTest {
         assertFalse("cancelled" in InstallReceiver.abortedText("INSTALL_FAILED_VERIFICATION_FAILURE"))
         assertFalse("cancelled" in InstallReceiver.abortedText(null))
     }
+
+    @Test
+    fun `a phone that refuses quiet installs is recognised`() {
+        assertTrue(Updater.isQuietRefusal("INSTALL_FAILED_ABORTED: Permission denied"))
+        assertFalse(Updater.isQuietRefusal("INSTALL_FAILED_ABORTED: User rejected permissions"))
+        assertFalse(Updater.isQuietRefusal(null))
+    }
 }

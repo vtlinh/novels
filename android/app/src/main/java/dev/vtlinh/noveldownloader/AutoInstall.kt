@@ -34,7 +34,7 @@ object AutoInstall {
 
     /* the app left the screen, or an update arrived after it had */
     fun schedule(context: Context) {
-        if (Updater.pendingUpdateName(context) == null || Updater.autoInstallGaveUp(context)) return
+        if (Updater.pendingUpdateName(context) == null || needsTap(context)) return
         lastHold = null
         context.getSystemService(JobScheduler::class.java)?.schedule(
             JobInfo.Builder(JOB_ID, ComponentName(context, AutoInstallJob::class.java))
@@ -44,6 +44,9 @@ object AutoInstall {
         )
     }
 
+    private fun needsTap(context: Context) =
+        Updater.autoInstallGaveUp(context) || Updater.quietRefused(context)
+
     fun cancel(context: Context) {
         context.getSystemService(JobScheduler::class.java)?.cancel(JOB_ID)
     }
@@ -52,7 +55,7 @@ object AutoInstall {
        trying again later. */
     fun run(context: Context): Boolean {
         val name = Updater.pendingUpdateName(context) ?: return false
-        if (Updater.autoInstallGaveUp(context)) return false
+        if (needsTap(context)) return false
         val hold = holdNow()
         if (hold != null) {
             if (hold != lastHold) UpdateLog.add(context, "Not installing v$name by itself yet: $hold.")
@@ -66,7 +69,7 @@ object AutoInstall {
         UpdateLog.add(context, "App unused for 5 minutes, installing v$name by itself.")
         /* asked again right before the point of no return: copying takes
            seconds, and the app may have been opened meanwhile */
-        val why = Updater.installPending(context) { holdNow() == null }
+        val why = Updater.installPending(context, stillWanted = { holdNow() == null })
         if (why != null) UpdateLog.add(context, why)
         return false
     }

@@ -31,7 +31,8 @@ import java.util.zip.ZipFile
    notification offers to install it. Installing closes the app, so it waits
    for the user to tap Install, or for the app to be left alone long enough
    that nobody would notice (AutoInstall). Either one commits a
-   PackageInstaller session with USER_ACTION_NOT_REQUIRED:
+   PackageInstaller session with USER_ACTION_NOT_REQUIRED, unless this phone
+   is known to refuse those (quietRefused):
    once this app is the installer of record of itself (true from the first
    self-performed update on), Android 12+ applies it with no further
    confirmation — before that the system shows its own one-tap dialog (via
@@ -75,6 +76,9 @@ object Updater {
        install begun before the process died. */
     @Volatile private var currentSession: Int? = null
     private const val PREPARING_SESSION = -1
+
+    /* Whether that session asked Android to skip its confirmation. */
+    @Volatile private var currentQuiet = false
 
     /* Every commit reports to the same receiver, so a session abandoned to
        make room for a new one must not be read as the new one's result. */
@@ -132,6 +136,8 @@ object Updater {
     private const val REJECTED_VERSION_KEY = "rejectedUpdateCode"
     /* the versionCode of a build that could not go in without the user */
     private const val AUTO_GAVE_UP_KEY = "autoInstallGaveUpCode"
+    /* the phone's system build that refuses installs without a confirmation */
+    private const val QUIET_REFUSED_KEY = "quietInstallRefusedBy"
     const val ACTION_INSTALL_UPDATE = "dev.vtlinh.noveldownloader.INSTALL_UPDATE"
     private const val PENDING_NAME_KEY = "pendingUpdateName"
 
@@ -281,6 +287,25 @@ object Updater {
         return cached >= 0 && prefs(context).getLong(AUTO_GAVE_UP_KEY, -1L) == cached
     }
 
+    /* Xiaomi's HyperOS stops every install that asks to skip the confirmation,
+       unless it knows the installer, and shows nothing. Tapping again within
+       half a minute used to work only because Android won't skip the
+       confirmation twice that soon. Kept per system build, so a system update
+       gets a fresh try. */
+    fun quietRefused(context: Context): Boolean =
+        prefs(context).getString(QUIET_REFUSED_KEY, null) == Build.FINGERPRINT
+
+    /* The phone, not the user, stopped an install. True when it was one without a confirmation, so asking for one is worth a try. */
+    fun noteStoppedByPhone(context: Context, message: String?): Boolean {
+        if (isQuietRefusal(message)) {
+            prefs(context).edit().putString(QUIET_REFUSED_KEY, Build.FINGERPRINT).apply()
+        }
+        return currentQuiet
+    }
+
+    internal fun isQuietRefusal(message: String?): Boolean =
+        message?.contains("Permission denied") == true
+
     /* The install didn't happen but the build is fine — a dismissed
        confirmation, or a session we abandoned ourselves. Put the "ready to
        install" notification back so the tap is still there to make; without
@@ -316,7 +341,11 @@ object Updater {
        `false` once reported both as a missing file and left a real failure
        permanently stuck. */
     @Synchronized
-    fun installPending(context: Context, stillWanted: () -> Boolean = { true }): String? {
+    fun installPending(
+        context: Context,
+        quiet: Boolean = !quietRefused(context),
+        stillWanted: () -> Boolean = { true },
+    ): String? {
         val cached = prefs(context).getLong(CACHED_VERSION_KEY, -1L)
         if (cached <= currentVersionCode(context)) return "There is no newer version waiting."
         val f = apkFile(context)
@@ -330,7 +359,7 @@ object Updater {
         return try {
             currentSession = PREPARING_SESSION
             abandonSessions(context)
-            install(context, f, stillWanted)
+            install(context, f, quiet, stillWanted)
             null
         } catch (e: Exception) {
             /* createSession/openWrite/commit threw — low storage, or the
@@ -502,12 +531,15 @@ object Updater {
        (Android 12+, this app is its own installer of record); otherwise the
        system posts its confirmation UI via InstallReceiver. The process is
        killed by the system as the update applies. */
-    private fun install(context: Context, apk: File, stillWanted: () -> Boolean) {
+    private fun install(context: Context, apk: File, quiet: Boolean, stillWanted: () -> Boolean) {
         val pi = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(context.packageName)
         if (Build.VERSION.SDK_INT >= 31) {
-            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            params.setRequireUserAction(
+                if (quiet) PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
+                else PackageInstaller.SessionParams.USER_ACTION_REQUIRED,
+            )
         }
         /* Android 14+ only honors USER_ACTION_NOT_REQUIRED silently when this
            app is the package's registered "update owner". Claim it here so
@@ -519,6 +551,7 @@ object Updater {
             params.setRequestUpdateOwnership(true)
         }
         val sessionId = pi.createSession(params)
+        currentQuiet = quiet && Build.VERSION.SDK_INT >= 31
         currentSession = sessionId
         pi.openSession(sessionId).use { session ->
             session.openWrite("app.apk", 0, apk.length()).use { out ->
@@ -534,7 +567,8 @@ object Updater {
                 context,
                 "Handing the update to Android ${Build.VERSION.RELEASE} " +
                     "on ${Build.MANUFACTURER} ${Build.MODEL}, build ${Build.VERSION.INCREMENTAL} " +
-                    "(from v${versionName(context)}, installed by ${installedBy(context)}).",
+                    "(from v${versionName(context)}, installed by ${installedBy(context)}), " +
+                    if (currentQuiet) "without a confirmation." else "with a confirmation.",
             )
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
