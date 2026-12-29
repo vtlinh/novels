@@ -291,17 +291,21 @@ object Updater {
     /* Xiaomi's HyperOS stops every install that asks to skip the confirmation,
        unless it knows the installer, and shows nothing. Tapping again within
        half a minute used to work only because Android won't skip the
-       confirmation twice that soon. Kept per system build, so a system update
-       gets a fresh try. */
+       confirmation twice that soon. Kept per system build and per Android
+       version this app is built for, since both decide what the phone allows:
+       a change to either gets a fresh try. */
     fun quietRefused(context: Context): Boolean =
-        prefs(context).getString(QUIET_REFUSED_KEY, null) == Build.FINGERPRINT
+        prefs(context).getString(QUIET_REFUSED_KEY, null) == quietRules(context)
+
+    private fun quietRules(context: Context) =
+        "${Build.FINGERPRINT} ${context.applicationInfo.targetSdkVersion}"
 
     /* The phone, not the user, stopped an install. Remembers it if the phone
        won't skip the confirmation, and returns whether asking for one is worth
        a try: not when this install already did. */
     fun stoppedByPhone(context: Context, message: String?): Boolean {
         if (currentQuiet != false && isQuietRefusal(message) && !quietRefused(context)) {
-            prefs(context).edit().putString(QUIET_REFUSED_KEY, Build.FINGERPRINT).apply()
+            prefs(context).edit().putString(QUIET_REFUSED_KEY, quietRules(context)).apply()
             UpdateLog.add(context, "This phone won't install without a confirmation, so updates will wait for a tap.")
         }
         return currentQuiet == true

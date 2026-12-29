@@ -37,6 +37,13 @@ class CompressService : Service() {
 
         val runningFlow = MutableStateFlow(false)
 
+        /* The latest pass, which the next one waits for: a service taken down
+           mid-pass finishes the folder it is on, and two passes must never
+           rewrite the same folder. Written on the main thread only. */
+        @Volatile private var lastRun: kotlinx.coroutines.Job? = null
+
+        fun isBusy() = runningFlow.value || lastRun?.isCompleted == false
+
         fun start(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, CompressService::class.java))
         }
@@ -51,6 +58,7 @@ class CompressService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var closing = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -67,14 +75,22 @@ class CompressService : Service() {
         }
 
         createChannel()
-        startForeground(NOTIF_ID, buildNotification())
-        runningFlow.value = true
         prefs.edit().putBoolean("compressJobActive", true).apply()
+        try {
+            startForeground(NOTIF_ID, buildNotification())
+        } catch (e: IllegalStateException) {
+            /* refused, as in DownloadService: the flag brings it back */
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        runningFlow.value = true
 
-        scope.launch {
+        val previous = lastRun
+        lastRun = scope.launch {
             val cr = contentResolver
             val treeUri = Uri.parse(treeStr)
             try {
+                previous?.join()
                 /* A pass that reports "changed" without the directory actually
                    changing never converges, and this loop has no delay and
                    holds a foreground service — so a single file the provider
@@ -92,7 +108,7 @@ class CompressService : Service() {
                        compression off this one can rewrite a chapter that was
                        just downloaded from an older .gz. The job stays marked
                        active, so it picks up again on the next app start. */
-                    if (DownloadService.runningFlow.value) break
+                    if (closing || DownloadService.isBusy()) break
                     val target = prefs.getBoolean("compressNovels", true)
                     var changedAny = false
                     /* OUR novels' folders, not every directory in the tree.
@@ -129,7 +145,7 @@ class CompressService : Service() {
                         /* Per folder, not just per pass: a pass is a walk of
                            the whole library over SAF, so a download starting
                            part-way through wasn't stood aside for at all. */
-                        if (DownloadService.runningFlow.value) { aborted = true; break }
+                        if (closing || DownloadService.isBusy()) { aborted = true; break }
                         val cur = prefs.getBoolean("compressNovels", true)
                         val changed = try {
                             if (cur) Zips.compressDir(cr, treeUri, d)
@@ -156,7 +172,7 @@ class CompressService : Service() {
                        own .txt files. */
                     if (!aborted) {
                         for (d in allDirs.filter { it.isDir && Documents.isStoreDir(it.name) }) {
-                            if (DownloadService.runningFlow.value) { aborted = true; break }
+                            if (closing || DownloadService.isBusy()) { aborted = true; break }
                             val cur = prefs.getBoolean("compressNovels", true)
                             val changed = try {
                                 if (cur) {
@@ -213,7 +229,9 @@ class CompressService : Service() {
                    nothing would ever pick the job up. Every other path is
                    careful about this; this one contradicted itself. */
             } finally {
-                runningFlow.value = false
+                /* once closing, onDestroy cleared it, and it may be the next
+                   pass's by now */
+                if (!closing) runningFlow.value = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 /* stopSelfResult, not stopSelf. A start that lands between the
                    flag going false and this line passes the "already running"
@@ -237,9 +255,14 @@ class CompressService : Service() {
        and the next app start resumes it. */
     override fun onDestroy() {
         super.onDestroy()
+        closing = true   // a pass is one long blocking walk: cancelling alone doesn't end it
         scope.coroutineContext[kotlinx.coroutines.Job]?.cancelChildren()
         runningFlow.value = false
     }
+
+    /* Android's limit on background work, see DownloadService.onTimeout. The
+       flag stays set, so the next app start carries on. */
+    override fun onTimeout(startId: Int, fgsType: Int) = stopSelf()
 
     private fun createChannel() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(

@@ -171,6 +171,7 @@ object SettingsPage {
             tabs.forEach { it.closed() }
             onClose()
         }
+        SystemBars.keepClear(root)
         dialog.setContentView(root)
         dialog.window?.setLayout(
             android.view.ViewGroup.LayoutParams.MATCH_PARENT,

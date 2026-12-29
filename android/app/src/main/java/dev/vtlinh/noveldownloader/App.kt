@@ -26,6 +26,7 @@ class App : Application() {
            through — delete the leftover APK (kept otherwise for a retry) */
         try { Updater.cleanupIfInstalled(applicationContext) } catch (e: Exception) {}
         registerActivityLifecycleCallbacks(AutoInstall.editorWatch)
+        registerActivityLifecycleCallbacks(SystemBars.activityWatch)
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {

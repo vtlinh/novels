@@ -27,6 +27,7 @@ class DownloadService : Service() {
         const val ACTION_STOP = "dev.vtlinh.noveldownloader.STOP"
         private const val CHANNEL = "downloads"
         private const val NOTIF_ID = 1
+        private const val PAUSED_NOTIF_ID = 5
         private const val QUEUE_KEY = "downloadQueue"
 
         val statusFlow = MutableStateFlow("")
@@ -62,6 +63,18 @@ class DownloadService : Service() {
            interleave with the other's half-applied writes. */
         private val runFlags = Any()
 
+        /* The latest run, which the next one waits for. A run cut off by
+           onTimeout keeps going until its current request returns, and if that
+           request is submitting chapters to translate, a second run on the
+           same novel would find no record of it and pay for them again.
+           Written on the main thread only. */
+        @Volatile private var lastRun: kotlinx.coroutines.Job? = null
+
+        /* Running, or cut off and still finishing its last request.
+           runningFlow turns false as soon as the service goes, which is too
+           soon for anything that would close the app or touch the novels. */
+        fun isBusy() = runningFlow.value || lastRun?.isCompleted == false
+
         private fun prefs(ctx: android.content.Context) =
             ctx.getSharedPreferences("app", android.content.Context.MODE_PRIVATE)
 
@@ -92,6 +105,15 @@ class DownloadService : Service() {
            twice. Every touch of the queue goes through this. */
         private val queueLock = Any()
 
+        /* What the current run is downloading, in the queue's own form, so it
+           can go back there; null once Stop is pressed. Guarded by queueLock,
+           and changed together with the queue. */
+        private var running: org.json.JSONObject? = null
+
+        private fun queueItem(url: String, translate: Boolean, force: Boolean) =
+            org.json.JSONObject().put("url", url)
+                .put("translate", translate).put("force", force)
+
         /* Assigning a StateFlow's value is atomic; reading it, appending, and
            assigning back is not — and this is called from up to fifty fetch
            coroutines at once, plus three at a time from the status sweep. Lost
@@ -114,10 +136,7 @@ class DownloadService : Service() {
             for (i in 0 until arr.length()) {
                 if (arr.optJSONObject(i)?.optString("url") == url) return false
             }
-            arr.put(
-                org.json.JSONObject().put("url", url)
-                    .put("translate", translate).put("force", force),
-            )
+            arr.put(queueItem(url, translate, force))
             prefs(ctx).edit().putString(QUEUE_KEY, arr.toString()).apply()
             publishQueue(ctx)
             return true
@@ -134,13 +153,18 @@ class DownloadService : Service() {
             return first
         }
 
-        /* back to the FRONT — it was next in line and nothing has run since */
+        /* back to the FRONT — it was next in line and nothing has run since.
+           Never twice: a refused start may be for a novel already waiting. */
         private fun unpopQueue(ctx: android.content.Context, item: org.json.JSONObject) =
             synchronized(queueLock) {
                 val arr = queueArr(ctx)
                 val out = org.json.JSONArray()
                 out.put(item)
-                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { out.put(it) }
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)
+                        ?.takeIf { it.optString("url") != item.optString("url") }
+                        ?.let { out.put(it) }
+                }
                 prefs(ctx).edit().putString(QUEUE_KEY, out.toString()).apply()
                 publishQueue(ctx)
             }
@@ -206,6 +230,7 @@ class DownloadService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var lastNotify = 0L
+    private var closing = false   // guarded by queueLock
 
     /* Does THIS novel want translating, whatever the app-wide switch says?
 
@@ -230,7 +255,10 @@ class DownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            clearQueue(this)   // Stop means everything, not just the current novel
+            synchronized(queueLock) {
+                clearQueue(this)   // Stop means everything, not just the current novel
+                running = null
+            }
             engine?.stop()
             statusFlow.value = "Stopping…"
             return START_NOT_STICKY
@@ -241,6 +269,8 @@ class DownloadService : Service() {
         val forceTranslate = intent?.getBooleanExtra("forceTranslate", false) ?: false
         val apiKey = intent?.getStringExtra("apiKey") ?: ""
         if (url == null || tree == null) return START_NOT_STICKY
+
+        val item = queueItem(url, translate, forceTranslate)
 
         /* A download is already running → line this novel up next.
 
@@ -264,8 +294,27 @@ class DownloadService : Service() {
                 return START_NOT_STICKY
             }
             createChannel()
-            startForeground(NOTIF_ID, buildNotification("Starting…", 0, 0))
+            try {
+                startForeground(NOTIF_ID, buildNotification("Starting…", 0, 0))
+            } catch (e: IllegalStateException) {
+                /* Refused: Android's time for background downloads is used up
+                   until the app is opened (see onTimeout). Uncaught, this
+                   closes the whole app, reading aloud included. */
+                unpopQueue(this, item)
+                appendLog("Waiting until Novels is opened: $url")
+                stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
+            getSystemService(NotificationManager::class.java).cancel(PAUSED_NOTIF_ID)
+            synchronized(queueLock) {
+                running = item
+                closing = false
+            }
+            /* before the wait below, so a second tap can't queue it too */
+            currentUrl = url
+            activeSlugFlow.value = Sites.slugKey(url)
             runningFlow.value = true
+            engine = null   // Stop is for this run, not one still unwinding
             /* Keep earlier lines — Logs and Slack image traces live in
                the same buffer. A wipe made a new download look like the
                only thing that had ever run. */
@@ -277,18 +326,23 @@ class DownloadService : Service() {
                run may clear them. */
             runSeq.incrementAndGet()
         }
+        val previous = lastRun
 
         /* non-null copies for the coroutine — the null-check smart cast on
            url/tree doesn't carry into the lambda */
         val firstUrl: String = url
         val treePath: String = tree
-        scope.launch {
+        lastRun = scope.launch {
             var curUrl = firstUrl
             var curTranslate = translate
             var curForce = forceTranslate
             var curKey = apiKey
             try {
-            while (true) {
+            previous?.join()
+            /* Stop was pressed during that wait */
+            val stopped = synchronized(queueLock) { running == null }
+            if (stopped) statusFlow.value = "Stopped."
+            while (!stopped) {
                 currentUrl = curUrl
                 appendLog("— $curUrl —")
                 activeSlugFlow.value = Sites.slugKey(curUrl)
@@ -329,7 +383,11 @@ class DownloadService : Service() {
                 try { ImageService.startIfNeeded(applicationContext) } catch (e: Exception) {}
                 /* next in line — unless the user pressed Stop (which also
                    cleared the queue) */
-                val next = if (eng.stopRequested) null else popQueue(applicationContext)
+                val next = synchronized(queueLock) {
+                    if (closing || runSeq.get() != myRun) null
+                    else (if (eng.stopRequested) null else popQueue(applicationContext))
+                        .also { running = it }
+                }
                 if (next == null) break
                 val p = prefs(applicationContext)
                 curUrl = next.optString("url")
@@ -372,7 +430,9 @@ class DownloadService : Service() {
                         false
                     }
                 }
-                if (stillOurs) {
+                /* A service being taken down leaves the queue for the next time
+                   the app is opened. */
+                if (stillOurs && !synchronized(queueLock) { closing }) {
                     /* Anything queued while we were winding down was accepted
                        on the strength of runningFlow, which stays true from
                        the moment Stop is pressed until the engine unwinds —
@@ -396,10 +456,30 @@ class DownloadService : Service() {
         return START_NOT_STICKY
     }
 
+    /* From Android 15 downloads get six hours in the background, counted
+       afresh whenever the app is opened. Then the service has a few seconds to
+       stop or the app is closed. The novel goes back to the front of the
+       queue, which carries on the next time the app is opened. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        close()
+        statusFlow.value = "Paused"
+        appendLog("Paused by Android after 6 hours in the background")
+        if (queueSize(this) > 0) notifyPaused()
+        stopSelf()
+    }
+
+    /* No more novels from this service, and the one it was on goes back to the
+       queue. Once: onTimeout is followed by onDestroy. */
+    private fun close() = synchronized(queueLock) {
+        if (!closing) running?.let { unpopQueue(this, it) }
+        closing = true
+    }
+
     /* the scope outlives onStartCommand, so a destroyed service must not
        leave a download running with nothing tracking it */
     override fun onDestroy() {
         super.onDestroy()
+        close()
         /* Unconditional. Guarding on !runningFlow.value cancelled only when
            the loop had already finished and there was nothing left to cancel,
            skipping the exact case worth handling: destroyed while a download
@@ -416,6 +496,26 @@ class DownloadService : Service() {
             NotificationChannel(CHANNEL, "Downloads", NotificationManager.IMPORTANCE_LOW),
         )
     }
+
+    private fun notifyPaused() {
+        getSystemService(NotificationManager::class.java).notify(
+            PAUSED_NOTIF_ID,
+            NotificationCompat.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("Downloads paused")
+                .setContentText("Open Novels to carry on.")
+                .setContentIntent(openIntent())
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    private fun openIntent(): PendingIntent = PendingIntent.getActivity(
+        this, 1,
+        Intent(this, NovelListActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+        PendingIntent.FLAG_IMMUTABLE,
+    )
 
     private fun maybeNotify(text: String, done: Int, total: Int) {
         /* A chapter fetch is a blocking call, so progress keeps being reported
@@ -438,18 +538,12 @@ class DownloadService : Service() {
             Intent(this, DownloadService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        val openIntent = PendingIntent.getActivity(
-            this, 1,
-            Intent(this, NovelListActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
         val queued = queueSize(this)
         val b = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("Novel Downloader")
             .setContentText(if (queued > 0) "$text  (+$queued queued)" else text)
-            .setContentIntent(openIntent)
+            .setContentIntent(openIntent())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .addAction(0, "Stop", stopIntent)

@@ -16,12 +16,12 @@ val appVersionName = System.getenv("APP_VERSION_NAME") ?: "dev"
 
 android {
     namespace = "dev.vtlinh.noveldownloader"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "dev.vtlinh.noveldownloader"
         minSdk = 26
-        targetSdk = 34
+        targetSdk = 35
         versionCode = ciRunNumber
         versionName = appVersionName
     }
