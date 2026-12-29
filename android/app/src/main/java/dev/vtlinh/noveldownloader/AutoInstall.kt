@@ -1,7 +1,6 @@
 package dev.vtlinh.noveldownloader
 
 import android.app.Activity
-import android.app.Application
 import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
@@ -79,8 +78,8 @@ object AutoInstall {
         speaking = TtsService.speaking,
         quietMs = SystemClock.elapsedRealtime() - TtsService.quietSince,
         editing = openEditors > 0,
-        downloading = DownloadService.runningFlow.value,
-        compressing = CompressService.runningFlow.value,
+        downloading = DownloadService.isBusy(),
+        compressing = CompressService.isBusy(),
         checking = StatusAutoCheck.isRunning(),
         makingPicture = ImageService.runningFlow.value && !ChapterImages.waitingForNext,
     )
@@ -107,7 +106,7 @@ object AutoInstall {
         else -> null
     }
 
-    val editorWatch = object : Application.ActivityLifecycleCallbacks {
+    val editorWatch = object : ActivityCallbacks() {
         private fun isEditor(a: Activity) =
             a is DocumentEditActivity || a is BookEditActivity || a is SpeechEditsActivity
 
@@ -118,12 +117,6 @@ object AutoInstall {
         override fun onActivityDestroyed(activity: Activity) {
             if (isEditor(activity)) openEditors--
         }
-
-        override fun onActivityStarted(activity: Activity) {}
-        override fun onActivityResumed(activity: Activity) {}
-        override fun onActivityPaused(activity: Activity) {}
-        override fun onActivityStopped(activity: Activity) {}
-        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
     }
 }
 

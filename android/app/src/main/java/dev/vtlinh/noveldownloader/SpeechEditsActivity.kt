@@ -871,6 +871,7 @@ class SpeechEditsActivity : AppCompatActivity() {
         btnRow.addView(save)
         form.addView(btnRow)
 
+        SystemBars.keepClear(scroll)
         dialog.setContentView(scroll)
         dialog.window?.setLayout(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,

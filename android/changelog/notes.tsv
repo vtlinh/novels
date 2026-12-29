@@ -3,7 +3,8 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
-	Nothing new, this version tests installing updates with the phone's security checks
+	On Android 17, updates can install without asking if the phone allows it. Downloads that run over 6 hours in the background pause until you open Novels.
+1.53.11	Nothing new, this version tests installing updates with the phone's security checks
 1.53.10	Nothing new, this version tests that updates install by themselves overnight
 1.53.9	On Xiaomi phones, the first tap on Install now opens the confirmation instead of doing nothing
 1.53.8	Updates install by themselves once the app has been unused for 5 minutes and nothing is read aloud

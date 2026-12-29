@@ -181,6 +181,7 @@ object ChapterImagePreview {
             }
         }
         dim.addView(scroll)
+        SystemBars.keepClear(dim)
         dialog.setContentView(dim)
         dialog.setCancelable(true)
         dialog.setCanceledOnTouchOutside(true)

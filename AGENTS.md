@@ -47,8 +47,8 @@ never cost its user. Everything below is how work here keeps to that.
   - Dependencies: `dl.google.com/dl/android/maven2` (androidx/material `.aar` —
     unzip each and use its `classes.jar`) and `repo1.maven.org/maven2` (okhttp,
     okio, jsoup, coroutines) are both reachable.
-  - Android framework: `org.robolectric:android-all:14-robolectric-10818077`
-    from Maven Central is a usable API 34 `android.jar`. Caveat: it also exposes
+  - Android framework: `org.robolectric:android-all:15-robolectric-13954326`
+    from Maven Central is a usable API 35 `android.jar`. Caveat: it also exposes
     `@hide` APIs the real one strips, so it won't catch a hidden-API use.
   - Resources aren't compiled, so generate a stub `dev.vtlinh.noveldownloader.R`
     with the fields the sources reference. That means this check can't catch a
