@@ -533,6 +533,7 @@ object Updater {
             UpdateLog.add(
                 context,
                 "Handing the update to Android ${Build.VERSION.RELEASE} " +
+                    "on ${Build.MANUFACTURER} ${Build.MODEL}, build ${Build.VERSION.INCREMENTAL} " +
                     "(from v${versionName(context)}, installed by ${installedBy(context)}).",
             )
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or

@@ -50,11 +50,15 @@ class InstallReceiver : BroadcastReceiver() {
                 UpdateLog.add(context, "Installed. Now on v${Updater.versionName(context)}.")
                 Updater.cancelUpdateNotification(context)
             }
-            /* The user turned down the system's confirmation. The build is
-               fine, so say so and put the offer back. */
+            /* Turned down by the user, or by the phone: Android reports a
+               failed security check under this same status, and only the
+               message tells them apart. The build is fine either way, so say
+               what happened and put the offer back. */
             PackageInstaller.STATUS_FAILURE_ABORTED -> {
-                UpdateLog.add(context, "The confirmation was turned down.")
-                Updater.setInstallStatus("Install was cancelled — tap Install to retry.")
+                val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                val legacy = intent.getIntExtra(EXTRA_LEGACY_STATUS, 0)
+                UpdateLog.add(context, "Stopped, code $status/$legacy: ${message ?: "no reason given"}")
+                Updater.setInstallStatus(abortedText(message))
                 Updater.reofferPendingUpdate(context)
             }
             /* Everything else is a failure, and every one of them used to
@@ -89,12 +93,22 @@ class InstallReceiver : BroadcastReceiver() {
         return if (msg.isNullOrBlank()) what else "$what ($msg)"
     }
 
-    private companion object {
-        const val NO_STATUS = Int.MIN_VALUE
+    companion object {
+        private const val NO_STATUS = Int.MIN_VALUE
+
+        /* hidden in the SDK: the exact reason behind the public status */
+        private const val EXTRA_LEGACY_STATUS = "android.content.pm.extra.LEGACY_STATUS"
+
+        internal fun abortedText(message: String?): String =
+            if (message?.contains("User rejected") == true) {
+                "Install was cancelled — tap Install to retry."
+            } else {
+                "Your phone stopped the install — tap Install to retry."
+            }
 
         /* verdicts on the package, not on the moment — retrying these with
            the same bytes gets the same answer */
-        val TERMINAL = setOf(
+        private val TERMINAL = setOf(
             PackageInstaller.STATUS_FAILURE_INVALID,
             PackageInstaller.STATUS_FAILURE_CONFLICT,
             PackageInstaller.STATUS_FAILURE_INCOMPATIBLE,
