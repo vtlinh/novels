@@ -77,8 +77,9 @@ object Updater {
     @Volatile private var currentSession: Int? = null
     private const val PREPARING_SESSION = -1
 
-    /* Whether that session asked Android to skip its confirmation. */
-    @Volatile private var currentQuiet = false
+    /* Whether that session asked Android to skip its confirmation. Null when
+       this process did not start it. */
+    @Volatile private var currentQuiet: Boolean? = null
 
     /* Every commit reports to the same receiver, so a session abandoned to
        make room for a new one must not be read as the new one's result. */
@@ -295,12 +296,15 @@ object Updater {
     fun quietRefused(context: Context): Boolean =
         prefs(context).getString(QUIET_REFUSED_KEY, null) == Build.FINGERPRINT
 
-    /* The phone, not the user, stopped an install. True when it was one without a confirmation, so asking for one is worth a try. */
-    fun noteStoppedByPhone(context: Context, message: String?): Boolean {
-        if (isQuietRefusal(message)) {
+    /* The phone, not the user, stopped an install. Remembers it if the phone
+       won't skip the confirmation, and returns whether asking for one is worth
+       a try: not when this install already did. */
+    fun stoppedByPhone(context: Context, message: String?): Boolean {
+        if (currentQuiet != false && isQuietRefusal(message) && !quietRefused(context)) {
             prefs(context).edit().putString(QUIET_REFUSED_KEY, Build.FINGERPRINT).apply()
+            UpdateLog.add(context, "This phone won't install without a confirmation, so updates will wait for a tap.")
         }
-        return currentQuiet
+        return currentQuiet == true
     }
 
     internal fun isQuietRefusal(message: String?): Boolean =
@@ -568,7 +572,7 @@ object Updater {
                 "Handing the update to Android ${Build.VERSION.RELEASE} " +
                     "on ${Build.MANUFACTURER} ${Build.MODEL}, build ${Build.VERSION.INCREMENTAL} " +
                     "(from v${versionName(context)}, installed by ${installedBy(context)}), " +
-                    if (currentQuiet) "without a confirmation." else "with a confirmation.",
+                    if (currentQuiet == true) "without a confirmation." else "with a confirmation.",
             )
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)

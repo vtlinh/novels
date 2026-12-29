@@ -58,7 +58,7 @@ class InstallReceiver : BroadcastReceiver() {
                 val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
                 val legacy = intent.getIntExtra(EXTRA_LEGACY_STATUS, 0)
                 UpdateLog.add(context, "Stopped, code $status/$legacy: ${message ?: "no reason given"}")
-                val retry = !byUser(message) && Updater.noteStoppedByPhone(context, message)
+                val retry = !byUser(message) && Updater.stoppedByPhone(context, message)
                 if (retry && AutoInstall.onScreen()) {
                     UpdateLog.add(context, "Trying again with a confirmation.")
                     installAsking(context.applicationContext)
