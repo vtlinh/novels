@@ -123,8 +123,9 @@ object Extractor {
        to identify it. */
     fun sameHeading(a: String, b: String, ambiguousTitle: Boolean = false): Boolean {
         if (a == b) return true
-        val (na, ta) = parseHeading(a)
-        val (nb, tb) = parseHeading(b)
+        /* a stamp is spelled differently on every fetch */
+        val (na, ta) = parseHeading(SiteStamps.strip(a))
+        val (nb, tb) = parseHeading(SiteStamps.strip(b))
         if (ta.isEmpty() || ta != tb) return false
         if (na == nb || na == null || nb == null) return true
         return (na == 0 || nb == 0) && !ambiguousTitle
@@ -202,9 +203,13 @@ object Extractor {
                 if (!INLINE_JUNK_RE.containsMatchIn(it)) it.trim()
                 else INLINE_JUNK_RE.replace(it, " ").replace(SPACE_RUN_RE, " ").trim()
             }
+            /* A website stamp stays in the file, for the page to show dimmed,
+               but must not hide the furniture it was spliced into. The length
+               is the whole line's: a long one is prose, and stays. */
             .filter {
-                it.isNotEmpty() && !KEYWORD_LINE_RE.containsMatchIn(it) &&
-                    !(it.length < 200 && AD_RE.containsMatchIn(it))
+                val bare = SiteStamps.strip(it)
+                it.isNotEmpty() && !KEYWORD_LINE_RE.containsMatchIn(bare) &&
+                    !(it.length < 200 && AD_RE.containsMatchIn(bare))
             }
             .joinToString("\n")
         return Pair(text, raw)
@@ -220,7 +225,7 @@ object Extractor {
            whose page prints only "XXIV" as "XXIV", and a third of that
            site's chapters were saved as "Chapter 24: XXIV", and a quarter of
            americanliterature's entries ("Chapter XX") as "Chapter 20: Chapter XX". */
-        var title = head.second.ifEmpty {
+        var title = SiteStamps.strip(head.second).ifEmpty {
             parseHeading(linkText).second
                 .takeUnless { BARE_NUMERAL_RE.matches(it) || NUMBER_ONLY_RE.matches(it) }.orEmpty()
         }
@@ -243,11 +248,19 @@ object Extractor {
            What identifies a line as furniture is that it echoes the PAGE's
            heading, not that it agrees with `num` — on a renumbered novel the
            number the app was told to use is not the site's. */
+        val stampsAbove = ArrayList<String>()
         var stripped = 0
         while (stripped++ < 4) {
             val nl = content.indexOf('\n')
-            val line = if (nl == -1) content else content.substring(0, nl)
+            val first = if (nl == -1) content else content.substring(0, nl)
             val rest = if (nl == -1) "" else content.substring(nl + 1)
+            /* a heading is still one with a website stamp on it or above it */
+            val line = SiteStamps.strip(first)
+            if (line.isEmpty() && rest.isNotEmpty()) {
+                stampsAbove.add(first)
+                content = rest
+                continue
+            }
             val cut = SPACE_RUN_RE.find(line)
             val lead = (if (cut != null) line.substring(0, cut.range.first) else line).trim()
             if (lead.length >= 120 || !HEADING_START_RE.containsMatchIn(lead)) break
@@ -261,14 +274,15 @@ object Extractor {
                 else -> rest
             }
         }
-        if (content.isBlank()) {
+        /* a stamp alone is no chapter */
+        if (SiteStamps.strip(content).isBlank()) {
             throw RuntimeException(
                 if (raw.isNotEmpty()) "empty content after filtering — page says: \"${raw.take(150)}\""
                 else "empty content — the chapter area has no text",
             )
         }
         val heading = if (title.isNotEmpty()) "$headingWord $num: $title" else "$headingWord $num"
-        return singleNewlines(cleanEncoding("$heading\n$content"))
+        return singleNewlines(cleanEncoding((listOf(heading) + stampsAbove + content).joinToString("\n")))
     }
 
     /* diacritic-insensitive key for name comparison */

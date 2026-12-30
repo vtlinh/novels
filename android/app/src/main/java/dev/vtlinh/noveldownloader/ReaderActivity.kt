@@ -155,6 +155,13 @@ class ReaderActivity : AppCompatActivity() {
            goes by this one. */
         val spoken: CharSequence by lazy { LeftOut.spoken(body) }
 
+        private val numbered: CharSequence by lazy { LeftOut.numbered(body) }
+
+        fun paragraphAt(off: Int): Int = ReaderText.paragraphIndex(numbered, off)
+
+        fun offsetOf(para: Int, anchor: String?): Int =
+            ReaderText.restoreOffsetIn(body, para, anchor, numbered)
+
         /* the heading for the title bar and the notification */
         val title: String by lazy {
             LeftOut.closeGaps(spoken.subSequence(0, ReaderText.paraEndOf(spoken, 0)).toString())
@@ -198,7 +205,7 @@ class ReaderActivity : AppCompatActivity() {
         val listen = resumeAt
         val place = if (listen != null) listen else view ?: return null
         val lc = loadedChapters.getOrNull(place.row) ?: return null
-        return Pair(lc.idx, ReaderText.paragraphIndex(lc.body, place.off))
+        return Pair(lc.idx, lc.paragraphAt(place.off))
     }
 
     private fun asDocument() = intent.getBooleanExtra(Documents.EXTRA_DOCUMENT, false)
@@ -1638,7 +1645,7 @@ class ReaderActivity : AppCompatActivity() {
                        the end of the chapter into a later one — and this is
                        the button users press most. */
                     val anchor = slugX.let { prefs.getString(ReadingSpot.TTS_PARA_TEXT + it, null) }
-                    startTtsFrom(ReaderPlace(row, ReaderText.restoreOffsetIn(lc.body, para, anchor)))
+                    startTtsFrom(ReaderPlace(row, lc.offsetOf(para, anchor)))
                 } else {
                     pendingSpeakAfterOpen = true
                     /* with the anchor, exactly as the loaded branch three
@@ -2085,7 +2092,7 @@ class ReaderActivity : AppCompatActivity() {
         if (!spotWritable()) return
         val ch = loadedChapters.getOrNull(place.row) ?: return
         val name = chapters?.ordered?.getOrNull(ch.idx) ?: return
-        val para = ReaderText.paragraphIndex(ch.body, place.off)
+        val para = ch.paragraphAt(place.off)
         /* Once per paragraph, not per sentence: the spot and the chapter
            saveLastChapter would store are what is already there, so the
            timestamps and the paragraph text wait for the next paragraph. */
@@ -3105,7 +3112,7 @@ class ReaderActivity : AppCompatActivity() {
         resumeAt = null
         clearTextSelection()
         val off =
-            if (targetPara > 0) ReaderText.restoreOffsetIn(lc.body, targetPara, anchor) else 0
+            if (targetPara > 0) lc.offsetOf(targetPara, anchor) else 0
         /* this programmatic jump must not itself trigger a prepend — the small
            top gap makes it look like an upward scroll into the first chapter.
            Gate maybeLoadMore off until the placement scroll has settled. */
@@ -3284,8 +3291,8 @@ class ReaderActivity : AppCompatActivity() {
             val row = ReaderPlace.landingRow(loadedChapters.map { it.idx }, p)
             val targetOff =
                 if (targetPara > 0 && targetBodyLen > 0) {
-                    val body = loadedChapters.getOrNull(row)?.body
-                    if (body != null) ReaderText.restoreOffsetIn(body, targetPara, anchor) else 0
+                    val opened = loadedChapters.getOrNull(row)
+                    opened?.offsetOf(targetPara, anchor) ?: 0
                 } else {
                     0
                 }

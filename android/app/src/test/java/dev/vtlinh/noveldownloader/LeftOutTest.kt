@@ -9,7 +9,8 @@ class LeftOutTest {
 
     /* each sentence as spoken, and as it is highlighted on the page */
     private fun read(text: String): List<Pair<String, String>> {
-        val spoken = LeftOut.blank(text, LeftOut.ranges(text, foreign = true))
+        val (stamps, foreignWords) = LeftOut.find(text, foreign = true)
+        val spoken = LeftOut.blank(text, stamps + foreignWords)
         assertEquals(text.length, spoken.length)
         val out = ArrayList<Pair<String, String>>()
         var at = ReaderPlace(0, 0)
@@ -47,5 +48,24 @@ class LeftOutTest {
         )
         assertEquals(listOf("One two." to "One 你好，世界 two."), read("One 你好，世界 two."))
         assertEquals(listOf("The end." to "The end 世界."), read("The end 世界."))
+        assertEquals("In the ’90s, he left.", read("In the ’90s, 张三 he left.").single().first)
+    }
+
+    @Test
+    fun `a foreign line with a stamp in it is no sentence`() {
+        val rest = "He walked on. ".repeat(20).trim()
+        assertEquals("He walked on.", read("One.\n他说：“你好！” pᴀɴᴅᴀ ɴ0ᴠᴇʟ\n$rest")[1].first)
+    }
+
+    @Test
+    fun `a stamp's own line does not count as a paragraph`() {
+        val vi = "Một\npᴀɴᴅᴀ ɴ0ᴠᴇʟ\nHai\n\nBa"
+        val en = "One\nTwo\n\nThree"
+        val numbered = LeftOut.blank(vi, SiteStamps.ranges(vi))
+        for ((a, b) in listOf("Một" to "One", "Hai" to "Two", "Ba" to "Three")) {
+            val para = ReaderText.paragraphIndex(en, en.indexOf(b))
+            assertEquals(para, ReaderText.paragraphIndex(numbered, vi.indexOf(a)))
+            assertEquals(vi.indexOf(a), ReaderText.offsetOfPara(numbered, para))
+        }
     }
 }

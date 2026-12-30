@@ -16,9 +16,10 @@ import java.text.Normalizer
    everything between them skipped, and the names are looked for in that.
 
    The page shows a stamp dimmed, the voice skips it, and a translation is
-   asked for without it. The saved file keeps it. Nobody would notice a
-   sentence missing from a translation or from the voice, so ordinary words that happen to spell a name have to stay: "a panda novel",
-   "the novel; next". Words set apart where the name itself has a word break
+   asked for without it. The saved file keeps it. A sentence taken for a stamp
+   would be missing from a translation that was paid for, and nobody would
+   notice, so ordinary words that happen to spell a name have to stay: "a
+   panda novel", "the novel; next". Words set apart where the name itself has a word break
    are never enough. It has to be written as one word, be disguised, or run
    straight on into ".com". */
 object SiteStamps {
@@ -180,12 +181,13 @@ object SiteStamps {
         return out
     }
 
-    /* The text without its stamps. Lines are kept one for one, emptied rather
-       than removed. A line with no stamp comes back exactly as it was. */
-    fun strip(text: String): String = text.split('\n').joinToString("\n") { line ->
+    /* The text without its stamps, nor the lines they had to themselves. A
+       line with no stamp comes back exactly as it was. */
+    fun strip(text: String): String = text.split('\n').mapNotNull { line ->
         /* from the end, so the positions before a cut still hold */
-        inLine(line).sortedByDescending { it.first }.fold(line, ::cut)
-    }
+        val left = inLine(line).sortedByDescending { it.first }.fold(line, ::cut)
+        left.takeIf { it.isNotEmpty() || line.isEmpty() }
+    }.joinToString("\n")
 
     private fun inLine(line: String): List<IntRange> {
         val plain = Plain(line)
