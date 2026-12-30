@@ -148,7 +148,18 @@ class ReaderActivity : AppCompatActivity() {
            keep because a loaded body's characters never change — a picture is
            laid in by decorateChapter BEFORE the chapter is loaded, and only
            spans (the highlight) are set on it afterwards. */
-        val lang: String? by lazy { Voices.detect(body) }
+        val lang: String? by lazy { Voices.detect(spoken) }
+
+        /* `body` as the voice reads it: the same length, blank where
+           something is left out. Everything that finds a sentence to speak
+           goes by this one. */
+        val spoken: CharSequence by lazy { LeftOut.spoken(body) }
+
+        /* the heading for the title bar and the notification */
+        val title: String by lazy {
+            LeftOut.closeGaps(spoken.subSequence(0, ReaderText.paraEndOf(spoken, 0)).toString())
+                .ifEmpty { heading }
+        }
     }
     private val loadedChapters = ArrayList<LoadedChapter>()
 
@@ -161,7 +172,7 @@ class ReaderActivity : AppCompatActivity() {
             ChapterImages.hasEmbeddedPicture(body),
         )
 
-    private fun bodies(): List<CharSequence> = loadedChapters.map { it.body }
+    private fun spokenBodies(): List<CharSequence> = loadedChapters.map { it.spoken }
 
     private fun rowOf(listingIdx: Int): Int =
         loadedChapters.indexOfFirst { it.idx == listingIdx }
@@ -204,7 +215,7 @@ class ReaderActivity : AppCompatActivity() {
         val heading = if (asDocument()) {
             intent.getStringExtra("title") ?: Documents.UNTITLED
         } else {
-            cur.heading
+            cur.title
         }
         /* every scroll frame lands here; setting the same text again still
            costs the title a relayout */
@@ -1259,7 +1270,7 @@ class ReaderActivity : AppCompatActivity() {
 
     /* The chapter on screen. */
     private fun currentChapterText(): String? =
-        currentLoadedChapter()?.body?.toString()?.ifBlank { null }
+        currentLoadedChapter()?.spoken?.toString()?.ifBlank { null }
 
     /* Which language profile a screen is about: the one being spoken if
        there is one, otherwise whatever is on screen. Only for SHOWING and
@@ -1496,7 +1507,7 @@ class ReaderActivity : AppCompatActivity() {
 
     /* the "Chapter N: Title" line the notification shows */
     private fun currentHeading(): String =
-        currentLoadedChapter()?.heading
+        currentLoadedChapter()?.title
             ?: titleBar.text.toString()
 
     private var coverBitmap: android.graphics.Bitmap? = null
@@ -1524,7 +1535,7 @@ class ReaderActivity : AppCompatActivity() {
            speed 0 so the bar sits at the reported position between sentences */
         if (lc !== metaFor) {
             metaFor = lc
-            val heading = lc?.heading ?: currentHeading()
+            val heading = lc?.title ?: currentHeading()
             val meta = android.support.v4.media.MediaMetadataCompat.Builder()
                 .putString(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_TITLE, heading)
                 .putString(
@@ -1692,7 +1703,7 @@ class ReaderActivity : AppCompatActivity() {
         /* ...and a border load's promise to continue the OLD speech: left
            set, its arrival flushed the sentence this start began */
         pendingSpeakContinue = false
-        val body = loadedChapters.getOrNull(place.row)?.body ?: return
+        val body = loadedChapters.getOrNull(place.row)?.spoken ?: return
         speakAt = ReaderPlace(place.row, ReaderText.sentStartOf(body, place.off))
         val folder = prefs.getString("tree", null)
         val slug = intent.getStringExtra("slug")
@@ -1737,7 +1748,7 @@ class ReaderActivity : AppCompatActivity() {
         val anchor = ttsAnchor() ?: return
         /* blank lines are not paragraphs — skips step over them, and a
            chapter edge lands on the neighbour's heading like any other line */
-        val target = ReaderText.skipParagraph(bodies(), anchor, forward) ?: return
+        val target = ReaderText.skipParagraph(spokenBodies(), anchor, forward) ?: return
         moveTo(target)
     }
 
@@ -1763,7 +1774,7 @@ class ReaderActivity : AppCompatActivity() {
            chapter is skipped when the window loads, so the chapter next to
            this one on screen — the one a skip should land on — may not be
            the next index in the listing. */
-        val target = ReaderText.skipChapter(bodies(), anchor, forward)
+        val target = ReaderText.skipChapter(spokenBodies(), anchor, forward)
         if (target != null) return moveTo(target)
 
         val cur = loadedChapters.getOrNull(anchor.row) ?: return
@@ -1788,7 +1799,7 @@ class ReaderActivity : AppCompatActivity() {
        the cursor without writing ttsPos sent Play back to the previous
        listen chapter. */
     private fun markPausedSkip(place: ReaderPlace) {
-        val body = loadedChapters.getOrNull(place.row)?.body ?: return
+        val body = loadedChapters.getOrNull(place.row)?.spoken ?: return
         val start = ReaderText.sentStartOf(body, place.off)
         resumeAt = ReaderPlace(place.row, start)
         /* the sentence at/after `start`: bounded by paragraph breaks, split
@@ -1832,8 +1843,8 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun playBoundaryPauseOrSpeak() {
         val t = tts ?: run { speakNext(); return }
-        val next = ReaderText.nextSpoken(bodies(), speakAt) ?: run { speakNext(); return }
-        val (gap, crosses) = ReaderText.pauseGap(bodies(), speakAt, next.first)
+        val next = ReaderText.nextSpoken(spokenBodies(), speakAt) ?: run { speakNext(); return }
+        val (gap, crosses) = ReaderText.pauseGap(spokenBodies(), speakAt, next.first)
         val level = TtsPause.level(gap, crosses)
         val ms = TtsPause.millis(prefs.getFloat(TtsPause.key(level), 0f))
         if (ms <= 0L) {
@@ -1858,7 +1869,7 @@ class ReaderActivity : AppCompatActivity() {
        voice profile when it changes), highlight it, and remember the spot */
     private fun speakNext() {
         val t = tts ?: return
-        val sent = ReaderText.nextSpoken(bodies(), speakAt)
+        val sent = ReaderText.nextSpoken(spokenBodies(), speakAt)
         if (sent == null) {
             clearHighlight()
             if (nextIdx < (chapters?.ordered?.size ?: 0)) {
@@ -1914,8 +1925,10 @@ class ReaderActivity : AppCompatActivity() {
         }
         resumeAt = s0
         speakAt = s1
-        val body = loadedChapters[s0.row].body
-        val sentence = body.subSequence(s0.off, s1.off).toString()
+        val lc = loadedChapters[s0.row]
+        val sentence = lc.spoken.subSequence(s0.off, s1.off).toString().let {
+            if (it.contentEquals(lc.body.subSequence(s0.off, s1.off))) it else LeftOut.closeGaps(it)
+        }
         /* The chapter this sentence is in, not the sentence. Judging each
            sentence on its own is what let one borrowed word — `d'état` — swap
            the voice to Vietnamese half way down an English novel and leave it
@@ -2882,10 +2895,7 @@ class ReaderActivity : AppCompatActivity() {
        the run that translated them — so a chapter read in Vietnamese now
        resolves to its English translation and no shift would ever match,
        leaving the reader unable to save its place for the rest of the
-       session. Either heading identifies the chapter.
-
-       Each as written AND as shown: a loaded heading has already lost any
-       website stamp, and its foreign letters when the reader asked for that. */
+       session. Either heading identifies the chapter. */
     private suspend fun headingsIn(ch: ChapterListActivity.Companion.Chapters, i: Int): List<String> {
         if (i < 0 || i >= ch.ordered.size) return emptyList()
         val name = ch.ordered[i]
@@ -2897,22 +2907,12 @@ class ReaderActivity : AppCompatActivity() {
                     if (Zips.isGzRef(ref)) Zips.readGz(contentResolver, treeUri!!, Zips.gzDocId(ref))
                     else Saf.readText(contentResolver, treeUri!!, ref)
                 } catch (e: Exception) { null }
-            }
-                .flatMap { listOf(it, shownText(it)) }
-                .mapNotNull { it.lineSequence().firstOrNull()?.trim()?.ifEmpty { null } }
+            }.mapNotNull { it.lineSequence().firstOrNull()?.trim()?.ifEmpty { null } }
         }
     }
 
     private fun savedHideForeign() =
         prefs.getBoolean(ForeignLetters.HIDE_KEY, ForeignLetters.HIDE_DEFAULT)
-
-    /* Stamps go first: some are drawn with foreign letters, and could not be
-       recognised once those were gone. Done here as well as at download, for
-       the chapters saved before it was. */
-    private fun shownText(raw: String): String {
-        val text = SiteStamps.strip(raw)
-        return if (hideForeign) ForeignLetters.hide(text) else text
-    }
 
     /* Reload at the same paragraph when the setting changed since the
        loaded chapters were read: the Settings page can be opened while this
@@ -2942,7 +2942,7 @@ class ReaderActivity : AppCompatActivity() {
                 Zips.isGzRef(ref) -> Zips.readGz(contentResolver, treeUri!!, Zips.gzDocId(ref))
                 else -> Saf.readText(contentResolver, treeUri!!, ref)
             } ?: return@withContext null
-            decorateChapter(name, shownText(raw))
+            LeftOut.dim(decorateChapter(name, raw), hideForeign, getColor(R.color.left_out))
         }
     }
 
@@ -3278,7 +3278,7 @@ class ReaderActivity : AppCompatActivity() {
             readerAdapter.notifyDataSetChanged()
             clearTextSelection()
             currentChapterIdx = p
-            titleBar.text = loadedChapters.firstOrNull { it.idx == p }?.heading ?: ""
+            titleBar.text = loadedChapters.firstOrNull { it.idx == p }?.title ?: ""
             saveLastChapter(p)
 
             val row = ReaderPlace.landingRow(loadedChapters.map { it.idx }, p)

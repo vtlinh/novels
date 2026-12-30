@@ -5,6 +5,8 @@
     <color name="card">#1B2026</color>
     <color name="fg">#E8EAED</color>
     <color name="muted">#9AA0A6</color>
+    <!-- text the app leaves out of a chapter: there to be found, not read -->
+    <color name="left_out">#5C636B</color>
     <color name="accent">#4F8CFF</color>
     <color name="err">#FF6B6B</color>
     <!-- "already downloaded" banner: green fill dark enough for white text -->

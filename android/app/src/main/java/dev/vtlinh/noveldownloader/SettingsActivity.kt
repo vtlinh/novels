@@ -197,11 +197,11 @@ class SettingsActivity : AppCompatActivity() {
             "Keeps the screen on while the app is reading aloud.",
         )
         bindHelp(
-            R.id.hideForeignHelp, "Leave out other languages",
-            "Chinese, Korean, Russian and other foreign writing is not shown or read " +
-                "aloud, in every novel. Accented letters like é, numbers, punctuation and " +
-                "emojis stay. A chapter written mostly in another language is shown as it " +
-                "is. Your files do not change.",
+            R.id.hideForeignHelp, "Dim other languages",
+            "Chinese, Korean, Russian and other foreign writing is shown faintly and " +
+                "not read aloud, in every novel. Accented letters like é, numbers, punctuation and " +
+                "emojis stay. A chapter written mostly in another language is shown and " +
+                "read as usual. Your files do not change.",
         )
         bindAutoImage()
     }

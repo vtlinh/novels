@@ -202,7 +202,6 @@ object Extractor {
                 if (!INLINE_JUNK_RE.containsMatchIn(it)) it.trim()
                 else INLINE_JUNK_RE.replace(it, " ").replace(SPACE_RUN_RE, " ").trim()
             }
-            .map(SiteStamps::strip)
             .filter {
                 it.isNotEmpty() && !KEYWORD_LINE_RE.containsMatchIn(it) &&
                     !(it.length < 200 && AD_RE.containsMatchIn(it))

@@ -15,8 +15,9 @@ import java.text.Normalizer
    matched. Each line is read as the plain letters it looks like, with
    everything between them skipped, and the names are looked for in that.
 
-   The cut is made in the file a download saves, which is the only copy, so
-   ordinary words that happen to spell a name have to stay: "a panda novel",
+   The page shows a stamp dimmed, the voice skips it, and a translation is
+   asked for without it. The saved file keeps it. Nobody would notice a
+   sentence missing from a translation or from the voice, so ordinary words that happen to spell a name have to stay: "a panda novel",
    "the novel; next". Words set apart where the name itself has a word break
    are never enough. It has to be written as one word, be disguised, or run
    straight on into ".com". */
@@ -168,27 +169,40 @@ object SiteStamps {
     /* a digit that is no letter: it ends any name */
     private const val OTHER_DIGIT = '0'
 
-    /* The text without its stamps. Lines are kept one for one, emptied rather
-       than removed, because the reading spot is a count of lines. A line with
-       no stamp comes back exactly as it was. */
-    fun strip(text: String): String {
-        val lines = text.split('\n')
-        val kept = lines.map(::stripLine)
-        return if (kept == lines) text else kept.joinToString("\n")
-    }
-
-    private fun stripLine(line: String): String {
-        val plain = Plain(line)
-        if (isLoneTld(plain)) return ""
-        val once = cutAll(line, stamps(plain))
-        return if (once.none { it in BARS }) once else cutAll(once, stamps(Plain(once, bars = true)))
-    }
-
-    private fun cutAll(line: String, stamps: List<IntRange>): String {
-        var out = line
-        /* from the end, so the positions before a cut still hold */
-        for (r in stamps.sortedByDescending { it.first }) out = cut(out, r)
+    /* Where the stamps are in a text. */
+    fun ranges(text: String): List<IntRange> {
+        val out = ArrayList<IntRange>()
+        var start = 0
+        for (line in text.split('\n')) {
+            for (r in inLine(line)) out.add(start + r.first..start + r.last)
+            start += line.length + 1
+        }
         return out
+    }
+
+    /* The text without its stamps. Lines are kept one for one, emptied rather
+       than removed. A line with no stamp comes back exactly as it was. */
+    fun strip(text: String): String = text.split('\n').joinToString("\n") { line ->
+        /* from the end, so the positions before a cut still hold */
+        inLine(line).sortedByDescending { it.first }.fold(line, ::cut)
+    }
+
+    private fun inLine(line: String): List<IntRange> {
+        val plain = Plain(line)
+        if (isLoneTld(plain)) return listOf(line.indices)
+        val found = stamps(plain)
+        val barred = if (line.any { it in BARS }) stamps(Plain(line, bars = true)) else emptyList()
+        return (found + barred.filter { r -> found.none { it.overlaps(r) } }).map { withFullStop(line, it) }
+    }
+
+    private fun IntRange.overlaps(o: IntRange) = first <= o.last && o.first <= last
+
+    /* The full stop that ended the stamp, not the sentence before it, goes
+       with the stamp. */
+    private fun withFullStop(line: String, r: IntRange): IntRange {
+        if (line.getOrNull(r.last + 1) != '.') return r
+        val before = line.substring(0, r.first).trimEnd()
+        return if (before.isEmpty() || before.last() in ENDS_SENTENCE) r.first..r.last + 1 else r
     }
 
     private fun isLoneTld(p: Plain): Boolean =
@@ -197,7 +211,7 @@ object SiteStamps {
     private fun stamps(p: Plain): List<IntRange> {
         val found = ArrayList<IntRange>()
         fun add(r: IntRange) {
-            if (found.none { it.first <= r.last && r.first <= it.last }) found.add(r)
+            if (found.none { it.overlaps(r) }) found.add(r)
         }
         for (shape in SHAPES) for (form in shape.forms) for (m in form.findAll(p.text)) {
             if (isStamp(p, m, shape.wordBreak)) add(p.start(m.range.first) until p.end(m.range.last))
@@ -238,11 +252,7 @@ object SiteStamps {
     /* Takes `r` out and closes the gap it leaves. */
     private fun cut(line: String, r: IntRange): String {
         val before = line.substring(0, r.first).trimEnd()
-        var after = line.substring(r.last + 1).trimStart()
-        /* the full stop that ended the stamp, not the sentence before it */
-        if (after.startsWith('.') && (before.isEmpty() || before.last() in ENDS_SENTENCE)) {
-            after = after.drop(1).trimStart()
-        }
+        val after = line.substring(r.last + 1).trimStart()
         val tight = before.isEmpty() || after.isEmpty() ||
             before.last() in "([“‘" || after[0] in ",.!?;:)]”’"
         return if (tight) before + after else "$before $after"

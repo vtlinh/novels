@@ -15,8 +15,12 @@ class SiteStampsTest {
 
     private fun unchanged(line: String) = assertEquals(line, SiteStamps.strip(line))
 
-    private fun body(site: Site, path: String): String =
+    private fun saved(site: Site, path: String): String =
         Extractor.parseChapter(Jsoup.parse(Manifests.page(path)), "x", 1, site)
+
+    /* without its stamps, nor the lines they had to themselves */
+    private fun body(site: Site, path: String): String =
+        SiteStamps.strip(saved(site, path)).lines().filter { it.isNotBlank() }.joinToString("\n")
 
     @Test
     fun `a stamp inside a paragraph goes and the paragraph stays`() {
@@ -151,6 +155,22 @@ class SiteStampsTest {
         val eat = body(Readnovel, page("novel1579-"))
         assertFalse(eat.contains("ire.net") || eat.contains("highest quality"))
         assertTrue(eat.contains("“Let’s go find something to eat.”\n"))
+    }
+
+    /* the page can only show dimmed what the file still has */
+    @Test
+    fun `a downloaded chapter keeps its stamps`() {
+        val file = saved(Novelfull, "novelfull/chapters/net-picking-up-girls-with-my-system__chapter-1.html")
+        assertTrue(file.contains("pᴀɴᴅᴀ ɴ0ᴠᴇʟ"))
+    }
+
+    @Test
+    fun `ranges point at the stamps in the whole text`() {
+        val text = "Chapter 1\nNear zero. pan,d a-n0vel,c-o-m Ren ran.\n\n .ᴄᴏᴍ\nIt was late. panda nove|.com."
+        assertEquals(
+            listOf("pan,d a-n0vel,c-o-m", " .ᴄᴏᴍ", "panda nove|.com."),
+            SiteStamps.ranges(text).map { text.substring(it) },
+        )
     }
 
     /* Every chapter page there is: nothing else is cut from any of them. */

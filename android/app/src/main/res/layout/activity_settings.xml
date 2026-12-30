@@ -749,7 +749,7 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:paddingStart="6dp"
-                    android:text="Leave out letters that aren\'t English or Vietnamese"
+                    android:text="Dim letters that aren\'t English or Vietnamese"
                     android:textSize="14sp"
                     android:textColor="@color/fg"
                     app:buttonTint="@color/accent" />
@@ -763,7 +763,7 @@
                     android:src="@drawable/ic_help"
                     android:clickable="true"
                     android:focusable="true"
-                    android:contentDescription="About leaving out other languages" />
+                    android:contentDescription="About dimming other languages" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>

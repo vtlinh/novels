@@ -4,8 +4,8 @@ import java.lang.Character.UnicodeScript
 
 /* Settings → Reading: the checkbox that leaves out of a chapter's text the
    letters neither English nor Vietnamese is written in: a name a translator
-   left in Chinese, a line of the Korean original. Applied to the copy the
-   reader shows and speaks; the file is never changed.
+   left in Chinese, a line of the Korean original. They are dimmed on the page
+   and not read aloud (LeftOut); the file is never changed.
 
    "Neither" is judged by alphabet. Every Latin letter stays, so a borrowed
    "façade" or "Müller" is not left with a hole in it. Digits, punctuation,
@@ -26,28 +26,26 @@ object ForeignLetters {
     private const val OPENING = "([\u201C\u2018\u300A\u3008\u300C\u300E\u3010\uFF08"
     private const val CLOSING = ")]\u201D\u2019\u300B\u3009\u300D\u300F\u3011\uFF09"
 
-    /* No space is left before these: a sentence, or a part of one, ends here. */
-    private const val TIGHT = ",.!?;:$INNER_PUNCTUATION$CLOSING"
+    /* Where the foreign writing is in a chapter.
 
-    /* The chapter without its foreign letters. Lines are kept one for one,
-       emptied rather than removed: the reading spot is a count of lines, and
-       has to mean the same paragraph with this on or off.
-
-       A chapter written mostly in another alphabet comes back whole. Hiding
-       it would leave an empty page. */
-    fun hide(text: String): String {
-        if (!hasForeign(text) || mostlyForeign(text)) return text
-        val lines = text.split('\n')
-        return lines.mapIndexed { i, line ->
-            val kept = hideInLine(line)
+       A chapter written mostly in another alphabet has none to leave out:
+       the whole page would be dim and silent. */
+    fun ranges(text: String): List<IntRange> {
+        if (!hasForeign(text) || mostlyForeign(text)) return emptyList()
+        val out = ArrayList<IntRange>()
+        var start = 0
+        text.split('\n').forEachIndexed { i, line ->
+            val found = inLine(line)
             when {
-                kept == line || saysSomething(kept) -> kept
-                /* the first line names the chapter; a blank name is worse
-                   than a foreign one */
-                i == 0 -> line
-                else -> ""
+                found.isEmpty() -> {}
+                saysSomething(LeftOut.blank(line, found)) ->
+                    for (r in found) out.add(start + r.first..start + r.last)
+                /* the first line names the chapter, whatever it is written in */
+                i > 0 -> out.add(start..start + line.lastIndex)
             }
-        }.joinToString("\n")
+            start += line.length + 1
+        }
+        return out
     }
 
     private fun hasForeign(text: String): Boolean {
@@ -87,31 +85,15 @@ object ForeignLetters {
         }
     }
 
-    /* Foreign words, and the spaces around them, become one space. At the
-       start or end of a sentence they become nothing. */
-    private fun hideInLine(line: String): String {
-        val out = StringBuilder(line.length)
+    private fun inLine(line: String): List<IntRange> {
+        val out = ArrayList<IntRange>()
         var i = 0
         while (i < line.length) {
             val end = foreignEnd(line, i)
-            if (end == null) {
-                out.append(line[i++])
-                continue
-            }
-            /* a straight quote opens or closes; which one shows in what is on
-               its other side */
-            val quoteBefore = out.endsWith('"') &&
-                (out.length == 1 || out[out.length - 2].let { it.isWhitespace() || it in OPENING })
-            val quoteAfter = line.getOrNull(end) == '"' &&
-                line.getOrNull(end + 1)?.isLetterOrDigit() != true
-            i = end
-            while (i < line.length && line[i].isWhitespace()) i++
-            while (out.isNotEmpty() && out.last().isWhitespace()) out.setLength(out.length - 1)
-            val starts = out.isEmpty() || quoteBefore || out.last() in OPENING
-            val ends = i == line.length || quoteAfter || line[i] in TIGHT
-            if (!starts && !ends) out.append(' ')
+            if (end != null) out.add(i until end)
+            i = end ?: (i + 1)
         }
-        return out.toString()
+        return out
     }
 
     /* End of the foreign words starting at `at`, or null when none do. A
