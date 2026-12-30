@@ -3,7 +3,8 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
-	Website names inside chapters are caught even when they are misspelled on purpose
+	Sentences that send you to another novel website are dimmed whole and not read aloud
+1.53.16	Website names inside chapters are caught even when they are misspelled on purpose
 1.53.15	Switching language keeps your place in chapters with website names in them, and a page with only a website name is no longer saved as a chapter
 1.53.14	Website names and foreign writing left out of a chapter now stay on the page, dimmed, so you can see what was filtered. They are still not read aloud
 1.53.13	Website names inside chapters are left out even when they are written with unusual letters
