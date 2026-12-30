@@ -5,6 +5,7 @@ import dev.vtlinh.noveldownloader.sites.Readnovel
 import org.jsoup.Jsoup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -18,9 +19,7 @@ class SiteStampsTest {
     private fun saved(site: Site, path: String): String =
         Extractor.parseChapter(Jsoup.parse(Manifests.page(path)), "x", 1, site)
 
-    /* without its stamps, nor the lines they had to themselves */
-    private fun body(site: Site, path: String): String =
-        SiteStamps.strip(saved(site, path)).lines().filter { it.isNotBlank() }.joinToString("\n")
+    private fun body(site: Site, path: String): String = SiteStamps.strip(saved(site, path))
 
     @Test
     fun `a stamp inside a paragraph goes and the paragraph stays`() {
@@ -133,9 +132,10 @@ class SiteStampsTest {
     }
 
     @Test
-    fun `lines are kept one for one`() {
-        assertEquals("One\n\nTwo", SiteStamps.strip("One\npᴀɴᴅᴀ ɴ0ᴠᴇʟ\nTwo"))
-        assertEquals("One\n\nTwo", SiteStamps.strip("One\n .ᴄᴏᴍ\nTwo"))
+    fun `a line that is only a stamp goes, a blank one stays`() {
+        assertEquals("One\nTwo", SiteStamps.strip("One\npᴀɴᴅᴀ ɴ0ᴠᴇʟ\nTwo"))
+        assertEquals("One\nTwo", SiteStamps.strip("One\n .ᴄᴏᴍ\nTwo"))
+        assertEquals("One\n\nTwo", SiteStamps.strip("One\n\nTwo"))
     }
 
     @Test
@@ -162,6 +162,13 @@ class SiteStampsTest {
     fun `a downloaded chapter keeps its stamps`() {
         val file = saved(Novelfull, "novelfull/chapters/net-picking-up-girls-with-my-system__chapter-1.html")
         assertTrue(file.contains("pᴀɴᴅᴀ ɴ0ᴠᴇʟ"))
+    }
+
+    @Test
+    fun `a page with only a stamp on it is not saved as a chapter`() {
+        val page = Jsoup.parse(Manifests.page("novelfull/chapters/net-picking-up-girls-with-my-system__chapter-1.html"))
+        page.select("#chapter-content").html("<p>pᴀɴᴅᴀ ɴ0ᴠᴇʟ</p>")
+        assertThrows(RuntimeException::class.java) { Extractor.parseChapter(page, "x", 1, Novelfull) }
     }
 
     @Test

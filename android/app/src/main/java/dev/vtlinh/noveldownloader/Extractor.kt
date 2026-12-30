@@ -202,9 +202,12 @@ object Extractor {
                 if (!INLINE_JUNK_RE.containsMatchIn(it)) it.trim()
                 else INLINE_JUNK_RE.replace(it, " ").replace(SPACE_RUN_RE, " ").trim()
             }
+            /* A website stamp stays in the file, for the page to show dimmed,
+               but must not hide the furniture it was spliced into. */
             .filter {
-                it.isNotEmpty() && !KEYWORD_LINE_RE.containsMatchIn(it) &&
-                    !(it.length < 200 && AD_RE.containsMatchIn(it))
+                val bare = SiteStamps.strip(it)
+                it.isNotEmpty() && !KEYWORD_LINE_RE.containsMatchIn(bare) &&
+                    !(bare.length < 200 && AD_RE.containsMatchIn(bare))
             }
             .joinToString("\n")
         return Pair(text, raw)
@@ -253,7 +256,7 @@ object Extractor {
             if (lead.length >= 120 || !HEADING_START_RE.containsMatchIn(lead)) break
             val fh = parseHeading(lead)
             if (fh.first != num && !(fh.first != null && fh.first == head.first)) break
-            if (title.isEmpty() && fh.second.isNotEmpty()) title = fh.second
+            if (title.isEmpty() && fh.second.isNotEmpty()) title = SiteStamps.strip(fh.second)
             val tail = if (cut != null) line.substring(cut.range.last + 1) else ""
             content = when {
                 tail.isNotBlank() && rest.isNotEmpty() -> "$tail\n$rest"
@@ -261,7 +264,8 @@ object Extractor {
                 else -> rest
             }
         }
-        if (content.isBlank()) {
+        /* a stamp alone is no chapter */
+        if (SiteStamps.strip(content).isBlank()) {
             throw RuntimeException(
                 if (raw.isNotEmpty()) "empty content after filtering — page says: \"${raw.take(150)}\""
                 else "empty content — the chapter area has no text",
