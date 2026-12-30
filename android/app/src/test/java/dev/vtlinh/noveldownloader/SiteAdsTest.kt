@@ -1,6 +1,7 @@
 package dev.vtlinh.noveldownloader
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SiteAdsTest {
@@ -17,10 +18,13 @@ class SiteAdsTest {
             "Please read the latest chapters at https://www.lightnovelworld.com/novel/x-12.",
             "The latest novels are published on novelbin.net!",
             "This chapter is updated by novelbuddy.io",
-            "Source: Webnovel.com, updated by novlove.com",
+            "Source: Webnovel.com",
+            "Latest chapters: novelhall.com",
+            "You can continue reading this story at novelhall.com.",
         )) {
             assertEquals(ad, "One.\nTwo.", SiteStamps.strip("One.\n$ad\nTwo."))
             assertEquals(ad, "He ran.", SiteStamps.strip("He ran. $ad"))
+            assertEquals(ad, "He ran. She hid.", SiteStamps.strip("He ran. ${ad.trimEnd('.', '!')}. She hid."))
             assertEquals(ad, "“He ran.”", SiteStamps.strip("“He ran.”$ad"))
         }
         assertEquals("He ran. She hid.", SiteStamps.strip("He ran. You can read more on novelbin.net. She hid."))
@@ -37,5 +41,41 @@ class SiteAdsTest {
         unchanged("I think you should take a look at the novel. Me? I hated it.")
         unchanged("You should visit example.com and then go home.")
         unchanged("Read the novel.")
+        unchanged("Read the novel.Me, I preferred the film.")
+        for (line in listOf(
+            "The novel was ranked first on Webnovel.com.",
+            "Her next novel, Dark Tide, was serialised on novelhub.net.",
+            "He uploaded the next chapter to Webnovel.com that night.",
+            "She checked the latest chapters on Webnovel.com, then sighed.",
+            "The story was posted on novelupdates.com in 2015 and the novel is still popular.",
+            "For more than ten years, he had read every story on Webnovel.com.",
+            "He said you should try webnovel.com. She laughed.",
+            "[System: You can now read the novel on webnovel.com.]",
+            "You should visit novelhall.com, he thought.",
+            "you should visit novelhall.com,” she said.",
+            "Read the novel at novelhall.com, said the old man.",
+            "Support from novelhall.com came late.",
+            "‘You should read it on webnovel.com,’ she said.",
+            "‘It’s late. Visit webnovel.com. Good night.’",
+            "'Hi. Visit novelhall.com.' She hid.",
+            "「You should read it on webnovel.com」 she said.",
+        )) unchanged(line)
+    }
+
+    @Test
+    fun `an advert glued to the next sentence takes nothing of it`() {
+        assertEquals("She hid.", SiteStamps.strip("I think you should take a look at readnovelfull.me.She hid."))
+        assertEquals("He ran away.", SiteStamps.strip("Visit novelbin.net for more.He ran away."))
+    }
+
+    @Test
+    fun `a very long line is no trouble`() {
+        for (piece in listOf("a.", "novel", "x novelbin.com ", "read a b c d e f g ", "Tom ran. Visit novelbin.com now. ")) {
+            val line = piece.repeat(60_000 / piece.length)
+            val start = System.nanoTime()
+            SiteAds.inLine(line)
+            val ms = (System.nanoTime() - start) / 1_000_000
+            assertTrue("$piece took $ms ms", ms < 3_000)
+        }
     }
 }

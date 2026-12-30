@@ -6,75 +6,69 @@ package dev.vtlinh.noveldownloader
      I think you should take a look at readnovelfull.me
 
    The whole sentence goes, not only the address: without it the rest says
-   nothing. An address alone proves little, since a story can name a website
-   too. The sentence also has to speak to the reader, and not be something a
-   character says. "I posted it on Webnovel.com in 2019." stays. */
-object SiteAds {
+   nothing. Stories name websites too, those about writers all the time, so a
+   sentence is matched from its first word to its last, never by a phrase
+   somewhere in it: "He said you should try webnovel.com." and "The novel was
+   ranked first on Webnovel.com." stay. So does anything a character says. */
+internal object SiteAds {
 
-    private val ADDRESS_RE = Regex(
-        "(?:https?://)?(?:[a-z0-9-]+\\.)*[a-z0-9-]*novel[a-z0-9-]*" +
+    /* Lengths are bounded, a line can be a whole chapter. "novel" alone is a
+       word with the next sentence stuck to it: "the novel.Me, I…" */
+    private const val ADDRESS =
+        "(?:https?://)?(?!novels?\\.)[a-z0-9.-]{0,60}novel[a-z0-9-]{0,40}" +
             "\\.(?:com|net|org|me|info|co|io|cc|vip|xyz|online|site|app|top|live|club|pro|world)" +
-            "(?![a-z0-9-])(?:/\\S*)?",
+            "(?![a-z0-9-])(?:/[^\\s“”\"]{0,200}[^\\s“”\".,!?])?"
+
+    private const val WORDS = "(?:[\\w’'-]{1,30} +){0,8}?"
+
+    private val OPENINGS = listOf(
+        "(?:(?:i|we) think +)?you +(?:should|can|could|may|might|must) +(?:also +|now +)?GO_TO",
+        "(?:please +|kindly +)?GO_TO",
+        "(?:this|the +latest|the +newest) +(?:chapter|novel|content|story)s? +(?:is|are|has +been) +" +
+            "(?:first +)?(?:updated|published|uploaded|provided|posted|hosted) +(?:by|on|at|from)",
+        "(?:the +)?(?:latest|newest|more) +(?:chapters|novels)(?: +(?:at|on)|:)",
+        "(?:source|updated +(?:from|by|on|at))(?: *:)?",
+    ).joinToString("|", "(?:", ")").replace(
+        "GO_TO",
+        "(?:take +a +look +at|look +at|check +out|visit|go +to|head +(?:over +)?to|follow|try|" +
+            "(?:continue +reading|read|find|search|enjoy) +$WORDS(?:at|on|from))",
+    )
+
+    /* what may still follow the address: "for the best reading experience" */
+    private const val PURPOSE = "(?: +(?:for|to) +[^.,;:!?“”\"]{1,80})?"
+
+    /* From where a sentence starts, which can be straight after the last one,
+       "…him.”I think…", to where it ends, not inside a closing quote. */
+    private val AD_RE = Regex(
+        "(?:^|(?<=[.!?…”\"’)\\]]))\\s*($OPENINGS +$ADDRESS$PURPOSE *[.!?…]*)(?=\\s|$|[“\"A-Z])(?!\\s*[”’」』'\"])",
         RegexOption.IGNORE_CASE,
     )
 
-    /* what an advert opens with */
-    private val ORDER_RE = Regex(
-        "\\W*(?:please |kindly |for (?:more|the latest|faster|free)\\b.*\\b)?" +
-            "(?:visit|check out|read|search|go to|find|follow|support|take a look|look at|" +
-            "head (?:over )?to|continue reading|enjoy|download|discover|source\\b|updated (?:from|by|on|at))\\b.*",
-        RegexOption.IGNORE_CASE,
-    )
-
-    /* or what it says to the reader anywhere */
-    private val TO_READER_RE = Regex(
-        "\\byou (?:should|can|could|may|might|must|will|want)\\b|\\byour favou?rite\\b|" +
-            "\\b(?:this|the) (?:chapter|novel|content|story) (?:is|was|has been)\\b|" +
-            "\\b(?:latest|newest|more|next|full) (?:chapters?|novels?|episodes?|updates?)\\b",
-        RegexOption.IGNORE_CASE,
-    )
-
-    /* Where the sentence before ends. A copied advert is often glued straight
-       onto it: "…him.”I think you should…" */
-    private val BREAK_RE = Regex("[.!?…]+[\"”’)\\]]*\\s+|[.!?…](?=[A-Z])|”\\s*")
-    private val END_RE = Regex("[.!?…]+(?=\\s|$)|(?=\\s*[“\"])")
+    private val ONLY_ADDRESS_RE = Regex("\\s*$ADDRESS[\\s.]*", RegexOption.IGNORE_CASE)
 
     fun inLine(line: String): List<IntRange> {
         if (!line.contains('.')) return emptyList()
         val shown = Shown(line)
-        val out = ArrayList<IntRange>()
-        for (address in ADDRESS_RE.findAll(shown.text)) {
-            val r = sentenceAround(shown.text, address.range) ?: continue
-            val at = shown.at(r)
-            if (out.none { it.first <= at.last && at.first <= it.last }) out.add(at)
-        }
-        return out
+        if (!shown.text.contains("novel", ignoreCase = true)) return emptyList()
+        if (ONLY_ADDRESS_RE.matches(shown.text)) return listOf(line.indices)
+        return AD_RE.findAll(shown.text).map { it.groups[1]!!.range }
+            .filterNot { isSpeech(shown.text.substring(0, it.first)) }
+            .map(shown::inLine).toList()
     }
 
-    private fun sentenceAround(text: String, address: IntRange): IntRange? {
-        val before = text.substring(0, address.first)
-        val from = BREAK_RE.findAll(before).lastOrNull()?.let { it.range.last + 1 } ?: 0
-        if (isSpeech(text.substring(0, from)) || text.substring(from, address.first).any { it in QUOTES }) return null
-        /* a full stop right after the address was read as a part of its path */
-        val last = address.first + text.substring(address).trimEnd('.', ',', '!', '?').length
-        val to = END_RE.find(text, last)?.let { it.range.last + 1 } ?: text.length
-        val sentence = text.substring(from, to)
-        val alone = text.trim(' ', '.') == text.substring(address).trim(' ', '.')
-        val advert = alone || ORDER_RE.matches(sentence) || TO_READER_RE.containsMatchIn(sentence)
-        return (from until to).takeIf { advert }
-    }
-
-    private const val QUOTES = "“”\""
-
-    /* a quotation still open at the end of `before` */
+    /* A quotation still open at the end of `before`. A single quote closes
+       with the sign an apostrophe is written with, so one that opened at all
+       counts. */
     private fun isSpeech(before: String): Boolean =
-        before.count { it == '“' } > before.count { it == '”' } || before.count { it == '"' } % 2 == 1
+        before.count { it == '“' } > before.count { it == '”' } ||
+            before.count { it == '"' } % 2 == 1 ||
+            before.any { it in "‘「『" }
 
     /* The line without the characters nobody sees, which would break up an
        address without a trace on the page, and where each one left stood. */
     private class Shown(line: String) {
         private val from = line.indices.filter { line[it].category != CharCategory.FORMAT }
         val text = from.map { line[it] }.joinToString("")
-        fun at(r: IntRange) = from[r.first]..from[r.last]
+        fun inLine(r: IntRange) = from[r.first]..from[r.last]
     }
 }
