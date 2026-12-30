@@ -25,7 +25,8 @@ object SiteStamps {
     /* Names seen in chapters, a space at each word break. */
     private val NAMES = listOf("panda novel", "novel next", "novel fire")
 
-    private const val TLD = "(?:com|net|org)"
+    private val TLDS = listOf("com", "net", "org")
+    private val TLD = TLDS.joinToString("|", "(?:", ")")
 
     /* Sentences seen around a name, spelled without their spaces. */
     private const val BEFORE = "(?:searchthe)?"
@@ -33,14 +34,18 @@ object SiteStamps {
         "(?:websiteongoogletoaccesschaptersofnovelsearlyandinthehighestquality)?"
 
     private class Shape(name: String) {
-        private val solid = name.replace(" ", "")
+        private val solid = orUnknown(name.replace(" ", ""))
+        private val tld = TLDS.joinToString("|", "(?:", ")") { orUnknown(it) }
         val wordBreak = name.indexOf(' ')
 
         /* longest first; a shorter reading is tried when a longer one ends
            in the middle of a word */
-        val forms = listOf("$BEFORE($solid)($TLD)$AFTER", "$BEFORE($solid)($TLD)", "($solid)")
+        val forms = listOf("$BEFORE($solid)($tld)$AFTER", "$BEFORE($solid)($tld)", "($solid)")
             .map { Regex(it) }
     }
+
+    /* each letter as itself, or as a letter not recognised */
+    private fun orUnknown(word: String) = word.map { "[$it$UNKNOWN]" }.joinToString("")
 
     private val SHAPES = NAMES.map { Shape(it) }
 
@@ -59,17 +64,26 @@ object SiteStamps {
     /* What Unicode does not itself reduce to the letter it looks like. */
     private val LOOKALIKES: Map<Char, Char> = buildMap {
         fun add(from: String, to: String) = from.forEachIndexed { i, c -> put(c, to[i]) }
-        add("ᴀʙᴄᴅᴇɢʜɪᴊᴋʟᴍɴᴏᴘʀᴛᴜᴠᴡʏᴢ", "abcdeghijklmnoprtuvwyz")
-        add("ꜰꜱɑɡıɩ", "fsagii")
-        /* Cyrillic, then Greek */
-        add("авсԁенһіјкӏмоԛрѕтхуѵԝ", "abcdehhijklmoqpstxyvw")
-        add("αεικνορτυχ", "aeikvoptux")
+        add("ɑɡıɩɛǀ", "agiiel")
+        /* Cyrillic, Greek, then Armenian. Left out are those drawn for more
+           than one letter, such as υ for both u and v: not recognised, they
+           pass for either. */
+        add("авсԁеһіјкӏмопԛрѕтхуѵԝ", "abcdehijklmonqpstxyvw")
+        add("αεηικνορτχως", "aenikvoptxwc")
+        add("օո", "on")
         add("013457@$", "oleastas")
     }
 
+    /* Drawn for an "l", but far more often only a divider. */
+    private const val BARS = "|!¦∣│"
+
+    /* "ƥ" is LATIN SMALL LETTER P WITH HOOK, "ɴ" is LATIN LETTER SMALL CAPITAL N */
+    private val LATIN_NAME_RE =
+        Regex("LATIN (?:SMALL LETTER|CAPITAL LETTER|LETTER SMALL CAPITAL) ([A-Z])(?: WITH .*)?")
+
     /* One line read as plain letters: `text[k]` stands for the characters of
-       the line from `start[k]` up to `end[k]`. */
-    private class Plain(val line: String) {
+       the line from `start[k]` up to `end[k]`. With `bars`, a bar is an "l". */
+    private class Plain(val line: String, bars: Boolean = false) {
         val text = StringBuilder()
         private val starts = IntArray(line.length)
         private val ends = IntArray(line.length)
@@ -82,7 +96,7 @@ object SiteStamps {
             while (i < line.length) {
                 val cp = line.codePointAt(i)
                 val next = i + Character.charCount(cp)
-                val c = plainLetter(cp)
+                val c = if (bars && line[i] in BARS) 'l' else plainLetter(cp)
                 if (c != null) {
                     starts[text.length] = i
                     ends[text.length] = next
@@ -93,6 +107,11 @@ object SiteStamps {
         }
 
         fun gap(k: Int) = line.substring(ends[k - 1], starts[k])
+
+        /* Enough of it was recognised for the rest to be taken on trust. */
+        fun mostlyKnown(r: IntRange) = r.count { text[it] != UNKNOWN } * 5 >= (r.last - r.first + 1) * 3
+
+        fun anyKnown(r: IntRange) = r.any { text[it] != UNKNOWN }
 
         /* a character that is not the letter it stands for */
         fun lookalike(from: Int, to: Int) = (from until to).any {
@@ -121,7 +140,7 @@ object SiteStamps {
     private fun plainLetter(cp: Int): Char? {
         if (cp < 128) {
             val c = cp.toChar().lowercaseChar()
-            return if (c in 'a'..'z') c else LOOKALIKES[c] ?: UNKNOWN.takeIf { c.isDigit() }
+            return if (c in 'a'..'z') c else LOOKALIKES[c] ?: OTHER_DIGIT.takeIf { c.isDigit() }
         }
         if (!Character.isLetterOrDigit(cp) && Character.getType(cp) != Character.OTHER_SYMBOL.toInt()) {
             return null
@@ -131,11 +150,23 @@ object SiteStamps {
         val c = Normalizer.normalize(String(Character.toChars(cp)), Normalizer.Form.NFKD)
             .filter { it.category != CharCategory.NON_SPACING_MARK }
             .singleOrNull()?.lowercaseChar() ?: return UNKNOWN
-        return if (c in 'a'..'z') c else LOOKALIKES[c] ?: UNKNOWN
+        return if (c in 'a'..'z') c else LOOKALIKES[c] ?: latinBase(c) ?: UNKNOWN
     }
 
-    /* a letter that looks like none of ours: it ends any name */
+    /* The letter a hook, stroke or tail was added to, or that was drawn as a
+       small capital. Unicode says so only in the character's name. */
+    private fun latinBase(c: Char): Char? {
+        if (Character.UnicodeScript.of(c.code) != Character.UnicodeScript.LATIN) return null
+        val name = Character.getName(c.code) ?: return null
+        return LATIN_NAME_RE.matchEntire(name)?.groupValues?.get(1)?.first()?.lowercaseChar()
+    }
+
+    /* A letter whose look is not known here. There will always be another, so
+       in a name it stands for any letter, as long as most are recognised. */
     private const val UNKNOWN = '#'
+
+    /* a digit that is no letter: it ends any name */
+    private const val OTHER_DIGIT = '0'
 
     /* The text without its stamps. Lines are kept one for one, emptied rather
        than removed, because the reading spot is a count of lines. A line with
@@ -149,9 +180,14 @@ object SiteStamps {
     private fun stripLine(line: String): String {
         val plain = Plain(line)
         if (isLoneTld(plain)) return ""
+        val once = cutAll(line, stamps(plain))
+        return if (once.none { it in BARS }) once else cutAll(once, stamps(Plain(once, bars = true)))
+    }
+
+    private fun cutAll(line: String, stamps: List<IntRange>): String {
         var out = line
         /* from the end, so the positions before a cut still hold */
-        for (r in stamps(plain).sortedByDescending { it.first }) out = cut(out, r)
+        for (r in stamps.sortedByDescending { it.first }) out = cut(out, r)
         return out
     }
 
@@ -159,7 +195,6 @@ object SiteStamps {
         LONE_TLD_RE.matches(p.text) && ONE_DOT_RE.matches(p.line)
 
     private fun stamps(p: Plain): List<IntRange> {
-        if (!p.text.contains("novel")) return emptyList()
         val found = ArrayList<IntRange>()
         fun add(r: IntRange) {
             if (found.none { it.first <= r.last && r.first <= it.last }) found.add(r)
@@ -183,6 +218,7 @@ object SiteStamps {
         val nameEnd = name.last + 1
         if (!p.standsAlone(m.range.first, m.range.last + 1)) return false
         val tld = m.groups.drop(2).firstOrNull()?.range
+        if (!p.mostlyKnown(name) || tld != null && !p.anyKnown(tld)) return false
         val tldDisguised = tld != null &&
             (p.lookalike(tld.first, tld.last + 1) || p.brokenWord(tld.first, tld.last + 1))
         if (p.oneWord(name.first, nameEnd) || p.lookalike(name.first, nameEnd) ||
@@ -194,7 +230,7 @@ object SiteStamps {
                 p.gap(tld.first).none(Char::isWhitespace)
         }
         /* two ordinary words, so only the ending can give them away */
-        return tld != null && (tldDisguised || p.gap(tld.first) in setOf("", "."))
+        return tld != null && (tldDisguised || p.gap(tld.first) in setOf("", ".", "·"))
     }
 
     private const val ENDS_SENTENCE = ".!?…\"”’"

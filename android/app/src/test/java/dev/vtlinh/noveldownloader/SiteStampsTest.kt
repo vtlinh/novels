@@ -64,6 +64,34 @@ class SiteStampsTest {
         assertTrue("only $tried tried", tried > 19_000)
     }
 
+    /* What was left of one on screen was "ƥ ṇd - |·ƈ m": the other letters,
+       hidden by the setting for foreign letters, are filled in here. */
+    @Test
+    fun `lookalike letters go, bars and unknown ones too`() {
+        for (stamp in listOf(
+            "ƥαṇdα -ηονε|·ƈοm", "ƥαṇdα -ոօνε|·ƈօm", "ƥаṇdа - ɴоѵе|·ƈоm", "ρɑɳɗɑ ɳσʋɛɭ.ƈσɱ", "PⱯNDⱯ NOVE!.COM",
+            "panda nove|",
+        )) {
+            assertEquals(stamp, "He ran. She hid.", SiteStamps.strip("He ran. $stamp She hid."))
+        }
+    }
+
+    @Test
+    fun `random lookalike letters all go`() {
+        val drawn = mapOf(
+            'p' to "рρƥṕᴘ", 'a' to "аαạɑᴀą", 'n' to "ηոɴṇɲп", 'd' to "ԁɗḍđᴅ", 'o' to "оοօσøọ",
+            'v' to "νѵυʋṿ", 'e' to "еεɛęᴇ", 'l' to "ӏłɭ|ʟ", 'c' to "сϲƈçᴄ", 'm' to "мṃɱᴍ",
+        )
+        val random = kotlin.random.Random(2)
+        repeat(20_000) {
+            val stamp = "pandanovelcom".mapIndexed { i, c ->
+                (if (i == 5) " -" else if (i == 10) "·" else "") +
+                    if (random.nextBoolean()) drawn.getValue(c).random(random) else c
+            }.joinToString("")
+            assertEquals(stamp, "He ran. She hid.", SiteStamps.strip("He ran. $stamp She hid."))
+        }
+    }
+
     @Test
     fun `a website not known by name goes when its address is disguised`() {
         assertEquals("He ran.", SiteStamps.strip("He ran. 𝐟𝐫𝐞𝐞webn𝐨vel.𝐜𝐨𝐦"))
@@ -88,6 +116,9 @@ class SiteStampsTest {
         unchanged("Cơm.")
         unchanged("...Cơm!")
         unchanged("“Cốm?”")
+        unchanged("STR 12 | DEX 14 | A panda | Novel idea!")
+        unchanged("Он читал новый роман, пока панда спала.")
+        unchanged("熊猫小说网的读者都喜欢看这本书，没有人知道为什么会这样。")
         unchanged("Quyển tiểu thuyết này rất hay, 世界 привет.")
     }
 
