@@ -19,9 +19,12 @@ import java.text.Normalizer
    asked for without it. The saved file keeps it. A sentence taken for a stamp
    would be missing from a translation that was paid for, and nobody would
    notice, so ordinary words that happen to spell a name have to stay: "a
-   panda novel", "the novel; next". Words set apart where the name itself has a word break
-   are never enough. It has to be written as one word, be disguised, or run
-   straight on into ".com". */
+   panda novel", "the novel; next". Words set apart where the name itself has
+   a word break are never enough. It has to be written as one word, be
+   disguised, or run straight on into ".com".
+
+   A name may also be misspelled: "ραпdαs `novɐ| сom". That takes more proof,
+   see misspelled(). */
 object SiteStamps {
 
     /* Names seen in chapters, a space at each word break. */
@@ -36,7 +39,8 @@ object SiteStamps {
         "(?:websiteongoogletoaccesschaptersofnovelsearlyandinthehighestquality)?"
 
     private class Shape(name: String) {
-        private val solid = orUnknown(name.replace(" ", ""))
+        val letters = name.replace(" ", "")
+        private val solid = orUnknown(letters)
         private val tld = TLDS.joinToString("|", "(?:", ")") { orUnknown(it) }
         val wordBreak = name.indexOf(' ')
 
@@ -48,6 +52,8 @@ object SiteStamps {
 
     /* each letter as itself, or as a letter not recognised */
     private fun orUnknown(word: String) = word.map { "[$it$UNKNOWN]" }.joinToString("")
+
+    private val TLD_HERE_RE = Regex(TLDS.joinToString("|") { orUnknown(it) })
 
     private val SHAPES = NAMES.map { Shape(it) }
 
@@ -78,6 +84,9 @@ object SiteStamps {
 
     /* Drawn for an "l", but far more often only a divider. */
     private const val BARS = "|!¦∣│"
+
+    /* what ordinary writing joins two words with */
+    private const val JOINERS = "-‐‑–—'’"
 
     /* "ƥ" is LATIN SMALL LETTER P WITH HOOK, "ɴ" is LATIN LETTER SMALL CAPITAL N */
     private val LATIN_NAME_RE =
@@ -124,19 +133,48 @@ object SiteStamps {
            the middle of it, "nOvel". Not where the name has its own word
            break: anything can stand there in an ordinary sentence. */
         fun brokenWord(from: Int, to: Int, wordBreak: Int = -1) = (from + 1 until to).any {
-            it != wordBreak && (gap(it).isNotEmpty() ||
-                line[starts[it]].isUpperCase() && line[starts[it - 1]].isLowerCase())
+            it != wordBreak && (gap(it).isNotEmpty() || capitalInside(it))
         }
 
         fun oneWord(from: Int, to: Int) = (from + 1 until to).all { gap(it).isEmpty() }
 
         /* neither end is in the middle of a longer word */
-        fun standsAlone(from: Int, to: Int): Boolean {
+        fun standsAlone(from: Int, to: Int) = startsWord(from) && endsWord(to)
+
+        fun startsWord(from: Int): Boolean {
             val before = starts[from]
-            val after = ends[to - 1]
-            return (before == 0 || !Character.isLetterOrDigit(line.codePointBefore(before))) &&
-                (after == line.length || !Character.isLetterOrDigit(line.codePointAt(after)))
+            return before == 0 || !inWord(line.codePointBefore(before))
         }
+
+        fun endsWord(to: Int): Boolean {
+            val after = ends[to - 1]
+            return after == line.length || !inWord(line.codePointAt(after))
+        }
+
+        /* "p@nda": these two stand for letters */
+        private fun inWord(cp: Int) = Character.isLetterOrDigit(cp) || cp == '@'.code || cp == '$'.code
+
+        /* How many things here nobody writes by accident: a letter from
+           another alphabet or a digit standing in for one, a mark or a capital
+           inside a word. An accent is not one, Vietnamese is full of them,
+           and some text keeps it as a mark of its own after the letter. Nor is a bar or "!", nor a dash or
+           apostrophe: "the novel—fire!" */
+        fun disguises(from: Int, to: Int) = (from until to).count {
+            isStandIn(it) || it > from && (isMark(gap(it)) || capitalInside(it))
+        }
+
+        private fun isStandIn(k: Int): Boolean {
+            val c = line[starts[k]]
+            val base = Normalizer.normalize(c.toString(), Normalizer.Form.NFD)[0].lowercaseChar()
+            return base !in 'a'..'z' && base != 'đ' && c !in BARS
+        }
+
+        private fun isMark(gap: String) =
+            gap.none(Char::isWhitespace) &&
+                gap.any { it !in JOINERS && it !in BARS && it.category != CharCategory.NON_SPACING_MARK }
+
+        private fun capitalInside(k: Int) =
+            gap(k).isEmpty() && line[starts[k]].isUpperCase() && line[starts[k - 1]].isLowerCase()
     }
 
     private fun plainLetter(cp: Int): Char? {
@@ -192,12 +230,18 @@ object SiteStamps {
     private fun inLine(line: String): List<IntRange> {
         val plain = Plain(line)
         if (isLoneTld(plain)) return listOf(line.indices)
-        val found = stamps(plain)
-        val barred = if (line.any { it in BARS }) stamps(Plain(line, bars = true)) else emptyList()
-        return (found + barred.filter { r -> found.none { it.overlaps(r) } }).map { withFullStop(line, it) }
+        val barred = if (line.any { it in BARS }) Plain(line, bars = true) else null
+        /* the surest first: a later one must not take a piece of an earlier */
+        var found = stamps(plain)
+        if (barred != null) found = found.plusApart(stamps(barred)).plusApart(misspelled(barred))
+        return found.plusApart(misspelled(plain)).plusApart(unlisted(line)).map { withFullStop(line, it) }
     }
 
     private fun IntRange.overlaps(o: IntRange) = first <= o.last && o.first <= last
+
+    /* with those of `more` that touch nothing already there, earlier ones first */
+    private fun List<IntRange>.plusApart(more: List<IntRange>): List<IntRange> =
+        more.fold(this) { all, r -> if (all.any { it.overlaps(r) }) all else all.plusElement(r) }
 
     /* The full stop that ended the stamp, not the sentence before it, goes
        with the stamp. */
@@ -218,12 +262,18 @@ object SiteStamps {
         for (shape in SHAPES) for (form in shape.forms) for (m in form.findAll(p.text)) {
             if (isStamp(p, m, shape.wordBreak)) add(p.start(m.range.first) until p.end(m.range.last))
         }
-        for (token in TOKEN_RE.findAll(p.line)) {
+        return found
+    }
+
+    /* addresses with "novel" in them that are on no list */
+    private fun unlisted(line: String): List<IntRange> {
+        val found = ArrayList<IntRange>()
+        for (token in TOKEN_RE.findAll(line)) {
             val word = Plain(token.value)
             val tld = ANY_SITE_RE.matchEntire(word.text)?.groups?.get(1)?.range?.first ?: continue
             if ('.' in word.gap(tld) && word.lookalike(0, word.text.length)) {
                 val at = token.range.first
-                add(at + word.start(0) until at + word.end(word.text.length - 1))
+                found.add(at + word.start(0) until at + word.end(word.text.length - 1))
             }
         }
         return found
@@ -240,13 +290,72 @@ object SiteStamps {
         if (p.oneWord(name.first, nameEnd) || p.lookalike(name.first, nameEnd) ||
             p.brokenWord(name.first, nameEnd, name.first + wordBreak)
         ) {
-            /* "…pandanovel. Net profit": of the endings, only this one is
-               also a word, so after a space it is left alone */
-            return tld == null || tldDisguised || p.text.substring(tld) != "net" ||
-                p.gap(tld.first).none(Char::isWhitespace)
+            return tld == null || tldDisguised || !isWordNet(p, tld)
         }
         /* two ordinary words, so only the ending can give them away */
         return tld != null && (tldDisguised || p.gap(tld.first) in setOf("", ".", "·"))
+    }
+
+    private class Misspelling(val range: IntRange, val edits: Int, val address: Boolean)
+
+    /* Names with a letter added, dropped or swapped: two of them when ".com"
+       follows, otherwise one. What follows has to be spelled right, or the
+       next word of the story, "Tom", could pass for it.
+
+       So loose a match needs a disguise in at least two places. Ordinary
+       words, "the pandas' novel", have none. The best spelled come first. */
+    private fun misspelled(p: Plain): List<IntRange> {
+        val found = ArrayList<Misspelling>()
+        val size = p.text.length
+        for (from in 0 until size) {
+            if (!p.startsWord(from)) continue
+            for (shape in SHAPES) for ((nameEnd, edits) in nameEnds(p, from, shape.letters)) {
+                val tld = TLD_HERE_RE.matchAt(p.text, nameEnd)?.range
+                if (tld != null && p.anyKnown(tld) && !isWordNet(p, tld) && p.endsWord(tld.last + 1) &&
+                    p.disguises(from, tld.last + 1) >= 2
+                ) {
+                    found.add(Misspelling(p.start(from) until p.end(tld.last), edits, address = true))
+                }
+                if (edits <= 1 && p.endsWord(nameEnd) && p.disguises(from, nameEnd) >= 2) {
+                    found.add(Misspelling(p.start(from) until p.end(nameEnd - 1), edits, address = false))
+                }
+            }
+        }
+        return found.sortedWith(
+            compareBy({ it.edits }, { !it.address }, { it.range.last - it.range.first }),
+        ).map { it.range }
+    }
+
+    /* "…pandanovel. Net profit": of the endings, only this one is also a
+       word, so after a space it is left alone */
+    private fun isWordNet(p: Plain, tld: IntRange): Boolean =
+        p.text.substring(tld) == "net" && p.gap(tld.first).any(Char::isWhitespace)
+
+    private const val MAX_EDITS = 2
+
+    /* Every place a name starting at `from` could end, with how many letters
+       are wrong by then: the usual edit distance, a row for each letter read.
+       A wrong letter weighs as much as two not recognised, and together they
+       stay under half of the name. */
+    private fun nameEnds(p: Plain, from: Int, name: String): List<Pair<Int, Int>> {
+        val out = ArrayList<Pair<Int, Int>>()
+        var row = IntArray(name.length + 1) { it }
+        var unknown = 0
+        for (at in from until minOf(p.text.length, from + name.length + MAX_EDITS)) {
+            val c = p.text[at]
+            if (c == UNKNOWN) unknown++
+            val next = IntArray(name.length + 1)
+            next[0] = row[0] + 1
+            for (k in 1..name.length) {
+                val swap = row[k - 1] + if (c == name[k - 1] || c == UNKNOWN) 0 else 1
+                next[k] = minOf(swap, row[k] + 1, next[k - 1] + 1)
+            }
+            row = next
+            if (row.min() > MAX_EDITS) break
+            val edits = row[name.length]
+            if (edits <= MAX_EDITS && (unknown + 2 * edits) * 2 < name.length) out.add(at + 1 to edits)
+        }
+        return out
     }
 
     private const val ENDS_SENTENCE = ".!?…\"”’"

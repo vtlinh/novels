@@ -72,7 +72,7 @@ class SiteStampsTest {
     @Test
     fun `lookalike letters go, bars and unknown ones too`() {
         for (stamp in listOf(
-            "ƥαṇdα -ηονε|·ƈοm", "ƥαṇdα -ոօνε|·ƈօm", "ƥаṇdа - ɴоѵе|·ƈоm", "ρɑɳɗɑ ɳσʋɛɭ.ƈσɱ", "PⱯNDⱯ NOVE!.COM",
+            "ƥαṇdα -ηονε|·ƈοm", "ƥαṇdα -ηθνε|·ƈθm", "ƥαṇdα -ոօνε|·ƈօm", "ƥаṇdа - ɴоѵе|·ƈоm", "ρɑɳɗɑ ɳσʋɛɭ.ƈσɱ", "PⱯNDⱯ NOVE!.COM",
             "panda nove|",
         )) {
             assertEquals(stamp, "He ran. She hid.", SiteStamps.strip("He ran. $stamp She hid."))
@@ -95,6 +95,39 @@ class SiteStampsTest {
         }
     }
 
+    /* the first three as they were on screen: one straight after a quote, two
+       on their own lines */
+    @Test
+    fun `a misspelled name goes when it is disguised as well`() {
+        assertEquals("plunge into chaos.”", SiteStamps.strip("plunge into chaos.”ραпdαs `noνɐ| сom"))
+        assertEquals("Only an idiot would say no to him.", SiteStamps.strip("Only an idiot would say no to him.\nƥαṇdαs ηθνε|·ƈθm"))
+        assertEquals("“It’s your sister.”", SiteStamps.strip("“It’s your sister.”\nƥαṇdαsηθνε|"))
+        for (stamp in listOf("pαndαs n0vel", "p@nd n0vel.com", "p@ndanove|", "pan,da a-n0vell,c-o-m", "nоvеls f1re.nеt")) {
+            assertEquals(stamp, "He saw a man. Tom hid.", SiteStamps.strip("He saw a man. $stamp Tom hid."))
+        }
+    }
+
+    @Test
+    fun `random misspellings all go`() {
+        val random = kotlin.random.Random(3)
+        val drawn = mapOf('p' to "рρƥ", 'a' to "аα@", 'n' to "ηոɴ", 'd' to "ԁɗ", 'o' to "оο0", 'v' to "νѵ", 'e' to "еε3", 'l' to "ӏ1")
+        repeat(20_000) {
+            val name = StringBuilder("pandanovel")
+            repeat(random.nextInt(1, 3)) {
+                val at = random.nextInt(1, name.length)
+                when (random.nextInt(3)) {
+                    0 -> name.insert(at, 'a' + random.nextInt(26))
+                    1 -> name.deleteCharAt(at)
+                    else -> name[at] = 'a' + random.nextInt(26)
+                }
+            }
+            val swapped = name.indices.filter { name[it] in drawn }.shuffled(random).take(4)
+            val stamp = name.mapIndexed { i, c -> if (i in swapped) drawn.getValue(c).random(random) else c }
+                .joinToString("") + listOf(".com", " сom", "·c0m").random(random)
+            assertEquals(stamp, "He ran. She hid.", SiteStamps.strip("He ran. $stamp She hid."))
+        }
+    }
+
     @Test
     fun `a website not known by name goes when its address is disguised`() {
         assertEquals("He ran.", SiteStamps.strip("He ran. 𝐟𝐫𝐞𝐞webn𝐨vel.𝐜𝐨𝐦"))
@@ -112,6 +145,18 @@ class SiteStampsTest {
         unchanged("A Panda Novel, Commended by All")
         unchanged("The Novel Next Door")
         unchanged("A panda. Novel ideas came to him.")
+        unchanged("The pandas' novel. Come and see it!")
+        unchanged("Two panda-novels, coming soon")
+        unchanged("The novel’s fire came—next, the novel’s text.")
+        unchanged("Cuốn novel, nếu có cơm thì đọc.")
+        unchanged("Ngồi bên bàn đá, nó về lo cơm nước.")
+        unchanged("Phần đã nó về lo cơm. Pan đà nó vẽ lên cơm.")
+        val vietnamese = "Đọc novel nét quá, nôvel nét nữa nhé."
+        unchanged(vietnamese)
+        unchanged(java.text.Normalizer.normalize(vietnamese, java.text.Normalizer.Form.NFD))
+        unchanged("Hey! Novel—fire! Tom ran. “Novel-next!” The novel—next! He laughed.")
+        unchanged("It was a panda-novel’s plot. She shut the novel’s—next to it lay a pen.")
+        unchanged("Pandas, no veal. Com-pletely wrong!")
         unchanged("Selling the novel. Net profit: 100")
         unchanged("I posted it on Webnovel.com (chapter 12) in 2019.")
         unchanged("The .com boom made him rich.")
