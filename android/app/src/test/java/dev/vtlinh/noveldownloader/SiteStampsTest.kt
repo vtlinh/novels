@@ -172,6 +172,23 @@ class SiteStampsTest {
     }
 
     @Test
+    fun `a heading with a stamp above it or on it is not saved twice`() {
+        val path = "novelfull/chapters/net-picking-up-girls-with-my-system__chapter-1.html"
+        for (stamp in listOf("<p>pᴀɴᴅᴀ ɴ0ᴠᴇʟ</p><p>Chapter 1</p>", "<p>pan,d a-n0vel,c-o-m Chapter 1</p>")) {
+            val page = Jsoup.parse(Manifests.page(path))
+            page.select("#chapter-content").prepend(stamp)
+            val file = Extractor.parseChapter(page, "x", 1, Novelfull)
+            assertEquals(1, file.lines().count { it.contains("Chapter 1") })
+        }
+    }
+
+    @Test
+    fun `a stamp in a heading does not make it another chapter`() {
+        assertTrue(Extractor.sameHeading("Chapter 5: Oath pan,d a-n0vel,c-o-m", "Chapter 5: Oath p anda nOvel.cO,m"))
+        assertFalse(Extractor.sameHeading("Chapter 5: Oath pan,d a-n0vel,c-o-m", "Chapter 5: War"))
+    }
+
+    @Test
     fun `ranges point at the stamps in the whole text`() {
         val text = "Chapter 1\nNear zero. pan,d a-n0vel,c-o-m Ren ran.\n\n .ᴄᴏᴍ\nIt was late. panda nove|.com."
         assertEquals(

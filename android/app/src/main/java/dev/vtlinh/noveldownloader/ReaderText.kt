@@ -27,14 +27,23 @@ object ReaderText {
         return if (nl < 0) body.length else nl
     }
 
-    /* How many newlines sit before `off` in this chapter — the same
-       count the reader stores as the listening paragraph. */
+    /* How many lines sit before the one holding `off` in this chapter — the
+       same count the reader stores as the listening paragraph. Blanked lines
+       are not counted (LeftOut.numbered). */
     fun paragraphIndex(body: CharSequence, off: Int): Int {
         val end = off.coerceIn(0, body.length)
         var n = 0
-        for (i in 0 until end) if (body[i] == '\n') n++
+        var start = 0
+        for (i in 0 until end) if (body[i] == '\n') {
+            if (!isBlanked(body, start, i)) n++
+            start = i + 1
+        }
         return n
     }
+
+    /* nothing but spaces, and not simply empty */
+    private fun isBlanked(body: CharSequence, start: Int, end: Int): Boolean =
+        start < end && (start until end).all { body[it] == ' ' }
 
     /* Next sentence at/after `from`: bounded by paragraph breaks, split
        on terminator punctuation followed by a space (so "3.5" stays
@@ -256,20 +265,26 @@ object ReaderText {
         val end = if (limit < 0) body.length else limit.coerceIn(0, body.length)
         var off = 0
         var n = 0
-        while (n < para) {
-            val i = indexOf(body, '\n', off)
-            if (i == -1 || i + 1 >= end) break
-            off = i + 1
-            n++
+        while (true) {
+            val lineEnd = paraEndOf(body, off)
+            val counts = !isBlanked(body, off, lineEnd)
+            if (counts && n >= para || lineEnd + 1 >= end) return off
+            if (counts) n++
+            off = lineEnd + 1
         }
-        return off
     }
 
     /* Offset of the saved paragraph: the stored index first, corrected
-       by the stored paragraph text when the two disagree. */
-    fun restoreOffsetIn(body: CharSequence, para: Int, anchorText: String?): Int {
+       by the stored paragraph text when the two disagree. `numbered` is the
+       body as its paragraphs are counted. */
+    fun restoreOffsetIn(
+        body: CharSequence,
+        para: Int,
+        anchorText: String?,
+        numbered: CharSequence = body,
+    ): Int {
         val end = body.length
-        val byIndex = if (para > 0) offsetOfPara(body, para, end) else 0
+        val byIndex = if (para > 0) offsetOfPara(numbered, para, end) else 0
         val anchor = anchorText?.takeIf { it.isNotBlank() } ?: return byIndex
         if (byIndex in 0 until end && startsWith(body, anchor, byIndex)) {
             return byIndex
