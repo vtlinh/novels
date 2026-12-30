@@ -3,27 +3,28 @@ package dev.vtlinh.noveldownloader
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/* What the setting for other languages leaves out of a chapter. */
+/* What the setting for other languages dims and leaves unspoken in a chapter. */
 class ForeignLettersTest {
 
-    /* enough English around `line` that the chapter is not mostly foreign */
+    /* The line with [] around each part left out. There is enough English
+       around it that the chapter is not mostly foreign. */
     private fun inChapter(line: String): String {
-        val lines = ForeignLetters.hide("Chapter 1\n$line\n${"He walked on. ".repeat(20)}").split('\n')
-        assertEquals(3, lines.size)
-        return lines[1]
+        val before = "Chapter 1\n"
+        val text = "$before$line\n${"He walked on. ".repeat(20)}"
+        return ForeignLetters.ranges(text).reversed().fold(line) { out, r ->
+            val at = r.first - before.length
+            val end = r.last + 1 - before.length
+            out.substring(0, at) + "[" + out.substring(at, end) + "]" + out.substring(end)
+        }
     }
 
     private fun unchanged(line: String) = assertEquals(line, inChapter(line))
 
     @Test
-    fun `other alphabets go`() {
-        assertEquals("Hello there.", inChapter("Hello 世界 there."))
-        assertEquals("Hello there.", inChapter("Hello 안녕하세요 there."))
-        assertEquals("Hello there.", inChapter("Hello привет мир there."))
-        assertEquals("Hello there.", inChapter("Hello ラーメン there."))
-        assertEquals("Hello there.", inChapter("Hello か\u3099 there."))
-        assertEquals("Hello there.", inChapter("Hello สวัสดี there."))
-        assertEquals("Hello there.", inChapter("Hello \uD840\uDC00 there."))
+    fun `other alphabets are left out`() {
+        for (word in listOf("世界", "안녕하세요", "привет мир", "ラーメン", "か\u3099", "สวัสดี", "\uD840\uDC00")) {
+            assertEquals("Hello [$word] there.", inChapter("Hello $word there."))
+        }
     }
 
     @Test
@@ -41,50 +42,38 @@ class ForeignLettersTest {
     }
 
     @Test
-    fun `foreign words become one space, or nothing at either end`() {
-        assertEquals("One two", inChapter("One世界two"))
-        assertEquals("One two", inChapter("One  世界  안녕  two"))
-        assertEquals("The end.", inChapter("The end 世界."))
-        assertEquals("The end", inChapter("The end 世界"))
-        assertEquals("“Hello”", inChapter("“世界 Hello 世界”"))
-        assertEquals("\"Hello\"", inChapter("\"世界 Hello 世界\""))
-        assertEquals("He said \"Hi\"", inChapter("He said 世界 \"Hi\""))
-        assertEquals("\"Hi\" there", inChapter("\"Hi\"世界 there"))
-        assertEquals("said \"Hi\"", inChapter("said世界\"Hi\""))
-        assertEquals("One two", inChapter("One\u3000世界\u3000two"))
-        assertEquals("The end。", inChapter("The end 世界。"))
-        assertEquals("Stop. Go.", inChapter("Stop. 世界 Go."))
-        assertEquals("He met Zhang San, who bowed.", inChapter("He met Zhang San 张三, who bowed."))
-        assertEquals("Hello", inChapter("世界 Hello"))
-        assertEquals("One two", inChapter("One 你好，世界 two"))
+    fun `foreign words side by side go as one piece`() {
+        assertEquals("One[世界]two", inChapter("One世界two"))
+        assertEquals("One  [世界  안녕]  two", inChapter("One  世界  안녕  two"))
+        assertEquals("One [你好，世界] two", inChapter("One 你好，世界 two"))
+        assertEquals("“[世界] Hello [世界]”", inChapter("“世界 Hello 世界”"))
+        assertEquals("The end [世界].", inChapter("The end 世界."))
     }
 
     @Test
     fun `a pair around only foreign words goes with them`() {
-        assertEquals("Zhang San said.", inChapter("Zhang San (张三) said."))
-        assertEquals("Zhang San, said.", inChapter("Zhang San (张三, 李四), said."))
-        assertEquals("The Book of it", inChapter("The Book 《「道德经」》 of it"))
-        assertEquals("【Fire 2】", inChapter("【火 Fire 2】"))
-        assertEquals("Oh (no", inChapter("Oh (张 no"))
+        assertEquals("Zhang San [(张三)] said.", inChapter("Zhang San (张三) said."))
+        assertEquals("Zhang San [(张三, 李四)], said.", inChapter("Zhang San (张三, 李四), said."))
+        assertEquals("The Book [《「道德经」》] of it", inChapter("The Book 《「道德经」》 of it"))
+        assertEquals("【[火] Fire 2】", inChapter("【火 Fire 2】"))
+        assertEquals("Oh ([张] no", inChapter("Oh (张 no"))
     }
 
-    /* the reading spot is a count of lines */
     @Test
-    fun `a wholly foreign line is emptied, not removed`() {
-        assertEquals("", inChapter("他说：“你好！”"))
-        assertEquals("😀", inChapter("他说 😀"))
+    fun `a line with nothing else in it goes whole`() {
+        assertEquals("[他说：“你好！”]", inChapter("他说：“你好！”"))
+        assertEquals("[他说] 😀", inChapter("他说 😀"))
     }
 
     @Test
     fun `a wholly foreign heading is kept`() {
         val rest = "\n" + "He walked on. ".repeat(20)
-        assertEquals("第一章 开始$rest", ForeignLetters.hide("第一章 开始$rest"))
-        assertEquals("Chapter 1$rest", ForeignLetters.hide("Chapter 1 开始$rest"))
+        assertEquals(emptyList<IntRange>(), ForeignLetters.ranges("第一章 开始$rest"))
+        assertEquals(listOf(10..11), ForeignLetters.ranges("Chapter 1 开始$rest"))
     }
 
     @Test
     fun `a chapter mostly in another language is left whole`() {
-        val text = "第一章\n他说，你好。\nOK."
-        assertEquals(text, ForeignLetters.hide(text))
+        assertEquals(emptyList<IntRange>(), ForeignLetters.ranges("第一章\n他说，你好。\nOK."))
     }
 }
