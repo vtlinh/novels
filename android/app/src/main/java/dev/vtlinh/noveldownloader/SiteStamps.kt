@@ -156,8 +156,9 @@ object SiteStamps {
 
         /* How many things here nobody writes by accident: a letter from
            another alphabet or a digit standing in for one, a mark or a capital
-           inside a word. An accent is not one, Vietnamese is full of them.
-           Nor is a bar or "!", nor a dash or apostrophe: "the novel—fire!" */
+           inside a word. An accent is not one, Vietnamese is full of them,
+           and some text keeps it as a mark of its own after the letter. Nor is a bar or "!", nor a dash or
+           apostrophe: "the novel—fire!" */
         fun disguises(from: Int, to: Int) = (from until to).count {
             isStandIn(it) || it > from && (isMark(gap(it)) || capitalInside(it))
         }
@@ -169,7 +170,8 @@ object SiteStamps {
         }
 
         private fun isMark(gap: String) =
-            gap.any { it !in JOINERS } && gap.none(Char::isWhitespace)
+            gap.none(Char::isWhitespace) &&
+                gap.any { it !in JOINERS && it !in BARS && it.category != CharCategory.NON_SPACING_MARK }
 
         private fun capitalInside(k: Int) =
             gap(k).isEmpty() && line[starts[k]].isUpperCase() && line[starts[k - 1]].isLowerCase()
