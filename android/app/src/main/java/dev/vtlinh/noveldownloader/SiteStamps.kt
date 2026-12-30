@@ -77,13 +77,16 @@ object SiteStamps {
            than one letter, such as υ for both u and v: not recognised, they
            pass for either. */
         add("авсԁеһіјкӏмопԛрѕтхуѵԝ", "abcdehijklmonqpstxyvw")
-        add("αεηθικνορτχως", "aenoikvoptxwc")
+        add("αεηικνορτχως", "aenikvoptxwc")
         add("օո", "on")
         add("013457@$", "oleastas")
     }
 
     /* Drawn for an "l", but far more often only a divider. */
     private const val BARS = "|!¦∣│"
+
+    /* what ordinary writing joins two words with */
+    private const val JOINERS = "-‐‑–—'’"
 
     /* "ƥ" is LATIN SMALL LETTER P WITH HOOK, "ɴ" is LATIN LETTER SMALL CAPITAL N */
     private val LATIN_NAME_RE =
@@ -130,8 +133,7 @@ object SiteStamps {
            the middle of it, "nOvel". Not where the name has its own word
            break: anything can stand there in an ordinary sentence. */
         fun brokenWord(from: Int, to: Int, wordBreak: Int = -1) = (from + 1 until to).any {
-            it != wordBreak && (gap(it).isNotEmpty() ||
-                line[starts[it]].isUpperCase() && line[starts[it - 1]].isLowerCase())
+            it != wordBreak && (gap(it).isNotEmpty() || capitalInside(it))
         }
 
         fun oneWord(from: Int, to: Int) = (from + 1 until to).all { gap(it).isEmpty() }
@@ -149,16 +151,28 @@ object SiteStamps {
             return after == line.length || !inWord(line.codePointAt(after))
         }
 
+        /* "p@nda": these two stand for letters */
         private fun inWord(cp: Int) = Character.isLetterOrDigit(cp) || cp == '@'.code || cp == '$'.code
 
-        /* How many things here nobody writes by accident: a letter that is
-           not the one it looks like, a mark or a capital inside a word. */
+        /* How many things here nobody writes by accident: a letter from
+           another alphabet or a digit standing in for one, a mark or a capital
+           inside a word. An accent is not one, Vietnamese is full of them.
+           Nor is a bar or "!", nor a dash or apostrophe: "the novel—fire!" */
         fun disguises(from: Int, to: Int) = (from until to).count {
-            lookalike(it, it + 1) || it > from && (
-                gap(it).let { g -> g.isNotEmpty() && g.none(Char::isWhitespace) } ||
-                    gap(it).isEmpty() && brokenWord(it - 1, it + 1)
-                )
+            isStandIn(it) || it > from && (isMark(gap(it)) || capitalInside(it))
         }
+
+        private fun isStandIn(k: Int): Boolean {
+            val c = line[starts[k]]
+            val base = Normalizer.normalize(c.toString(), Normalizer.Form.NFD)[0].lowercaseChar()
+            return base !in 'a'..'z' && base != 'đ' && c !in BARS
+        }
+
+        private fun isMark(gap: String) =
+            gap.any { it !in JOINERS } && gap.none(Char::isWhitespace)
+
+        private fun capitalInside(k: Int) =
+            gap(k).isEmpty() && line[starts[k]].isUpperCase() && line[starts[k - 1]].isLowerCase()
     }
 
     private fun plainLetter(cp: Int): Char? {
@@ -274,10 +288,7 @@ object SiteStamps {
         if (p.oneWord(name.first, nameEnd) || p.lookalike(name.first, nameEnd) ||
             p.brokenWord(name.first, nameEnd, name.first + wordBreak)
         ) {
-            /* "…pandanovel. Net profit": of the endings, only this one is
-               also a word, so after a space it is left alone */
-            return tld == null || tldDisguised || p.text.substring(tld) != "net" ||
-                p.gap(tld.first).none(Char::isWhitespace)
+            return tld == null || tldDisguised || !isWordNet(p, tld)
         }
         /* two ordinary words, so only the ending can give them away */
         return tld != null && (tldDisguised || p.gap(tld.first) in setOf("", ".", "·"))
@@ -298,7 +309,7 @@ object SiteStamps {
             if (!p.startsWord(from)) continue
             for (shape in SHAPES) for ((nameEnd, edits) in nameEnds(p, from, shape.letters)) {
                 val tld = TLD_HERE_RE.matchAt(p.text, nameEnd)?.range
-                if (tld != null && isTldAfterName(p, tld) && p.endsWord(tld.last + 1) &&
+                if (tld != null && p.anyKnown(tld) && !isWordNet(p, tld) && p.endsWord(tld.last + 1) &&
                     p.disguises(from, tld.last + 1) >= 2
                 ) {
                     found.add(Misspelling(p.start(from) until p.end(tld.last), edits, address = true))
@@ -313,8 +324,10 @@ object SiteStamps {
         ).map { it.range }
     }
 
-    private fun isTldAfterName(p: Plain, tld: IntRange): Boolean =
-        p.anyKnown(tld) && (p.text.substring(tld) != "net" || p.gap(tld.first).none(Char::isWhitespace))
+    /* "…pandanovel. Net profit": of the endings, only this one is also a
+       word, so after a space it is left alone */
+    private fun isWordNet(p: Plain, tld: IntRange): Boolean =
+        p.text.substring(tld) == "net" && p.gap(tld.first).any(Char::isWhitespace)
 
     private const val MAX_EDITS = 2
 

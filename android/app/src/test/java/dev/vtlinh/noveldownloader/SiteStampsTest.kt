@@ -101,7 +101,7 @@ class SiteStampsTest {
     fun `a misspelled name goes when it is disguised as well`() {
         assertEquals("plunge into chaos.”", SiteStamps.strip("plunge into chaos.”ραпdαs `noνɐ| сom"))
         assertEquals("Only an idiot would say no to him.", SiteStamps.strip("Only an idiot would say no to him.\nƥαṇdαs ηθνε|·ƈθm"))
-        for (stamp in listOf("pαndαs n0vel", "p@nd n0vel.com", "pan,da a-n0vell,c-o-m", "nоvеls f1re.nеt")) {
+        for (stamp in listOf("pαndαs n0vel", "p@nd n0vel.com", "p@ndanove|", "pan,da a-n0vell,c-o-m", "nоvеls f1re.nеt")) {
             assertEquals(stamp, "He saw a man. Tom hid.", SiteStamps.strip("He saw a man. $stamp Tom hid."))
         }
     }
@@ -148,6 +148,10 @@ class SiteStampsTest {
         unchanged("Two panda-novels, coming soon")
         unchanged("The novel’s fire came—next, the novel’s text.")
         unchanged("Cuốn novel, nếu có cơm thì đọc.")
+        unchanged("Ngồi bên bàn đá, nó về lo cơm nước.")
+        unchanged("Phần đã nó về lo cơm. Pan đà nó vẽ lên cơm.")
+        unchanged("Hey! Novel—fire! Tom ran. “Novel-next!” The novel—next! He laughed.")
+        unchanged("It was a panda-novel’s plot. She shut the novel’s—next to it lay a pen.")
         unchanged("Pandas, no veal. Com-pletely wrong!")
         unchanged("Selling the novel. Net profit: 100")
         unchanged("I posted it on Webnovel.com (chapter 12) in 2019.")
