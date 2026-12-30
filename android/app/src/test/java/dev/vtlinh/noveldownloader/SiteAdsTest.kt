@@ -59,18 +59,40 @@ class SiteAdsTest {
             "‘It’s late. Visit webnovel.com. Good night.’",
             "'Hi. Visit novelhall.com.' She hid.",
             "「You should read it on webnovel.com」 she said.",
+            "「It is late. Visit webnovel.com. Good night.」",
         )) unchanged(line)
+    }
+
+    @Test
+    fun `a sentence that goes on after the address is never cut in two`() {
+        for (line in listOf(
+            "Visit novelbin.net and then go home.",
+            "Visit novelbin.net for more, and enjoy it.",
+            "You should try novelhub.com for reading today, she said.",
+            "Enjoy the novel at novelhub.com while it lasts, she said.",
+            "Look at novelhub.com in the window, said the clerk.",
+            "The newest novels at novelnest.com were sold out.",
+            "This novel is published on novelnest.com by the author's friend.",
+            "Source novelties.co is a shop in the village.",
+        )) unchanged(line)
+    }
+
+    @Test
+    fun `an advert after speech that has ended goes`() {
+        assertEquals("「Hi.」 He ran.", SiteStamps.strip("「Hi.」 He ran. Visit novelhall.com."))
+        assertEquals("He ran.", SiteStamps.strip("He ran. Read Tiên Hiệp at novelhall.com."))
     }
 
     @Test
     fun `an advert glued to the next sentence takes nothing of it`() {
         assertEquals("She hid.", SiteStamps.strip("I think you should take a look at readnovelfull.me.She hid."))
         assertEquals("He ran away.", SiteStamps.strip("Visit novelbin.net for more.He ran away."))
+        assertEquals("He ran away.", SiteStamps.strip("Read the latest chapters at https://www.lightnovelworld.com/novel/x-12.He ran away."))
     }
 
     @Test
     fun `a very long line is no trouble`() {
-        for (piece in listOf("a.", "novel", "x novelbin.com ", "read a b c d e f g ", "Tom ran. Visit novelbin.com now. ")) {
+        for (piece in listOf("a.", "novel", "x novelbin.com ", "read a b c d e f g ", "Tom ran. Visit novelbin.com now. ", "Tom ran. Visit novelbin.com. ")) {
             val line = piece.repeat(60_000 / piece.length)
             val start = System.nanoTime()
             SiteAds.inLine(line)

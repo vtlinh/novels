@@ -12,14 +12,17 @@ package dev.vtlinh.noveldownloader
    ranked first on Webnovel.com." stay. So does anything a character says. */
 internal object SiteAds {
 
+    /* a real capital, though the patterns below ignore case */
+    private const val CAPITAL = "(?-i:[A-Z])"
+
     /* Lengths are bounded, a line can be a whole chapter. "novel" alone is a
        word with the next sentence stuck to it: "the novel.Me, I…" */
     private const val ADDRESS =
         "(?:https?://)?(?!novels?\\.)[a-z0-9.-]{0,60}novel[a-z0-9-]{0,40}" +
             "\\.(?:com|net|org|me|info|co|io|cc|vip|xyz|online|site|app|top|live|club|pro|world)" +
-            "(?![a-z0-9-])(?:/[^\\s“”\"]{0,200}[^\\s“”\".,!?])?"
+            "(?![a-z0-9-])(?:/(?:(?!\\.$CAPITAL)[^\\s“”\"]){0,200}[^\\s“”\".,!?])?"
 
-    private const val WORDS = "(?:[\\w’'-]{1,30} +){0,8}?"
+    private const val WORDS = "(?:[\\p{L}\\p{M}\\p{N}’'-]{1,30} +){0,8}?"
 
     private val OPENINGS = listOf(
         "(?:(?:i|we) think +)?you +(?:should|can|could|may|might|must) +(?:also +|now +)?GO_TO",
@@ -38,9 +41,11 @@ internal object SiteAds {
     private const val PURPOSE = "(?: +(?:for|to) +[^.,;:!?“”\"]{1,80})?"
 
     /* From where a sentence starts, which can be straight after the last one,
-       "…him.”I think…", to where it ends, not inside a closing quote. */
+       "…him.”I think…", to its own full stop or the end of the line. One that
+       goes on after the address ("… novelhub.com while it lasts, she said.")
+       is left alone, never cut in two. */
     private val AD_RE = Regex(
-        "(?:^|(?<=[.!?…”\"’)\\]]))\\s*($OPENINGS +$ADDRESS$PURPOSE *[.!?…]*)(?=\\s|$|[“\"A-Z])(?!\\s*[”’」』'\"])",
+        "(?:^|(?<=[.!?…”\"’)\\]]))\\s*($OPENINGS +$ADDRESS$PURPOSE(?: *[.!?…]+(?=\\s|$|[“\"]|$CAPITAL)| *$))(?!\\s*[”’」』'\"])",
         RegexOption.IGNORE_CASE,
     )
 
@@ -60,9 +65,11 @@ internal object SiteAds {
        with the sign an apostrophe is written with, so one that opened at all
        counts. */
     private fun isSpeech(before: String): Boolean =
-        before.count { it == '“' } > before.count { it == '”' } ||
+        listOf('“' to '”', '「' to '」', '『' to '』').any { (open, close) ->
+            before.count { it == open } > before.count { it == close }
+        } ||
             before.count { it == '"' } % 2 == 1 ||
-            before.any { it in "‘「『" }
+            '‘' in before
 
     /* The line without the characters nobody sees, which would break up an
        address without a trace on the page, and where each one left stood. */
