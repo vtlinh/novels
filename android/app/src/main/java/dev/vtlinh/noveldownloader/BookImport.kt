@@ -67,7 +67,7 @@ object BookImport {
         try {
             writeChapters(ctx, tree, dirId, folder, slug, dirName, book, onProgress)
         } catch (e: Exception) {
-            try { DocumentsContract.deleteDocument(cr, made) } catch (ex: Exception) {}
+            Saf.delete(cr, made)
             try { store.setChapterOrder(folder, slug, emptyList()) } catch (ex: Exception) {}
             try { store.clear(folder, slug) } catch (ex: Exception) {}
             try { store.removeNovel(folder, slug) } catch (ex: Exception) {}
@@ -96,7 +96,7 @@ object BookImport {
             onProgress("Saving ${i + 1} of ${book.chapters.size}…")
             val file = ImportedBook.chapterFileName(i, ch.title)
             val body = ch.text.ifBlank { ch.title.ifBlank { " " } }
-            DocumentFiles.writeText(cr, parent, file, body, compress)
+            Zips.writeText(cr, parent, file, body, compress)
             names.add(file)
             if (ch.images.isNotEmpty()) {
                 ChapterImages.saveImported(

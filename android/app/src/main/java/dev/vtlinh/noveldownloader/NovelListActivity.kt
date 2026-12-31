@@ -6,7 +6,6 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.DocumentsContract
 import android.view.View
 import android.widget.Button
 import android.widget.Toast
@@ -54,7 +53,7 @@ class NovelListActivity : AppCompatActivity() {
         private const val STATE_READ_TAB = "libraryShowRead"
     }
 
-    private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+    private val prefs by lazy { appPrefs }
     private val store by lazy { DownloadStore.of(this) }
     private var folderKey: String? = null
     private var showingRead = false
@@ -108,7 +107,7 @@ class NovelListActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_novels)
-        folderKey = prefs.getString("tree", null)
+        folderKey = prefs.libraryFolder
         findViewById<Button>(R.id.addBtn).setOnClickListener { addBook() }
         findViewById<Button>(R.id.checkBtn).setOnClickListener { checkStatuses() }
         showingRead = savedInstanceState?.getBoolean(STATE_READ_TAB)
@@ -290,7 +289,7 @@ class NovelListActivity : AppCompatActivity() {
             Garbage.confirmRedownload(this, prefs, slugKey) { startShareDownload(url) }
             return
         }
-        val tree = prefs.getString("tree", null)
+        val tree = prefs.libraryFolder
         if (tree == null) {
             pendingShareUrl = url
             pickFolder.launch(null)
@@ -314,7 +313,7 @@ class NovelListActivity : AppCompatActivity() {
            still listed the OLD folder's novels and, worse, handed the old tree
            to the service — so chapters downloaded into the folder the user had
            just stopped using. */
-        folderKey = prefs.getString("tree", null)
+        folderKey = prefs.libraryFolder
         render()
     }
 
@@ -493,7 +492,7 @@ class NovelListActivity : AppCompatActivity() {
         fun children(docId: String) = Saf.children(contentResolver, treeUri, docId, includeSize = false)
 
         val dirs = try {
-            children(DocumentsContract.getTreeDocumentId(treeUri))
+            children(Saf.rootId(treeUri))
                 .filter { it.isDir }.associate { it.name to it.docId }   // name -> docId
         } catch (e: Exception) {
             /* don't mark scanned — retry next open once access is back */
@@ -1118,7 +1117,7 @@ class NovelListActivity : AppCompatActivity() {
                     store.dirNameOrGuess(folder, slug, row.rec.title)
                 } catch (e: Exception) { Extractor.folderName(row.rec.title.ifEmpty { slug }, slug) }
                 val kids = Saf.children(
-                    contentResolver, treeUri, DocumentsContract.getTreeDocumentId(treeUri), includeSize = false,
+                    contentResolver, treeUri, Saf.rootId(treeUri), includeSize = false,
                 )
                 /* The recorded name first — it is the only one that can be
                    trusted when two novels' titles sanitise alike. The slug
@@ -1130,11 +1129,7 @@ class NovelListActivity : AppCompatActivity() {
                 val dir = kids.firstOrNull { it.isDir && it.name == dirName }
                     ?: kids.firstOrNull { it.isDir && slugify(it.name) == slug }
                 if (dir != null) {
-                    /* a refusal is REPORTED, not thrown */
-                    deleted = DocumentsContract.deleteDocument(
-                        contentResolver,
-                        DocumentsContract.buildDocumentUriUsingTree(treeUri, dir.docId),
-                    )
+                    deleted = Saf.delete(contentResolver, treeUri, dir.docId)
                 } else if (row.local > 0 && filesStillThere(treeUri, folder, slug)) {
                     /* Not found by name, but its chapters still open — so the
                        folder is out there under a name we don't know (renamed
@@ -1301,24 +1296,7 @@ class NovelListActivity : AppCompatActivity() {
         val btn = findViewById<Button>(R.id.checkBtn)
         val status = findViewById<TextView>(R.id.statusText)
         btn.isEnabled = false
-        /* Check status discarded everything the engine had to say. Its notes
-           — which listed links carry no chapter number, and so can never be
-           downloaded — go to Logs. */
-        val engine = DownloadEngine(
-            this,
-            { line -> DownloadService.appendLog(line) },
-            {},
-            { _, _ -> },
-        )
         lifecycleScope.launch {
-            /* Skip only a novel that is genuinely done — the site has
-               finished it AND every chapter is here. The stored flag alone
-               isn't that: it can be set on a novel still missing chapters,
-               which is precisely the novel a check should look at. Same test
-               the rows use to decide between a Complete tag and a Download
-               button, so what the list offers and what a check visits agree.
-               A novel whose chapter order was never indexed is checked once
-               more regardless, so the reader gets its ordering. */
             /* Guarded, and released in a finally. rows() and
                chapterOrderCount both hit the database, and this is a bare
                launch with no handler — a locked or full database took the
@@ -1327,19 +1305,8 @@ class NovelListActivity : AppCompatActivity() {
                reads that decide WHAT to visit were left exposed, as was the
                button, which stayed dead until the screen was recreated. */
             val targets = try { withContext(Dispatchers.IO) {
-                rows().filter {
-                    val done = LibraryRow.settled(it.rec.complete, it.rec.total, it.local)
-                    /* A check renames and dedupes. Running that over a novel
-                       the service is downloading right now means two passes
-                       moving the same files: the download writes a chapter,
-                       the check renames it out from under the write, and the
-                       counts they each save contradict each other. Leave a
-                       busy novel to its download — it renames on the way out
-                       anyway. */
-                    !ImportedBook.fromFile(it.rec.url) &&
-                        !DownloadService.isBusy(Ownership.normKey(it.rec.slug)) &&
-                        (!done || store.chapterOrderCount(folder, it.rec.slug) == 0)
-                }.map { NovelCheck.Target(it.rec, it.display, it.local) }
+                rows().filter { NovelCheck.due(store, folder, it.rec, it.local) }
+                    .map { NovelCheck.Target(it.rec, it.display, it.local) }
             } } catch (e: Exception) {
                 status.text = "Couldn't read the library — ${e.message}"
                 btn.isEnabled = true
@@ -1353,7 +1320,7 @@ class NovelListActivity : AppCompatActivity() {
             status.text = "Checking…"
             DownloadService.appendLog("Checking ${targets.size} novel(s).")
             val result = NovelCheck.sweep(
-                this@NovelListActivity, engine, store, folder, targets,
+                this@NovelListActivity, NovelCheck.engine(this@NovelListActivity), store, folder, targets,
             ) { n, total ->
                 DownloadService.appendLog("Checking… $n/$total")
             }
@@ -1364,17 +1331,7 @@ class NovelListActivity : AppCompatActivity() {
             btn.isEnabled = true
             /* through render, not before it — render overwrites the status
                twice in the same turn, so a message set here was never seen */
-            val summary =
-                "Status checked (${result.asked} novel(s))." + when {
-                    result.fetchUrls.isEmpty() -> ""
-                    result.started == result.fetchUrls.size ->
-                        " Downloading ${result.started} with missing chapters."
-                    /* from the background the service start is refused — say
-                       so rather than reporting downloads that never began */
-                    else ->
-                        " ${result.started} of ${result.fetchUrls.size} downloads started" +
-                            " — the rest were refused; open the app and check again."
-                }
+            val summary = "Status checked (${result.asked} novel(s))." + result.downloads()
             DownloadService.appendLog(summary)
             render(summary)
         }
@@ -1402,7 +1359,6 @@ class NovelListActivity : AppCompatActivity() {
         }
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 }
 
 /* Circle drawn in place of a no-break space after the novel's name, so the

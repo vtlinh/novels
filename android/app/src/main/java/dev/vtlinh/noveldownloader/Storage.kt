@@ -2,8 +2,8 @@ package dev.vtlinh.noveldownloader
 
 /* How much of the download folder is novels. The tree can be a folder the
    user also keeps other things in, so this is not "size of the tree": it
-   walks each immediate subdirectory, counts chapter files (loose, gzipped,
-   in-progress, translations, and chapter scenes), and ignores everything else.
+   counts each novel's chapter files (loose, gzipped, in-progress,
+   translations, and chapter scenes), and ignores everything else.
 
    SAF cannot be faked off-device, so the walk arrives as lists — the same
    shape Folder uses. Both a loose chapter and its .gz occupy space until
@@ -26,8 +26,6 @@ object Storage {
         return Scenes.isSceneFile(name)
     }
 
-    fun ofScenes(items: List<Folder.Item>): Total = of(items, ::isSceneStored)
-
     /* One directory listing — files only. Directory sizes are ignored even
        when the provider reports them: they are not a chapter, and some
        providers fill them with a recursive sum we must not double-count. */
@@ -43,26 +41,14 @@ object Storage {
         return Total(bytes, files, unknown)
     }
 
-    fun total(
-        root: List<Folder.Item>,
+    /* A novel's folder: its chapters, their translations and their pictures. */
+    fun ofNovel(
+        kids: List<Folder.Item>,
         childrenOf: (String) -> List<Folder.Item>,
     ): Total {
-        var acc = Total(0L, 0, 0)
-        for (dir in root) {
-            if (!dir.isDir) continue
-            /* pasted documents live here; they are not a novel, even when a
-               file happens to be named like a chapter. Android's Documents
-               folder is skipped too — it is reserved so a novel does not
-               land there, and it is not a novel. */
-            if (Documents.isReservedDir(dir.name)) continue
-            val kids = childrenOf(dir.ref)
-            acc += of(kids)
-            val translated = kids.firstOrNull { it.isDir && it.name == "translated" }
-            if (translated != null) acc += of(childrenOf(translated.ref))
-            val scenes = kids.firstOrNull { it.isDir && it.name == Scenes.DIR }
-            if (scenes != null) acc += ofScenes(childrenOf(scenes.ref))
-        }
-        return acc
+        fun inside(name: String) = kids.firstOrNull { it.isDir && it.name == name }
+            ?.let { childrenOf(it.ref) } ?: emptyList()
+        return of(kids) + of(inside(Translations.DIR)) + of(inside(Scenes.DIR), ::isSceneStored)
     }
 
     fun label(t: Total): String {

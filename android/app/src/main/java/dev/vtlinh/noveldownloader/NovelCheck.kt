@@ -200,7 +200,35 @@ object NovelCheck {
         val asked: Int,
         val fetchUrls: List<String>,
         val started: Int,
-    )
+    ) {
+        /* What came of the downloads, to follow the sentence that says the
+           check is over. From the background a service start is refused, and
+           saying so beats reporting downloads that never began. */
+        fun downloads(): String = when {
+            fetchUrls.isEmpty() -> ""
+            started == fetchUrls.size -> " Downloading $started with missing chapters."
+            else -> " $started of ${fetchUrls.size} downloads started" +
+                " — the rest were refused; open the app and check again."
+        }
+    }
+
+    /* An engine for checking only: what it has to say goes to Logs, such as
+       which listed links carry no chapter number and can never be
+       downloaded. */
+    fun engine(context: Context) = DownloadEngine(context, DownloadService::appendLog, {}, { _, _ -> })
+
+    /* Whether a sweep should visit this novel. Skips only one that is
+       genuinely done: the site has finished it AND every chapter is here.
+       The stored flag alone isn't that, since it can be set on a novel still
+       missing chapters. One whose chapter order was never indexed is visited
+       regardless, so the reader gets its ordering.
+
+       A busy novel is left to its download: a check renames and dedupes, and
+       two passes would be moving the same files. */
+    fun due(store: DownloadStore, folder: String, rec: NovelRec, local: Int): Boolean =
+        !ImportedBook.fromFile(rec.url) &&
+            !DownloadService.isBusy(Ownership.normKey(rec.slug)) &&
+            (!LibraryRow.settled(rec.complete, rec.total, local) || store.chapterOrderCount(folder, rec.slug) == 0)
 
     /* Visit every target, up to three at a time, and queue a download for
        each novel whose setting says to fetch what is missing — the moment
@@ -298,8 +326,8 @@ object NovelCheck {
        to background the app during is exactly when this fires — the screen
        then said "downloading" over a download that never began. */
     fun startDownload(context: Context, url: String): Boolean {
-        val p = context.getSharedPreferences("app", Context.MODE_PRIVATE)
-        val tree = p.getString("tree", null) ?: return false
+        val p = context.appPrefs
+        val tree = p.libraryFolder ?: return false
         return try {
             DownloadService.request(
                 context,

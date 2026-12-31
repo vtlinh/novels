@@ -23,26 +23,26 @@ object StatusAutoCheck {
 
     /* 0 = never; 1..7 = minimum days since the last auto sweep. */
     fun days(context: Context): Int =
-        prefs(context).getInt(DAYS_KEY, 0).coerceIn(0, 7)
+        context.appPrefs.getInt(DAYS_KEY, 0).coerceIn(0, 7)
 
     fun setDays(context: Context, days: Int) {
-        prefs(context).edit().putInt(DAYS_KEY, days.coerceIn(0, 7)).apply()
+        context.appPrefs.edit().putInt(DAYS_KEY, days.coerceIn(0, 7)).apply()
     }
 
     /* "Download new chapters of every novel" — on, a check fetches whatever
        it finds missing in ANY novel, as if each had its own auto-download
        ticked; off, only the novels that do. */
     fun downloadAll(context: Context): Boolean =
-        prefs(context).getBoolean(DOWNLOAD_ALL_KEY, false)
+        context.appPrefs.getBoolean(DOWNLOAD_ALL_KEY, false)
 
     fun setDownloadAll(context: Context, on: Boolean) {
-        prefs(context).edit().putBoolean(DOWNLOAD_ALL_KEY, on).apply()
+        context.appPrefs.edit().putBoolean(DOWNLOAD_ALL_KEY, on).apply()
     }
 
     /* Remember that a status sweep just ran (manual or automatic), so the
        next foreground auto-check waits the configured minimum days. */
     fun markChecked(context: Context) {
-        prefs(context).edit().putLong(LAST_KEY, System.currentTimeMillis()).apply()
+        context.appPrefs.edit().putLong(LAST_KEY, System.currentTimeMillis()).apply()
     }
 
     /* Runs whenever the app is brought to the foreground. Skips when the
@@ -51,8 +51,8 @@ object StatusAutoCheck {
     fun autoCheck(context: Context, scope: kotlinx.coroutines.CoroutineScope) {
         val days = days(context)
         if (days <= 0) return
-        val prefs = prefs(context)
-        val folder = prefs.getString("tree", null) ?: return
+        val prefs = context.appPrefs
+        val folder = prefs.libraryFolder ?: return
         val now = System.currentTimeMillis()
         val last = prefs.getLong(LAST_KEY, 0L)
         if (last > 0L && now - last < days * DAY_MS) return
@@ -73,12 +73,6 @@ object StatusAutoCheck {
 
     private suspend fun runSweep(context: Context, folder: String) {
         val store = DownloadStore.of(context)
-        val engine = DownloadEngine(
-            context,
-            { line -> DownloadService.appendLog(line) },
-            {},
-            { _, _ -> },
-        )
         val targets = withContext(Dispatchers.IO) {
             try {
                 targets(context, store, folder)
@@ -93,38 +87,26 @@ object StatusAutoCheck {
         DownloadService.appendLog(
             "Automatic status check — ${targets.size} novel(s).",
         )
-        val result = NovelCheck.sweep(context, engine, store, folder, targets)
+        val result = NovelCheck.sweep(context, NovelCheck.engine(context), store, folder, targets)
         DownloadService.appendLog(
-            "Automatic status check finished (${result.asked} novel(s))." + when {
-                result.fetchUrls.isEmpty() -> ""
-                result.started == result.fetchUrls.size ->
-                    " Downloading ${result.started} with missing chapters."
-                else ->
-                    " ${result.started} of ${result.fetchUrls.size} downloads started" +
-                        " — the rest were refused; open the app and check again."
-            },
+            "Automatic status check finished (${result.asked} novel(s))." + result.downloads(),
         )
     }
 
-    /* Same filters the Library's Check button applies: skip busy downloads
-       and novels that are complete, fully on disk, and already indexed.
-       Garbage-marked novels stay out. Built from the registry only — the
+    /* The novels the Library's Check button would visit. Garbage-marked
+       novels stay out. Built from the registry only — the
        Library's one-time folder scan still belongs to that screen. */
     private fun targets(
         context: Context,
         store: DownloadStore,
         folder: String,
     ): List<NovelCheck.Target> {
-        val garbage = Garbage.all(prefs(context))
+        val garbage = Garbage.all(context.appPrefs)
         val out = ArrayList<NovelCheck.Target>()
         for (rec in store.novels(folder)) {
-            val key = Ownership.normKey(rec.slug)
-            if (key in garbage) continue
-            if (ImportedBook.fromFile(rec.url)) continue
-            if (DownloadService.isBusy(key)) continue
+            if (Ownership.normKey(rec.slug) in garbage) continue
             val local = NovelCheck.localCount(store, folder, rec)
-            val done = LibraryRow.settled(rec.complete, rec.total, local)
-            if (done && store.chapterOrderCount(folder, rec.slug) > 0) continue
+            if (!NovelCheck.due(store, folder, rec, local)) continue
             val display = Extractor.stripAuthor(
                 store.getTitle(folder, rec.slug) ?: rec.title.ifEmpty { rec.slug },
                 rec.author,
@@ -133,7 +115,4 @@ object StatusAutoCheck {
         }
         return out
     }
-
-    private fun prefs(context: Context) =
-        context.getSharedPreferences("app", Context.MODE_PRIVATE)
 }

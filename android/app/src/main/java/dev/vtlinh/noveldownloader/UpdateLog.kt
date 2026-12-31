@@ -45,7 +45,7 @@ object UpdateLog {
        call: the whole log goes every time, so nothing is missed. */
     fun send(context: Context) {
         try {
-            val prefs = context.getSharedPreferences("app", Context.MODE_PRIVATE)
+            val prefs = context.appPrefs
             val (lines, stamp) = snapshot(context)
             if (lines.isEmpty() || prefs.getLong(SENT_KEY, 0L) == stamp) return
             val request = Request.Builder()
@@ -68,7 +68,7 @@ object UpdateLog {
     /* made up on this phone, only to keep its log apart from another's */
     @Synchronized
     private fun deviceId(context: Context): String {
-        val prefs = context.getSharedPreferences("app", Context.MODE_PRIVATE)
+        val prefs = context.appPrefs
         prefs.getString(DEVICE_KEY, null)?.let { return it }
         val id = UUID.randomUUID().toString().replace("-", "")
         prefs.edit().putString(DEVICE_KEY, id).apply()

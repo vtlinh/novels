@@ -115,12 +115,14 @@ class DownloadStore private constructor(context: Context) :
 
     /* Same file the activities use, so a growth stamp written here is the
        one the Library reads. */
-    private val prefs = context.applicationContext.getSharedPreferences("app", Context.MODE_PRIVATE)
+    private val prefs = context.applicationContext.appPrefs
 
     companion object {
         private const val RETAIN_MS = 29L * 24 * 60 * 60 * 1000   // Anthropic keeps batch results 29 days
 
         private const val NOVEL = "folder=? AND slug=?"
+        private const val CHAPTER = "$NOVEL AND filename=?"
+        private const val PICTURE = "$NOVEL AND chapter=?"   // in PICTURE_TABLES
 
         /* What a chapter has besides its own row, keyed by (folder, slug,
            chapter) — so it has to move and go when the chapter does. */
@@ -205,6 +207,9 @@ class DownloadStore private constructor(context: Context) :
 
     private fun updateNovel(folder: String, slug: String, set: String, vararg args: Any?) =
         exec("UPDATE novels SET $set WHERE $NOVEL", *args, folder, slug)
+
+    private fun updateChapter(folder: String, slug: String, chapter: String, set: String, vararg args: Any?) =
+        exec("UPDATE chapters SET $set WHERE $CHAPTER", *args, folder, slug, chapter)
 
     private fun insertNovelIfMissing(folder: String, slug: String, url: String, title: String, started: Long) =
         exec(
@@ -670,44 +675,33 @@ class DownloadStore private constructor(context: Context) :
         threadTs: String,
         startedAt: Long,
     ) {
-        writableDatabase.execSQL(
+        exec(
             "INSERT OR REPLACE INTO chapter_image_req(" +
                 "folder,slug,chapter,hash,thread_ts,started_at) VALUES(?,?,?,?,?,?)",
-            arrayOf(folder, slug, chapter, hash, threadTs, startedAt),
+            folder, slug, chapter, hash, threadTs, startedAt,
         )
         if (threadTs.isNotEmpty()) setChapterSlack(folder, slug, chapter, threadTs)
     }
 
-    fun markImageReqLooked(folder: String, slug: String, chapter: String) {
-        writableDatabase.execSQL(
-            "UPDATE chapter_image_req SET looked=1 WHERE folder=? AND slug=? AND chapter=?",
-            arrayOf(folder, slug, chapter),
-        )
-    }
+    fun markImageReqLooked(folder: String, slug: String, chapter: String) =
+        exec("UPDATE chapter_image_req SET looked=1 WHERE $PICTURE", folder, slug, chapter)
 
-    fun imageReqs(folder: String, slug: String, chapter: String): List<ChapterImageReq> {
-        val out = ArrayList<ChapterImageReq>()
-        readableDatabase.query(
+    private fun imageReq(c: Cursor) = ChapterImageReq(
+        c.getString(0) ?: "",
+        c.getString(1) ?: "",
+        c.getString(2) ?: "",
+        c.getString(3) ?: "",
+        c.getString(4) ?: "",
+        c.getLong(5),
+        c.getInt(6) != 0,
+    )
+
+    fun imageReqs(folder: String, slug: String, chapter: String): List<ChapterImageReq> =
+        rows(
             "chapter_image_req",
-            arrayOf("hash", "thread_ts", "started_at", "looked"),
-            "folder=? AND slug=? AND chapter=?",
-            arrayOf(folder, slug, chapter),
-            null, null, "started_at ASC",
-        ).use { c ->
-            while (c.moveToNext()) {
-                out.add(
-                    ChapterImageReq(
-                        folder, slug, chapter,
-                        c.getString(0) ?: "",
-                        c.getString(1) ?: "",
-                        c.getLong(2),
-                        c.getInt(3) != 0,
-                    ),
-                )
-            }
-        }
-        return out
-    }
+            arrayOf("folder", "slug", "chapter", "hash", "thread_ts", "started_at", "looked"),
+            PICTURE, arrayOf(folder, slug, chapter), "started_at", ::imageReq,
+        )
 
     /* Chapters that still have a Slack thread and no saved image. */
     fun waitingImageReqs(): List<ChapterImageReq> {
@@ -718,95 +712,54 @@ class DownloadStore private constructor(context: Context) :
                 "ON c.folder=r.folder AND c.slug=r.slug AND c.filename=r.chapter " +
                 "WHERE (c.image IS NULL OR c.image='') AND r.looked=0",
             null,
-        ).use { c ->
-            while (c.moveToNext()) {
-                out.add(
-                    ChapterImageReq(
-                        c.getString(0) ?: "",
-                        c.getString(1) ?: "",
-                        c.getString(2) ?: "",
-                        c.getString(3) ?: "",
-                        c.getString(4) ?: "",
-                        c.getLong(5),
-                        c.getInt(6) != 0,
-                    ),
-                )
-            }
-        }
+        ).use { c -> while (c.moveToNext()) out.add(imageReq(c)) }
         return out
     }
 
-    private fun ensureChapterRow(folder: String, slug: String, chapter: String) {
-        writableDatabase.execSQL(
-            "INSERT OR IGNORE INTO chapters(folder,slug,filename,uri) VALUES(?,?,?,'')",
-            arrayOf(folder, slug, chapter),
-        )
-    }
+    private fun ensureChapterRow(folder: String, slug: String, chapter: String) =
+        exec("INSERT OR IGNORE INTO chapters(folder,slug,filename,uri) VALUES(?,?,?,'')", folder, slug, chapter)
 
     fun setChapterSlack(folder: String, slug: String, chapter: String, threadTs: String) {
         if (threadTs.isEmpty()) return
         ensureChapterRow(folder, slug, chapter)
-        writableDatabase.execSQL(
-            "UPDATE chapters SET slack_thread=? WHERE folder=? AND slug=? AND filename=?",
-            arrayOf(threadTs, folder, slug, chapter),
-        )
+        updateChapter(folder, slug, chapter, "slack_thread=?", threadTs)
     }
 
-    fun chapterSlack(folder: String, slug: String, chapter: String): String {
-        readableDatabase.query(
-            "chapters", arrayOf("slack_thread"),
-            "folder=? AND slug=? AND filename=?",
-            arrayOf(folder, slug, chapter),
-            null, null, null,
-        ).use { c ->
-            if (!c.moveToFirst()) return ""
-            return c.getString(0).orEmpty()
-        }
-    }
+    fun chapterSlack(folder: String, slug: String, chapter: String): String =
+        text("chapters", "slack_thread", CHAPTER, folder, slug, chapter).orEmpty()
 
     fun clearChapterSlack(folder: String, slug: String, chapter: String) {
-        writableDatabase.execSQL(
-            "UPDATE chapters SET slack_thread='' WHERE folder=? AND slug=? AND filename=?",
-            arrayOf(folder, slug, chapter),
-        )
-        writableDatabase.delete(
-            "chapter_image_req",
-            "folder=? AND slug=? AND chapter=?",
-            arrayOf(folder, slug, chapter),
-        )
+        updateChapter(folder, slug, chapter, "slack_thread=''")
+        writableDatabase.delete("chapter_image_req", PICTURE, arrayOf(folder, slug, chapter))
     }
 
+    /* What a saved picture settles: the chapter row points at it, and the
+       request and Slack thread it came from are dropped — the file is the
+       record, and we must not list Slack for it. */
+    private fun pointAt(folder: String, slug: String, chapter: String, image: String, alt: String) {
+        updateChapter(folder, slug, chapter, "image=?, image_alt=?, slack_thread=''", image, alt)
+        writableDatabase.delete("chapter_image_req", PICTURE, arrayOf(folder, slug, chapter))
+    }
+
+    private fun savePicture(folder: String, slug: String, chapter: String, ord: Int, image: String, alt: String) =
+        exec(
+            "INSERT OR REPLACE INTO chapter_picture(folder,slug,chapter,ord,image,alt) VALUES(?,?,?,?,?,?)",
+            folder, slug, chapter, ord, image, alt,
+        )
+
+    /* A blank alt keeps whatever is already stored — keepImage rewrites the
+       image path and must not wipe a caption saved from Slack. */
     fun setChapterImage(
         folder: String,
         slug: String,
         chapter: String,
         image: String,
         alt: String = "",
-    ) {
-        /* A blank alt keeps whatever is already stored — keepImage
-           rewrites the image path and must not wipe a caption saved from
-           Slack. The Slack thread is dropped once the disk path is set:
-           the file is the record, and we must not list Slack for it. */
+    ) = writableDatabase.transaction {
         val kept = alt.trim().ifEmpty { chapterImageAlt(folder, slug, chapter) }
         ensureChapterRow(folder, slug, chapter)
-        writableDatabase.execSQL(
-            "UPDATE chapters SET image=?, image_alt=?, slack_thread='' " +
-                "WHERE folder=? AND slug=? AND filename=?",
-            arrayOf(image, kept, folder, slug, chapter),
-        )
-        writableDatabase.execSQL(
-            "INSERT OR REPLACE INTO chapter_image(folder,slug,chapter,image,alt) VALUES(?,?,?,?,?)",
-            arrayOf(folder, slug, chapter, image, kept),
-        )
-        writableDatabase.execSQL(
-            "INSERT OR REPLACE INTO chapter_picture(folder,slug,chapter,ord,image,alt) VALUES(?,?,?,?,?,?)",
-            arrayOf(folder, slug, chapter, 0, image, kept),
-        )
-        writableDatabase.delete(
-            "chapter_image_req",
-            "folder=? AND slug=? AND chapter=?",
-            arrayOf(folder, slug, chapter),
-        )
+        savePicture(folder, slug, chapter, 0, image, kept)
+        pointAt(folder, slug, chapter, image, kept)
     }
 
     /* Replace every picture on a chapter, in order. The first is also the
@@ -817,198 +770,64 @@ class DownloadStore private constructor(context: Context) :
         slug: String,
         chapter: String,
         images: List<Pair<String, String>>,
-    ) {
-        if (images.isEmpty()) {
-            clearChapterImage(folder, slug, chapter)
-            return
-        }
+    ) = writableDatabase.transaction {
+        updateChapter(folder, slug, chapter, "image='', image_alt=''")
+        delete("chapter_picture", PICTURE, arrayOf(folder, slug, chapter))
+        if (images.isEmpty()) return@transaction
         ensureChapterRow(folder, slug, chapter)
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            db.delete(
-                "chapter_picture",
-                "folder=? AND slug=? AND chapter=?",
-                arrayOf(folder, slug, chapter),
-            )
-            images.forEachIndexed { i, (image, alt) ->
-                db.execSQL(
-                    "INSERT INTO chapter_picture(folder,slug,chapter,ord,image,alt) VALUES(?,?,?,?,?,?)",
-                    arrayOf(folder, slug, chapter, i, image, alt.trim()),
-                )
-            }
-            val first = images.first()
-            val alt = first.second.trim()
-            db.execSQL(
-                "UPDATE chapters SET image=?, image_alt=?, slack_thread='' " +
-                    "WHERE folder=? AND slug=? AND filename=?",
-                arrayOf(first.first, alt, folder, slug, chapter),
-            )
-            db.execSQL(
-                "INSERT OR REPLACE INTO chapter_image(folder,slug,chapter,image,alt) VALUES(?,?,?,?,?)",
-                arrayOf(folder, slug, chapter, first.first, alt),
-            )
-            db.delete(
-                "chapter_image_req",
-                "folder=? AND slug=? AND chapter=?",
-                arrayOf(folder, slug, chapter),
-            )
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
+        images.forEachIndexed { i, (image, alt) -> savePicture(folder, slug, chapter, i, image, alt.trim()) }
+        val (image, alt) = images.first()
+        pointAt(folder, slug, chapter, image, alt.trim())
     }
 
-    fun chapterPictures(folder: String, slug: String, chapter: String): List<ChapterImage> {
-        val out = ArrayList<ChapterImage>()
-        readableDatabase.query(
-            "chapter_picture",
-            arrayOf("image", "alt", "ord"),
-            "folder=? AND slug=? AND chapter=? AND image<>''",
-            arrayOf(folder, slug, chapter),
-            null, null, "ord",
-        ).use { c ->
-            while (c.moveToNext()) {
-                val image = c.getString(0).orEmpty()
-                if (image.isEmpty()) continue
-                out.add(ChapterImage(chapter, image, c.getString(1).orEmpty(), c.getInt(2)))
-            }
+    fun chapterPictures(folder: String, slug: String, chapter: String): List<ChapterImage> =
+        pictures(PICTURE, folder, slug, chapter).ifEmpty {
+            val one = chapterImage(folder, slug, chapter) ?: return emptyList()
+            listOf(ChapterImage(chapter, one, chapterImageAlt(folder, slug, chapter), 0))
         }
-        if (out.isNotEmpty()) return out
-        val one = chapterImage(folder, slug, chapter) ?: return emptyList()
-        return listOf(ChapterImage(chapter, one, chapterImageAlt(folder, slug, chapter), 0))
-    }
 
     fun chapterImages(folder: String, slug: String): List<ChapterImage> {
-        val out = ArrayList<ChapterImage>()
-        val seen = HashSet<String>()
-        readableDatabase.query(
-            "chapter_picture",
-            arrayOf("chapter", "image", "alt", "ord"),
-            "folder=? AND slug=? AND image<>''",
-            arrayOf(folder, slug),
-            null, null, "ord",
-        ).use { c ->
-            while (c.moveToNext()) {
-                val chapter = c.getString(0).orEmpty()
-                val image = c.getString(1).orEmpty()
-                if (chapter.isEmpty() || image.isEmpty()) continue
-                seen.add(chapter)
-                out.add(ChapterImage(chapter, image, c.getString(2).orEmpty(), c.getInt(3)))
-            }
-        }
-        readableDatabase.query(
-            "chapters",
-            arrayOf("filename", "image", "image_alt"),
-            "folder=? AND slug=? AND image<>''",
-            arrayOf(folder, slug),
-            null, null, null,
-        ).use { c ->
-            while (c.moveToNext()) {
-                val chapter = c.getString(0).orEmpty()
-                val image = c.getString(1).orEmpty()
-                if (chapter.isEmpty() || image.isEmpty() || chapter in seen) continue
-                out.add(ChapterImage(chapter, image, c.getString(2).orEmpty(), 0))
-            }
-        }
-        return out
+        val all = pictures(NOVEL, folder, slug)
+        val seen = all.mapTo(HashSet()) { it.chapter }
+        return all + linkedImagesAndAlts(folder, slug)
+            .filterKeys { it !in seen }
+            .map { (chapter, picture) -> ChapterImage(chapter, picture.first, picture.second, 0) }
     }
+
+    private fun pictures(where: String, vararg args: String): List<ChapterImage> =
+        rows(
+            "chapter_picture", arrayOf("chapter", "image", "alt", "ord"),
+            "$where AND image<>''", arrayOf(*args), "ord",
+        ) { ChapterImage(it.getString(0).orEmpty(), it.getString(1), it.getString(2).orEmpty(), it.getInt(3)) }
 
     /* the chapter whose picture is this document, if any */
-    fun chapterWithImage(folder: String, slug: String, image: String): String? {
-        readableDatabase.query(
-            "chapters", arrayOf("filename"),
-            "folder=? AND slug=? AND image=?",
-            arrayOf(folder, slug, image),
-            null, null, null, "1",
-        ).use { c -> if (c.moveToFirst()) return c.getString(0) }
-        readableDatabase.query(
-            "chapter_picture", arrayOf("chapter"),
-            "folder=? AND slug=? AND image=?",
-            arrayOf(folder, slug, image),
-            null, null, null, "1",
-        ).use { c -> return if (c.moveToFirst()) c.getString(0) else null }
-    }
+    fun chapterWithImage(folder: String, slug: String, image: String): String? =
+        text("chapters", "filename", "$NOVEL AND image=?", folder, slug, image)
+            ?: text("chapter_picture", "chapter", "$NOVEL AND image=?", folder, slug, image)
 
-    fun chapterImage(folder: String, slug: String, chapter: String): String? {
-        readableDatabase.query(
-            "chapters", arrayOf("image"),
-            "folder=? AND slug=? AND filename=? AND image<>''",
-            arrayOf(folder, slug, chapter),
-            null, null, null,
-        ).use { c ->
-            if (!c.moveToFirst()) return null
-            return c.getString(0)?.takeIf { it.isNotEmpty() }
-        }
-    }
+    fun chapterImage(folder: String, slug: String, chapter: String): String? =
+        text("chapters", "image", CHAPTER, folder, slug, chapter)?.ifEmpty { null }
 
-    fun chapterImageAlt(folder: String, slug: String, chapter: String): String {
-        readableDatabase.query(
-            "chapters", arrayOf("image_alt"),
-            "folder=? AND slug=? AND filename=?",
-            arrayOf(folder, slug, chapter),
-            null, null, null,
-        ).use { c ->
-            if (!c.moveToFirst()) return ""
-            return c.getString(0).orEmpty()
-        }
-    }
+    fun chapterImageAlt(folder: String, slug: String, chapter: String): String =
+        text("chapters", "image_alt", CHAPTER, folder, slug, chapter).orEmpty()
 
     /* chapterImage and chapterImageAlt for every chapter of a novel
        that has a picture, in one query: chapter file name to
        (image, alt). */
-    fun linkedImagesAndAlts(folder: String, slug: String): Map<String, Pair<String, String>> {
-        val out = HashMap<String, Pair<String, String>>()
-        readableDatabase.query(
+    fun linkedImagesAndAlts(folder: String, slug: String): Map<String, Pair<String, String>> =
+        rows(
             "chapters", arrayOf("filename", "image", "image_alt"),
-            "folder=? AND slug=? AND image<>''",
-            arrayOf(folder, slug),
-            null, null, null,
-        ).use { c ->
-            while (c.moveToNext()) {
-                val chapter = c.getString(0).orEmpty()
-                val image = c.getString(1).orEmpty()
-                if (chapter.isEmpty() || image.isEmpty() || chapter in out) continue
-                out[chapter] = image to c.getString(2).orEmpty()
-            }
-        }
-        return out
-    }
-
-    fun clearChapterImage(folder: String, slug: String, chapter: String) {
-        writableDatabase.execSQL(
-            "UPDATE chapters SET image='', image_alt='' WHERE folder=? AND slug=? AND filename=?",
-            arrayOf(folder, slug, chapter),
-        )
-        writableDatabase.delete(
-            "chapter_image",
-            "folder=? AND slug=? AND chapter=?",
-            arrayOf(folder, slug, chapter),
-        )
-        writableDatabase.delete(
-            "chapter_picture",
-            "folder=? AND slug=? AND chapter=?",
-            arrayOf(folder, slug, chapter),
-        )
-    }
+            "$NOVEL AND image<>''", arrayOf(folder, slug),
+        ) { it.getString(0) to (it.getString(1) to it.getString(2).orEmpty()) }.toMap()
 
     /* Drop one picture from whichever chapter holds it now. By its file,
        not by chapter: a download can move the row to another name. */
-    fun forgetPicture(folder: String, slug: String, image: String) {
-        val db = writableDatabase
-        val picture = arrayOf(folder, slug, image)
-        db.beginTransaction()
-        try {
-            db.execSQL(
-                "UPDATE chapters SET image='', image_alt='' WHERE folder=? AND slug=? AND image=?",
-                picture,
-            )
-            db.delete("chapter_image", "folder=? AND slug=? AND image=?", picture)
-            db.delete("chapter_picture", "folder=? AND slug=? AND image=?", picture)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
+    fun forgetPicture(folder: String, slug: String, image: String) = writableDatabase.transaction {
+        execSQL(
+            "UPDATE chapters SET image='', image_alt='' WHERE $NOVEL AND image=?",
+            arrayOf(folder, slug, image),
+        )
+        delete("chapter_picture", "$NOVEL AND image=?", arrayOf(folder, slug, image))
     }
 
     /* Write every novel-page info field we have. Blank inputs leave the stored
@@ -1301,7 +1120,7 @@ class DownloadStore private constructor(context: Context) :
                 arrayOf(folder, slug, from),
             ).use { it.moveToFirst() }
             if (hasFrom) {
-                delete("chapters", "$NOVEL AND filename=?", arrayOf(folder, slug, to))
+                delete("chapters", CHAPTER, arrayOf(folder, slug, to))
                 execSQL(
                     "UPDATE chapters SET filename=?, uri=? WHERE folder=? AND slug=? AND filename=?",
                     arrayOf(to, uri, folder, slug, from),
@@ -1310,7 +1129,7 @@ class DownloadStore private constructor(context: Context) :
                    Left behind, the background poll saved this chapter's
                    picture onto whichever chapter moved into the old name. */
                 for (table in PICTURE_TABLES) {
-                    delete(table, "$NOVEL AND chapter=?", arrayOf(folder, slug, to))
+                    delete(table, PICTURE, arrayOf(folder, slug, to))
                     execSQL(
                         "UPDATE $table SET chapter=? WHERE folder=? AND slug=? AND chapter=?",
                         arrayOf(to, folder, slug, from),
@@ -1346,10 +1165,7 @@ class DownloadStore private constructor(context: Context) :
            nothing, so the hash was thrown away and every later sweep re-read
            and re-hashed the same files forever. Insert the row first. */
         ensureChapterRow(folder, slug, filename)
-        exec(
-            "UPDATE chapters SET size=?, hash=? WHERE folder=? AND slug=? AND filename=?",
-            size, hash, folder, slug, filename,
-        )
+        updateChapter(folder, slug, filename, "size=?, hash=?", size, hash)
     }
 
     fun removeChapter(folder: String, slug: String, filename: String) {
@@ -1357,9 +1173,9 @@ class DownloadStore private constructor(context: Context) :
             /* Its pictures too: the next chapter to be saved under this name
                would otherwise show them as its own. */
             for (table in PICTURE_TABLES) {
-                delete(table, "$NOVEL AND chapter=?", arrayOf(folder, slug, filename))
+                delete(table, PICTURE, arrayOf(folder, slug, filename))
             }
-            delete("chapters", "$NOVEL AND filename=?", arrayOf(folder, slug, filename))
+            delete("chapters", CHAPTER, arrayOf(folder, slug, filename))
         }
         /* One fewer file on disk. Without this the Library kept counting it:
            clearChapterList drops the resolved listing, so the row falls back

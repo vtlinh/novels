@@ -60,7 +60,7 @@ object SettingsPage {
         startTab: Int,
         onClose: () -> Unit = {},
     ): Dialog {
-        fun dp(v: Int): Int = (v * host.resources.displayMetrics.density).toInt()
+        fun dp(v: Int) = host.dp(v)
         val dialog = Dialog(host, android.R.style.Theme_DeviceDefault_NoActionBar)
         val root = LinearLayout(host).apply {
             orientation = LinearLayout.VERTICAL

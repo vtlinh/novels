@@ -26,6 +26,9 @@ package dev.vtlinh.noveldownloader
    one. */
 object Translations {
 
+    /* where a novel's translated chapters live, inside its own folder */
+    const val DIR = "translated"
+
     /* One thing to do in translated/ */
     sealed class Move {
         /* the doomed chapter's translation becomes the kept chapter's */

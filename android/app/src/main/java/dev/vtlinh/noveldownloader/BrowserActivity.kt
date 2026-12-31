@@ -70,7 +70,7 @@ class BrowserActivity : AppCompatActivity() {
             CDN_ALLOW.any { host == it || host.endsWith(".$it") }
     }
 
-    private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+    private val prefs by lazy { appPrefs }
     private val store by lazy { DownloadStore.of(this) }
     private val recentPanel by lazy { findViewById<View>(R.id.recentPanel) }
     private val onStartScreen get() = recentPanel.isVisible
@@ -513,7 +513,7 @@ class BrowserActivity : AppCompatActivity() {
             refreshDownloadButton()
             return
         }
-        val tree = prefs.getString("tree", null)
+        val tree = prefs.libraryFolder
         if (tree == null) {
             pendingDownload = url
             pickFolder.launch(null)
@@ -664,7 +664,7 @@ class BrowserActivity : AppCompatActivity() {
            banner just put up, anything else has none */
         fun noBanner() { if (!busy) banner.isVisible = false }
 
-        val folder = prefs.getString("tree", null) ?: return noBanner()
+        val folder = prefs.libraryFolder ?: return noBanner()
         /* garbage-marked novels aren't in the list, so don't advertise them —
            though one being downloaded right now still earns its banner */
         if (!busy && Garbage.isMarked(prefs, slugKey)) return noBanner()

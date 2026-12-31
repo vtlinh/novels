@@ -169,7 +169,7 @@ class AboutActivity : AppCompatActivity() {
         if (sections.isEmpty()) return
         val notes = formatReleaseNotes(sections)
         val open = View.OnClickListener {
-            val pad = (20 * resources.displayMetrics.density).toInt()
+            val pad = dp(20)
             val body = TextView(this).apply {
                 text = notes
                 textSize = 14f

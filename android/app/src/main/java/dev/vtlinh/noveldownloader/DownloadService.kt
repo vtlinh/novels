@@ -75,16 +75,13 @@ class DownloadService : Service() {
            soon for anything that would close the app or touch the novels. */
         fun isBusy() = runningFlow.value || lastRun?.isCompleted == false
 
-        private fun prefs(ctx: android.content.Context) =
-            ctx.getSharedPreferences("app", android.content.Context.MODE_PRIVATE)
-
         private fun queued(ctx: android.content.Context): List<org.json.JSONObject> = try {
-            val arr = org.json.JSONArray(prefs(ctx).getString(QUEUE_KEY, "[]"))
+            val arr = org.json.JSONArray(ctx.appPrefs.getString(QUEUE_KEY, "[]"))
             (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
         } catch (e: Exception) { emptyList() }
 
         private fun saveQueue(ctx: android.content.Context, queue: List<org.json.JSONObject>) {
-            prefs(ctx).edit().putString(QUEUE_KEY, org.json.JSONArray(queue).toString()).apply()
+            ctx.appPrefs.edit().putString(QUEUE_KEY, org.json.JSONArray(queue).toString()).apply()
             publishQueue(ctx)
         }
 
@@ -183,8 +180,8 @@ class DownloadService : Service() {
         fun resumeQueueIfNeeded(ctx: android.content.Context) {
             publishQueue(ctx)   // reflect a queue that outlived the process
             if (runningFlow.value) return
-            val p = prefs(ctx)
-            val tree = p.getString("tree", null) ?: return
+            val p = ctx.appPrefs
+            val tree = p.libraryFolder ?: return
             val next = popQueue(ctx) ?: return
             try {
                 request(
@@ -360,7 +357,7 @@ class DownloadService : Service() {
                         .also { running = it }
                 }
                 if (next == null) break
-                val p = prefs(applicationContext)
+                val p = appPrefs
                 curUrl = next.optString("url")
                 curTranslate = next.optBoolean("translate")
                 curKey = p.getString("apiKey", "") ?: ""

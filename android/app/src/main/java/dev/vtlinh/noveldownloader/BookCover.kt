@@ -1,5 +1,8 @@
 package dev.vtlinh.noveldownloader
 
+import org.json.JSONArray
+import org.json.JSONObject
+
 /* A cover for a book added from a file, rather than downloaded from a site.
 
    The picture inside the file is that book's cover. An ISBN names one
@@ -113,14 +116,11 @@ object BookCover {
     fun openLibraryCover(json: String, id: Identity): String? {
         val title = usableTitle(id.title)
         if (!titleSearchable(title, id.author)) return null
-        val root = parseJson(json) ?: return null
-        val docs = root.arr("docs") ?: return null
         var best: Hit? = null
-        for (doc in docs) {
-            val o = doc as? J.Obj ?: continue
-            val cover = o.lng("cover_i") ?: continue
+        for (o in objects(json, "docs")) {
+            val cover = o.optLong("cover_i")
             if (cover <= 0L || cover > 2_000_000_000L) continue
-            val got = o.str("title") ?: continue
+            val got = o.text("title") ?: continue
             val authors = o.strings("author_name")
             if (!titleOk(title, got) || !authorOk(id.author, authors)) continue
             val hit = Hit(got, cover)
@@ -135,20 +135,18 @@ object BookCover {
        picture is requested when the URL is one of their thumbnails, and the
        thumbnail itself stays as a fallback — the larger size sometimes 404s. */
     fun googleCovers(json: String, id: Identity): List<String> {
-        val root = parseJson(json) ?: return emptyList()
-        val items = root.arr("items") ?: return emptyList()
         val title = usableTitle(id.title)
         val loose = !titleSearchable(title, id.author)
         var bestUrl: String? = null
         var bestRank = Int.MAX_VALUE
         var bestLen = Int.MAX_VALUE
-        for (item in items) {
-            val info = (item as? J.Obj)?.obj("volumeInfo") ?: continue
-            val got = info.str("title") ?: continue
+        for (item in objects(json, "items")) {
+            val info = item.optJSONObject("volumeInfo") ?: continue
+            val got = info.text("title") ?: continue
             val authors = info.strings("authors")
             if (!loose && (!titleOk(title, got) || !authorOk(id.author, authors))) continue
-            val links = info.obj("imageLinks") ?: continue
-            val url = COVER_KEYS.firstNotNullOfOrNull { links.str(it) } ?: continue
+            val links = info.optJSONObject("imageLinks") ?: continue
+            val url = COVER_KEYS.firstNotNullOfOrNull { links.text(it) } ?: continue
             if (!url.startsWith("http://") && !url.startsWith("https://")) continue
             /* An ISBN search has no title to grade the hits by. The first
                picture is that edition. */
@@ -389,182 +387,22 @@ object BookCover {
         return null
     }
 
-    /* ---- JSON, just enough for the two cover responses ---- */
+    /* ---- the two cover responses ---- */
 
-    private sealed interface J {
-        data class Obj(val map: Map<String, J>) : J
-        data class Arr(val list: List<J>) : J
-        data class Str(val s: String) : J
-        data class Num(val n: Long) : J
-        data object Yes : J
-        data object No : J
-        data object Nil : J
+    /* the objects listed under `key`; empty when the reply is not JSON */
+    private fun objects(json: String, key: String): List<JSONObject> {
+        if (json.length > 2_000_000) return emptyList()
+        val list = try { JSONObject(json).optJSONArray(key) } catch (e: Exception) { null }
+        return list.items().filterIsInstance<JSONObject>()
     }
 
-    private fun J.obj(key: String): J.Obj? = (this as? J.Obj)?.map?.get(key) as? J.Obj
-    private fun J.arr(key: String): List<J>? = ((this as? J.Obj)?.map?.get(key) as? J.Arr)?.list
-    private fun J.str(key: String): String? = ((this as? J.Obj)?.map?.get(key) as? J.Str)?.s
-    private fun J.lng(key: String): Long? = when (val v = (this as? J.Obj)?.map?.get(key)) {
-        is J.Num -> v.n
-        is J.Str -> v.s.toLongOrNull()
-        else -> null
-    }
-    private fun J.Obj.strings(key: String): List<String> = when (val v = map[key]) {
-        is J.Arr -> v.list.mapNotNull { (it as? J.Str)?.s }
-        is J.Str -> listOf(v.s)
-        else -> emptyList()
-    }
+    private fun JSONArray?.items(): List<Any> =
+        if (this == null) emptyList() else (0 until length()).mapNotNull { opt(it) }
 
-    private fun parseJson(s: String): J? {
-        if (s.length > 2_000_000) return null
-        return try {
-            Js(s).parse()
-        } catch (e: Exception) {
-            null
-        }
-    }
+    private fun JSONObject.text(key: String): String? = opt(key) as? String
 
-    private class Js(val s: String) {
-        var i = 0
-        var depth = 0
-        fun parse(): J {
-            val v = value()
-            return v
-        }
-        fun skip() {
-            while (i < s.length && s[i].isWhitespace()) i++
-        }
-        fun value(): J {
-            skip()
-            if (i >= s.length) fail()
-            if (depth > 30) fail()
-            return when (s[i]) {
-                '{' -> obj()
-                '[' -> arr()
-                '"' -> J.Str(str())
-                't' -> lit("true", J.Yes)
-                'f' -> lit("false", J.No)
-                'n' -> lit("null", J.Nil)
-                else -> num()
-            }
-        }
-        fun obj(): J.Obj {
-            depth++
-            i++
-            val map = LinkedHashMap<String, J>()
-            skip()
-            if (i < s.length && s[i] == '}') {
-                i++
-                depth--
-                return J.Obj(map)
-            }
-            while (i < s.length) {
-                skip()
-                if (i >= s.length || s[i] != '"') fail()
-                val key = str()
-                skip()
-                if (i >= s.length || s[i] != ':') fail()
-                i++
-                map[key] = value()
-                skip()
-                if (i >= s.length) fail()
-                when (s[i]) {
-                    ',' -> i++
-                    '}' -> {
-                        i++
-                        depth--
-                        return J.Obj(map)
-                    }
-                    else -> fail()
-                }
-            }
-            fail()
-        }
-        fun arr(): J.Arr {
-            depth++
-            i++
-            val list = ArrayList<J>()
-            skip()
-            if (i < s.length && s[i] == ']') {
-                i++
-                depth--
-                return J.Arr(list)
-            }
-            while (i < s.length) {
-                list.add(value())
-                skip()
-                if (i >= s.length) fail()
-                when (s[i]) {
-                    ',' -> i++
-                    ']' -> {
-                        i++
-                        depth--
-                        return J.Arr(list)
-                    }
-                    else -> fail()
-                }
-            }
-            fail()
-        }
-        fun str(): String {
-            i++
-            val sb = StringBuilder()
-            while (i < s.length) {
-                val c = s[i]
-                if (c == '"') {
-                    i++
-                    return sb.toString()
-                }
-                if (c == '\\') {
-                    i++
-                    if (i >= s.length) fail()
-                    when (val e = s[i]) {
-                        '"', '\\', '/' -> sb.append(e)
-                        'b' -> sb.append('\b')
-                        'f' -> sb.append('\u000c')
-                        'n' -> sb.append('\n')
-                        'r' -> sb.append('\r')
-                        't' -> sb.append('\t')
-                        'u' -> {
-                            if (i + 4 >= s.length) fail()
-                            val hex = s.substring(i + 1, i + 5)
-                            val n = hex.toIntOrNull(16) ?: fail()
-                            sb.append(n.toChar())
-                            i += 4
-                        }
-                        else -> fail()
-                    }
-                } else {
-                    sb.append(c)
-                }
-                i++
-            }
-            fail()
-        }
-        fun lit(word: String, v: J): J {
-            if (!s.startsWith(word, i)) fail()
-            i += word.length
-            return v
-        }
-        fun num(): J.Num {
-            val start = i
-            if (s[i] == '-') i++
-            if (i >= s.length || !s[i].isDigit()) fail()
-            while (i < s.length && s[i].isDigit()) i++
-            val whole = s.substring(start, i)
-            if (i < s.length && s[i] == '.') {
-                i++
-                while (i < s.length && s[i].isDigit()) i++
-            }
-            if (i < s.length && (s[i] == 'e' || s[i] == 'E')) {
-                i++
-                if (i < s.length && (s[i] == '+' || s[i] == '-')) i++
-                while (i < s.length && s[i].isDigit()) i++
-            }
-            return J.Num(whole.toLongOrNull() ?: 0L)
-        }
-        fun fail(): Nothing = throw IllegalArgumentException("json")
-    }
+    private fun JSONObject.strings(key: String): List<String> =
+        text(key)?.let { listOf(it) } ?: optJSONArray(key).items().filterIsInstance<String>()
 
     private fun decode(b: ByteArray): String =
         b.toString(Charsets.UTF_8).trimStart { it.isWhitespace() || it == '\uFEFF' }

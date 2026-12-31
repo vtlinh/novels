@@ -68,7 +68,7 @@ class ChapterListActivity : AppCompatActivity() {
         }
 
         /* this screen, for the novel in the folder `dir` */
-        fun intent(ctx: android.content.Context, dir: String, title: String, slug: String): Intent =
+        fun intent(ctx: android.content.Context, dir: String, title: String?, slug: String?): Intent =
             Intent(ctx, ChapterListActivity::class.java)
                 .putExtra("dir", dir).putExtra("title", title).putExtra("slug", slug)
 
@@ -150,13 +150,11 @@ class ChapterListActivity : AppCompatActivity() {
                race costs one extra walk instead. */
             val dirMod = Saf.modified(cr, treeUri, dir.docId)
             val kids = Saf.children(cr, treeUri, dir.docId)
-            fun items(list: List<Saf.Entry>) =
-                list.map { Folder.Item(it.name, it.docId, it.isDir, it.size) }
-            val translatedId = kids.firstOrNull { it.isDir && it.name == "translated" }?.docId
+            val translatedId = kids.firstOrNull { it.isDir && it.name == Translations.DIR }?.docId
             val trMod = translatedId?.let { Saf.modified(cr, treeUri, it) } ?: 0L
             val got = Folder.resolve(
-                items(kids),
-                translatedId?.let { items(Saf.children(cr, treeUri, it)) } ?: emptyList(),
+                kids.map { it.toItem() },
+                translatedId?.let { Saf.children(cr, treeUri, it).map { kid -> kid.toItem() } } ?: emptyList(),
                 siteOrder,
             )
             val ordered = got.ordered
@@ -180,8 +178,8 @@ class ChapterListActivity : AppCompatActivity() {
         }
     }
 
-    private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
-    private val folder: String? get() = prefs.getString("tree", null)
+    private val prefs by lazy { appPrefs }
+    private val folder: String? get() = prefs.libraryFolder
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -288,8 +286,6 @@ class ChapterListActivity : AppCompatActivity() {
     /* which view is showing; chapters is the default */
     private var onInfoTab = false
 
-    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
-
     private fun showContinue(show: Boolean) {
         findViewById<View>(R.id.continueBar).isVisible = show
     }
@@ -367,16 +363,7 @@ class ChapterListActivity : AppCompatActivity() {
                 val fetched = withContext(Dispatchers.IO) {
                     try {
                         val info = NovelPageInfo.fetch(url) ?: return@withContext null
-                        DownloadStore.of(this@ChapterListActivity).setNovelInfo(
-                            folder, slug,
-                            author = info.author,
-                            altNames = info.altNames,
-                            genres = info.genres,
-                            source = info.source,
-                            description = info.description,
-                            statusLabel = info.statusLabel,
-                            siteRating = info.rating,
-                        )
+                        info.save(DownloadStore.of(this@ChapterListActivity), folder, slug)
                         info
                     } catch (e: Exception) { null }
                 }

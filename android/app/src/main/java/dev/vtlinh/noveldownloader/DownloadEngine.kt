@@ -301,7 +301,7 @@ class DownloadEngine(
         val files = HashMap<String, String>()                // name -> docId
         var translatedId: String? = null
         for (e in Saf.children(cr, treeUri, dirId)) {
-            if (e.isDir) { if (e.name == "translated") translatedId = e.docId } else files[e.name] = e.docId
+            if (e.isDir) { if (e.name == Translations.DIR) translatedId = e.docId } else files[e.name] = e.docId
         }
         val translated = HashMap<String, String>()
         translatedId?.let { id ->
@@ -504,7 +504,7 @@ class DownloadEngine(
     private fun remapSavedSpot(slug: String, moves: Map<String, String>) {
         if (moves.isEmpty()) return
         try {
-            val p = context.getSharedPreferences("app", Context.MODE_PRIVATE)
+            val p = context.appPrefs
             val e = p.edit()
             for ((k, v) in Renumber.movedSpots(p.all, slug, moves)) e.putString(k, v)
             e.apply()
@@ -550,14 +550,12 @@ class DownloadEngine(
            they piled up in the folder for good. We are listing it anyway. */
         val halfWritten = ArrayList<String>()
         for (e in Saf.children(cr, treeUri, dirId)) {
-            if (e.isDir) { if (e.name == "translated") translatedId = e.docId; continue }
+            if (e.isDir) { if (e.name == Translations.DIR) translatedId = e.docId; continue }
             if (Zips.isPartName(e.name)) { halfWritten.add(e.docId); continue }
             val base = e.name.removeSuffix(".gz")
             if (ChapterName.RE.matches(base)) chapterFiles.add(OnDisk(e.name, base, e.docId, e.size))
         }
-        fun delete(docId: String): Boolean = try {
-            DocumentsContract.deleteDocument(cr, DocumentsContract.buildDocumentUriUsingTree(treeUri, docId))
-        } catch (e: Exception) { false }
+        fun delete(docId: String) = Saf.delete(cr, treeUri, docId)
         val sweptParts = halfWritten.count { delete(it) } > 0
         /* .part files count toward Used. extras may be empty, so the
            removeChapter forget below never runs. */
@@ -582,9 +580,7 @@ class DownloadEngine(
             known[f.base]?.let { if (it.first == f.size) return it.second }
             val text = textOf(f) ?: return null
             val body = text.substringAfter('\n', "").ifEmpty { text }
-            val h = java.security.MessageDigest.getInstance("SHA-256")
-                .digest(body.toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it) }
+            val h = Scenes.contentHash(body)
             known[f.base] = Pair(f.size, h)
             store.setFingerprint(folderKey, slug, f.base, f.size, h)
             return h
@@ -873,6 +869,8 @@ class DownloadEngine(
         for (n in listOf("$name.gz", name)) {
             val f = try { look(n) } catch (e: Exception) { null } ?: continue
             val text = try {
+                /* by name: a damaged .gz must fail here and be passed over,
+                   not be compared as if it were the chapter */
                 cr.openInputStream(f.uri)?.use { ins ->
                     if (n.endsWith(".gz")) java.util.zip.GZIPInputStream(ins).use { it.readBytes() }
                     else ins.readBytes()
@@ -898,7 +896,7 @@ class DownloadEngine(
        else would ever notice: translated/ is keyed by filename only. */
     private fun dropTranslation(dir: DocumentFile, name: String) {
         try {
-            val tdir = dir.findFile("translated")?.takeIf { it.isDirectory } ?: return
+            val tdir = dir.findFile(Translations.DIR)?.takeIf { it.isDirectory } ?: return
             for (n in listOf(name, "$name.gz")) {
                 val f = try { tdir.findFile(n) } catch (e: Exception) { null } ?: continue
                 val ok = try { f.delete() } catch (e: Exception) { false }
@@ -1504,7 +1502,7 @@ class DownloadEngine(
             status("Translating title…")
             val t = translator ?: Translator(context, apiKey, log, status).also { translator = it }
             val english = try {
-                t.ensureEnglishTitle(title, store, folderKey, slug) { stopRequested || !mayTranslate() }
+                t.ensureEnglishTitle(title, folderKey, slug) { stopRequested || !mayTranslate() }
             } catch (e: Exception) { log("Title translation failed — ${e.message}"); null }
             if (!english.isNullOrBlank()) {
                 /* Pick a folder; never rename one. See Ownership.translatedFolder
@@ -2063,7 +2061,7 @@ class DownloadEngine(
                 val toTranslate = if (collectOnly) emptyList() else chapters.map { it.filename }.filter {
                     it in existing || it in thisRunSaved.values
                 }
-                t.translate(dir, store, folderKey, slug, toTranslate) {
+                t.translate(dir, folderKey, slug, toTranslate) {
                     stopRequested || (!collectOnly && !mayTranslate())
                 }
             } catch (e: Exception) {
@@ -2173,9 +2171,7 @@ class DownloadEngine(
             }
         }
         val done = try {
-            Zips.writeUnder(context.contentResolver, dir.uri, Zips.partName(name), name, "text/plain") {
-                it.write(text.toByteArray(Charsets.UTF_8))
-            }
+            Zips.writeText(context.contentResolver, dir.uri, name, text, compress = false)
         } catch (e: java.io.IOException) {
             throw RuntimeException(e.message)
         }
