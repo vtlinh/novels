@@ -2398,7 +2398,10 @@ class ReaderActivity : AppCompatActivity() {
         if (dir.isNullOrEmpty() || slug.isNullOrEmpty() || chapter == null) return
         setGenerateEnabled(gen, false)
         lifecycleScope.launch {
-            val outcome = withContext(Dispatchers.IO) { call(dir, slug, chapter) }
+            val outcome = withContext(Dispatchers.IO) {
+                ReadPictures.asked(this@ReaderActivity, slug, chapter)
+                call(dir, slug, chapter)
+            }
             if (outcome.getOrNull() == true && !asDocument()) showArrivedPicture()
             bindImageAction(gen, card)
         }

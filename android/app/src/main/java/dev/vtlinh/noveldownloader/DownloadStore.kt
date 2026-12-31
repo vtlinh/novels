@@ -992,6 +992,25 @@ class DownloadStore private constructor(context: Context) :
         )
     }
 
+    /* Drop one picture from whichever chapter holds it now. By its file,
+       not by chapter: a download can move the row to another name. */
+    fun forgetPicture(folder: String, slug: String, image: String) {
+        val db = writableDatabase
+        val picture = arrayOf(folder, slug, image)
+        db.beginTransaction()
+        try {
+            db.execSQL(
+                "UPDATE chapters SET image='', image_alt='' WHERE folder=? AND slug=? AND image=?",
+                picture,
+            )
+            db.delete("chapter_image", "folder=? AND slug=? AND image=?", picture)
+            db.delete("chapter_picture", "folder=? AND slug=? AND image=?", picture)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     /* Write every novel-page info field we have. Blank inputs leave the stored
        value alone — a status check that failed to find genres must not wipe
        ones a previous download already recorded. A null rating leaves it

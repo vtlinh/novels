@@ -20,11 +20,11 @@ object Extractor {
        only copy, so the loss is permanent and invisible — and the paid
        translation is bought for the mutilated text. Each is now anchored to
        the furniture shape it was actually catching: unlock-a-CHAPTER, the
-       please-DO-something imperative, turn-off-the-ADVERTS, and Royal Road's "please report it"
+       please-DO-something imperative, turn-off-the-ADVERTS or the label standing alone, and Royal Road's "please report it"
        watermark. The 46 furniture lines in the same corpus all still match
        (they carry find-any-errors / report-chapter besides). */
     private val AD_RE = Regex(
-        "(CLICK\\s*ADS|(tắt|chặn|ẩn|click|bấm)\\s+(vào\\s+)?quảng cáo|mở\\s*khóa\\s*(chương|chapter|vip)|truyenfull|đọc truyện online" +
+        "(CLICK\\s*ADS|(tắt|chặn|ẩn)\\s+quảng cáo|(click|bấm)\\s+(vào\\s+)?quảng cáo\\s+(để|ủng hộ)|^[^\\p{L}]*quảng cáo[^\\p{L}]*$|mở\\s*khóa\\s*(chương|chapter|vip)|truyenfull|đọc truyện online" +
             "|ủng hộ dịch giả|vui lòng\\s+(đọc|báo|tắt|bật|đăng|truy cập|click|bấm|chọn|ủng hộ|chờ)" +
             "|Mời bạn\\s+(đọc|đón đọc|truy cập|ghé|theo dõi|đăng|ủng hộ|click)|novelfull|find any errors|broken links|non-standard content|report chapter|please report it)",
         RegexOption.IGNORE_CASE,

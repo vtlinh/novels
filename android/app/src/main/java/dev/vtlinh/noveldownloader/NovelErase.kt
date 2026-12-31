@@ -14,6 +14,8 @@ object NovelErase {
         "novelHot:",
         "novelRead:",
         LibraryUnread.ADDED_PREFIX,
+        /* a string set too, and not in SlugMerge's list for the same reason */
+        ReadPictures.ASKED_PREFIX,
         /* so a book added again can be looked up; a miss belongs to the copy that was deleted */
         BookCover.MISS_PREFIX,
         /* a string set; the erase removes each key whole, whatever its type.
