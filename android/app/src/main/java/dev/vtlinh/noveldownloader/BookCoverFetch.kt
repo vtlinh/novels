@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -21,25 +22,21 @@ object BookCoverFetch {
         .followRedirects(true)
         .build()
 
-    private val lock = Any()
-    private val busy = HashSet<String>()
-    private val tried = HashSet<String>()
+    /* looked up since the app started, or being looked up now */
+    private val tried = java.util.Collections.synchronizedSet(HashSet<String>())
 
-    /* Call this while the file is still in hand, before it is turned into
-       chapters. The picture inside the file is kept even if a search already
-       saved a different one. */
+    /* Call this while the file is still in hand: the library keeps a book's
+       chapters and not its file. The picture inside the file is kept even if
+       a search already saved a different one. */
     fun fromFile(context: Context, slug: String, bytes: ByteArray, displayName: String): Boolean {
         if (slug.isBlank() || bytes.isEmpty()) return false
         val dest = DownloadEngine.coverFile(context, slug)
-        val embedded = BookCover.embedded(bytes, displayName)
-        if (embedded != null) {
-            if (!write(dest, embedded, onlyIfAbsent = false)) return false
-            clearMiss(context, slug)
-            noteTried(slug)
-            return true
-        }
+        val inside = BookCover.embedded(bytes, displayName)?.let { Covers.decodeFitted(it) }
+        if (inside != null) return fromUser(context, slug, inside)
         if (Covers.isPicture(dest)) return false
         val id = BookCover.identity(bytes, displayName) ?: return false
+        /* a book deleted and added again has a new file to go by */
+        allowRetry(context, slug)
         return lookup(context, slug, dest, id)
     }
 
@@ -58,8 +55,9 @@ object BookCoverFetch {
         return lookup(context, slug, dest, id)
     }
 
-    /* A cover the reader picked. It replaces whatever is there; a search
-       only ever fills an empty place, so it cannot undo the choice. */
+    /* A cover the reader picked, or the one inside the book. It replaces
+       whatever is there; a search only ever fills an empty place, so it
+       cannot undo the choice. */
     fun fromUser(context: Context, slug: String, cover: Bitmap): Boolean {
         val jpeg = java.io.ByteArrayOutputStream()
         if (!cover.compress(Bitmap.CompressFormat.JPEG, 90, jpeg)) return false
@@ -71,89 +69,54 @@ object BookCoverFetch {
     internal fun fromSite(context: Context, slug: String, image: ByteArray): Boolean =
         write(DownloadEngine.coverFile(context, slug), image, onlyIfAbsent = true)
 
-    /* The book's title or author changed, so an earlier search that found nothing no
-       longer says anything. */
+    /* What the book is searched by changed, so an earlier search that found
+       nothing no longer says anything. */
     fun allowRetry(context: Context, slug: String) {
         clearMiss(context, slug)
-        synchronized(lock) { tried.remove(slug) }
+        tried.remove(slug)
     }
 
     private fun lookup(context: Context, slug: String, dest: File, id: BookCover.Identity): Boolean {
-        if (!begin(slug)) return false
+        if (!tried.add(slug)) return false
         val net = Net()
-        try {
-            val image = try {
-                BookCover.resolve(id, null, net::get)
-            } catch (e: BookCover.Throttle) {
-                return false
-            }
-            if (image != null) {
-                if (!write(dest, image, onlyIfAbsent = true)) return false
-                clearMiss(context, slug)
-                return true
-            }
-            if (!net.failed) markMiss(context, slug)
+        val image = try {
+            BookCover.resolve(id, net::get)
+        } catch (e: BookCover.Throttle) {
             return false
-        } finally {
-            finish(slug)
         }
+        if (image != null) return write(dest, image, onlyIfAbsent = true)
+        if (!net.failed) markMiss(context, slug)
+        return false
     }
 
     private class Net {
         var failed = false
 
-        fun get(url: String): ByteArray? {
-            if (!url.startsWith("https://")) {
-                failed = true
-                return null
-            }
-            return try {
-                val req = Request.Builder().url(url).header("User-Agent", UA).build()
-                client.newCall(req).execute().use { r ->
-                    if (r.code == 403 || r.code == 429) throw BookCover.Throttle()
-                    if (r.code == 404 || r.code == 410) return null
-                    if (!r.isSuccessful) {
-                        failed = true
-                        return null
-                    }
-                    val body = r.body ?: return null
-                    val bytes = readLimited(body.byteStream(), 6_000_000) ?: run {
-                        failed = true
-                        return null
-                    }
-                    if (url.contains("search.json") || url.contains("googleapis.com/books")) {
-                        val head = bytes.indexOfFirst {
-                            val c = it.toInt() and 0xFF
-                            c != ' '.code && c != '\n'.code && c != '\r'.code && c != '\t'.code
-                        }
-                        if (head < 0 || (bytes[head] != '{'.code.toByte() && bytes[head] != '['.code.toByte())) {
-                            failed = true
-                            return null
-                        }
-                    }
-                    bytes
+        fun get(url: String): ByteArray? = try {
+            val req = Request.Builder().url(url).header("User-Agent", UA).build()
+            client.newCall(req).execute().use { r ->
+                when (r.code) {
+                    403, 429 -> throw BookCover.Throttle()
+                    404, 410 -> null
+                    else -> answer(url, r) ?: null.also { failed = true }
                 }
-            } catch (e: BookCover.Throttle) {
-                throw e
-            } catch (e: Exception) {
-                failed = true
-                null
             }
+        } catch (e: BookCover.Throttle) {
+            throw e
+        } catch (e: Exception) {
+            failed = true
+            null
         }
-    }
 
-    internal fun readLimited(input: java.io.InputStream, max: Int): ByteArray? {
-        val out = java.io.ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        var total = 0
-        while (true) {
-            val n = input.read(buf)
-            if (n < 0) break
-            total += n
-            if (total > max) return null
-            out.write(buf, 0, n)
+        /* Null for an answer that says nothing about the book: an error, a
+           file too big to be a cover, or a page where a search result should be. */
+        private fun answer(url: String, r: Response): ByteArray? {
+            if (!r.isSuccessful) return null
+            val bytes = BookBytes.readLimited(r.body?.byteStream() ?: return null, BookBytes.MAX_PICTURE)
+            val search = url.contains("search.json") || url.contains("googleapis.com/books")
+            val start = bytes?.firstOrNull { !it.toInt().toChar().isWhitespace() }?.toInt()?.toChar()
+            return bytes.takeIf { !search || start == '{' || start == '[' }
         }
-        return out.toByteArray()
     }
 
     /* One at a time: a search finishing while the reader saves a cover
@@ -161,26 +124,17 @@ object BookCoverFetch {
        that is not a picture does not take it. */
     @Synchronized
     private fun write(dest: File, bytes: ByteArray, onlyIfAbsent: Boolean): Boolean {
-        try {
-            if (onlyIfAbsent && Covers.isPicture(dest)) return false
+        if (onlyIfAbsent && Covers.isPicture(dest)) return false
+        val tmp = File(dest.parentFile, dest.name + ".part")
+        return try {
             dest.parentFile?.mkdirs()
-            val tmp = File(dest.parentFile, dest.name + ".part")
             tmp.writeBytes(bytes)
-            if (onlyIfAbsent && Covers.isPicture(dest)) {
-                tmp.delete()
-                return false
-            }
-            if (!tmp.renameTo(dest)) {
-                if (onlyIfAbsent && Covers.isPicture(dest)) {
-                    tmp.delete()
-                    return false
-                }
-                dest.writeBytes(bytes)
-                tmp.delete()
-            }
-            return dest.length() > 0L
-        } catch (e: Exception) {
-            return false
+            tmp.renameTo(dest)
+        } catch (e: java.io.IOException) {
+            false
+        } finally {
+            /* gone already when the rename took */
+            tmp.delete()
         }
     }
 
@@ -196,18 +150,5 @@ object BookCoverFetch {
 
     private fun clearMiss(context: Context, slug: String) {
         prefs(context).edit().remove(BookCover.MISS_PREFIX + slug).apply()
-    }
-
-    private fun begin(slug: String): Boolean = synchronized(lock) {
-        if (slug in busy || slug in tried) false else busy.add(slug)
-    }
-
-    private fun finish(slug: String) = synchronized(lock) {
-        busy.remove(slug)
-        tried.add(slug)
-    }
-
-    private fun noteTried(slug: String) = synchronized(lock) {
-        tried.add(slug)
     }
 }

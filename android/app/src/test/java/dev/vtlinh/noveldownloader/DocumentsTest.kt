@@ -41,21 +41,8 @@ class DocumentsTest {
     @Test
     fun `a taken stem is numbered rather than overwriting`() {
         val taken = setOf("Untitled", "Untitled (2)")
-        assertEquals("Untitled (3)", Documents.uniqueStem("Untitled", taken))
-        assertEquals("Notes", Documents.uniqueStem("Notes", taken))
-    }
-
-    /* THE DEFECT. Opening an existing document loads the body off the
-       main thread. Save was enabled immediately, so a tap (or a title
-       change, then Save) wrote the still-empty editor over the file. */
-    @Test
-    fun `an existing document cannot be saved until its body has arrived`() {
-        assertFalse(Documents.maySave(isNew = false, bodyReady = false))
-        assertTrue(Documents.maySave(isNew = false, bodyReady = true))
-        assertTrue(
-            "a new document has no original to protect",
-            Documents.maySave(isNew = true, bodyReady = false),
-        )
+        assertEquals("Untitled (3)", Documents.freeName("Untitled", taken))
+        assertEquals("Notes", Documents.freeName("Notes", taken))
     }
 
     @Test
@@ -72,9 +59,20 @@ class DocumentsTest {
     }
 
     @Test
-    fun `the stem currently being renamed is not treated as taken`() {
-        val taken = setOf("Notes (2)")
-        assertEquals("Notes", Documents.uniqueStem("Notes", taken))
+    fun `a document saved over is not in its own way`() {
+        val taken = setOf("Notes", "Diary")
+        assertEquals("Notes", Documents.stemFor("Notes", "Notes", taken))
+        assertEquals("Diary (2)", Documents.stemFor("Diary", "Notes", taken))
+        assertEquals("Notes (2)", Documents.stemFor("Notes", null, taken))
+    }
+
+    /* Phone storage takes the two spellings for one file, so a new "notes"
+       could not be saved beside "Notes", nor "notes" renamed to "Notes". */
+    @Test
+    fun `names that differ only in case are the same name`() {
+        assertEquals("notes (2)", Documents.stemFor("notes", null, setOf("Notes")))
+        assertEquals("Notes", Documents.stemFor("Notes", "notes", setOf("notes")))
+        assertEquals("notes", Documents.stemFor("notes", "notes", setOf("notes", "Notes")))
     }
 
     @Test

@@ -37,18 +37,15 @@ object Covers {
 
     /* Whether this phone can show these bytes as a picture. Reads only the
        size, not the whole image. */
-    fun isPicture(bytes: ByteArray): Boolean {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        return bounds.outWidth > 0 && bounds.outHeight > 0
-    }
+    fun isPicture(bytes: ByteArray): Boolean =
+        measured { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, it) }.let { it.outWidth > 0 && it.outHeight > 0 }
 
     /* The same for a file. A file that is not there is not a picture. */
-    fun isPicture(file: File): Boolean {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.path, bounds)
-        return bounds.outWidth > 0 && bounds.outHeight > 0
-    }
+    fun isPicture(file: File): Boolean =
+        measured { BitmapFactory.decodeFile(file.path, it) }.let { it.outWidth > 0 && it.outHeight > 0 }
+
+    private fun measured(decode: (BitmapFactory.Options) -> Unit) =
+        BitmapFactory.Options().apply { inJustDecodeBounds = true }.also(decode)
 
     /* The longest side a cover the user picks is kept at. The reader and the
        notification decode the whole file, so a full-size photo must not
@@ -67,6 +64,16 @@ object Covers {
                 decoder.setTargetSize(w, h)
             }
         } catch (e: Exception) { null }
+    }
+
+    /* A picture from a book file, shrunk to cover size. Null when it cannot
+       be opened or its short side is under `minSide`. */
+    fun decodeFitted(picture: ByteArray, minSide: Int = 1): Bitmap? {
+        val opts = measured { BitmapFactory.decodeByteArray(picture, 0, picture.size, it) }
+        if (minOf(opts.outWidth, opts.outHeight) < minSide) return null
+        opts.inJustDecodeBounds = false
+        opts.inSampleSize = maxOf(1, maxOf(opts.outWidth, opts.outHeight) / MAX_SIDE)
+        return BitmapFactory.decodeByteArray(picture, 0, picture.size, opts)?.let { shrink(it) }
     }
 
     /* At most cover size. The picture handed in is used up. */

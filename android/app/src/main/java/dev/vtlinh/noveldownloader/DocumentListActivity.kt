@@ -18,20 +18,17 @@ import kotlinx.coroutines.withContext
 class DocumentListActivity : AppCompatActivity() {
 
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
-    private var folderKey: String? = null
+    private val folderKey get() = prefs.getString("tree", null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_documents)
-        folderKey = prefs.getString("tree", null)
         Nav.bindDrawer(this, Nav.Screen.DOCUMENTS)
         findViewById<Button>(R.id.addBtn).setOnClickListener { newDocument() }
     }
 
     override fun onResume() {
         super.onResume()
-        val tree = prefs.getString("tree", null)
-        if (tree != folderKey) folderKey = tree
         render()
     }
 
@@ -47,26 +44,20 @@ class DocumentListActivity : AppCompatActivity() {
     private fun render() {
         val list = findViewById<LinearLayout>(R.id.documentList)
         val status = findViewById<TextView>(R.id.statusText)
-        if (folderKey == null) {
+        val tree = folderKey
+        if (tree == null) {
             list.removeAllViews()
             status.text = "Pick a download folder first."
             return
         }
-        val stillGranted = Saf.hasGrant(contentResolver, folderKey ?: return)
-        if (!stillGranted) {
+        if (!Saf.hasGrant(contentResolver, tree)) {
             list.removeAllViews()
             status.text = "The download folder is no longer available — pick it again in Settings."
             return
         }
         status.text = "Loading…"
-        val tree = folderKey ?: return
         lifecycleScope.launch {
-            val items = try {
-                withContext(Dispatchers.IO) { DocumentFiles.list(this@DocumentListActivity, Uri.parse(tree)) }
-            } catch (e: Exception) {
-                status.text = "List error: ${e.message}"
-                return@launch
-            }
+            val items = withContext(Dispatchers.IO) { DocumentFiles.list(this@DocumentListActivity, Uri.parse(tree)) }
             list.removeAllViews()
             if (items.isEmpty()) {
                 status.text = "No documents yet. Tap + to add one."

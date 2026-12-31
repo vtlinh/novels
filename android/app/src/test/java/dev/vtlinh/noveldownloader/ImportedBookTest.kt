@@ -5,6 +5,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -119,6 +120,47 @@ class ImportedBookTest {
         assertTrue(book.chapters[3].text.startsWith("Chapter 6\nSherlock Holmes Gives"))
     }
 
+    /* Illustrated novels often wrap a full-page picture in a drawing, and a
+       file name may hold a plus sign, which is a plus and not a space. */
+    @Test
+    fun `a wrapped picture and a file named with a plus are found`() {
+        val door = jpeg(50)
+        val book = ImportedBook.read(
+            "x.epub",
+            epub(
+                listOf(
+                    "c1.html" to html(
+                        "<h1>1</h1><p>$PROSE</p><svg xmlns:xlink=\"http://www.w3.org/1999/xlink\">" +
+                            "<title>Plate</title><image xlink:href=\"images/a+b.jpg\"/></svg>",
+                    ),
+                    "c+2.html" to html("<h1>2</h1><p>$PROSE</p>"),
+                ),
+                mapOf("images/a+b.jpg" to door),
+            ),
+        )
+        assertEquals(listOf("1", "2"), book.chapters.map { it.title })
+        assertTrue(book.chapters[0].images.single().bytes.contentEquals(door))
+        assertFalse(book.chapters[0].text.contains("Plate"))
+    }
+
+    @Test
+    fun `an epub description written as html is read as text`() {
+        val described = epub(
+            listOf("c1.html" to html("<h1>1</h1><p>$PROSE</p>")), emptyMap(),
+            details = "<dc:description>&lt;p&gt;Rain &amp;amp; wind.&lt;/p&gt;&lt;p&gt;And more.&lt;/p&gt;</dc:description>",
+        )
+        assertEquals("Rain & wind. And more.", ImportedBook.read("x.epub", described).description)
+    }
+
+    /* A picture alone on its page still belongs to the book. */
+    @Test
+    fun `a page that holds only a picture is kept`() {
+        val page = "<div style=\"page-break-before: always\">"
+        val text = "<p>$PROSE</p>$page<img recindex=\"1\"></div>$page<p>$PROSE</p></div>"
+        val book = ImportedBook.read("x.mobi", kindle(listOf(text.toByteArray()), listOf(jpeg(50))))
+        assertEquals(listOf(0, 1, 0), book.chapters.map { it.images.size })
+    }
+
     @Test
     fun `a pdf page keeps every picture on that page`() {
         val a = jpeg(48)
@@ -220,15 +262,75 @@ class ImportedBookTest {
         assertEquals(listOf(48), ImportedBook.pdfPictures(pdf).map { it.size }.toList())
     }
 
+    /* The object layout older Acrobat versions write: nothing between "obj"
+       and what it holds, and a page's drawing cut into streams mid-line. */
+    @Test
+    fun `a page cut into streams reads as one`() {
+        fun stream(id: Int, data: String) =
+            "$id 0 obj<</Length ${data.length}>>stream\n$data\nendstream\nendobj\n"
+        val pdf = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>\nendobj\n" +
+            "2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>\nendobj\n" +
+            stream(5, "(road.) Tj 0 -14 Td ($PROSE) Tj ET") +
+            stream(4, "BT /F1 12 Tf (Rain hit the ) Tj") +
+            "3 0 obj<</Type/Page/Parent 2 0 R/Contents[4 0 R 5 0 R]>>\nendobj\n"
+        assertEquals("Rain hit the road.", onlyChapter(pdf).lineSequence().first())
+    }
+
+    /* Saving an edit adds the changed object to the end of the file. */
+    @Test
+    fun `an edited pdf reads as last saved`() {
+        val old = "BT (An older line.) Tj 0 -14 Td ($PROSE) Tj ET"
+        val new = "BT (The corrected line.) Tj 0 -14 Td ($PROSE) Tj ET"
+        fun content(data: String) = "4 0 obj\n<< /Length ${data.length} >>\nstream\n$data\nendstream\nendobj\n"
+        val pdf = "%PDF-1.4\n2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n" +
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n" + content(old) + content(new)
+        assertEquals("The corrected line.", onlyChapter(pdf).lineSequence().first())
+    }
+
+    /* How ReportLab packs a page: compressed, then written as plain letters. */
+    @Test
+    fun `filters are undone in the order the file lists them`() {
+        val packed = String(packed("BT ($PROSE) Tj ET".toByteArray()), Charsets.ISO_8859_1)
+        val hex = packed.map { "%02x".format(it.code) }.joinToString("") + ">"
+        val by85 = base85(packed.toByteArray(Charsets.ISO_8859_1))
+        for ((filter, data) in listOf("/ASCIIHexDecode" to hex, "/ASCII85Decode" to by85)) {
+            val pdf = "%PDF-1.4\n2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n" +
+                "3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n" +
+                "4 0 obj\n<< /Filter [ $filter /FlateDecode ] /Length ${data.length} >>\nstream\n$data\nendstream\nendobj\n"
+            assertEquals(filter, PROSE.trim(), onlyChapter(pdf))
+        }
+    }
+
+    @Test
+    fun `a locked pdf without a trailer says it is locked`() {
+        val pdf = "%PDF-1.6\n3 0 obj\n<< /Type /Page /Contents 4 0 R >>\nendobj\n" +
+            "9 0 obj\n<< /Type /XRef /Encrypt 8 0 R /Length 2 >>\nstream\nab\nendstream\nendobj\n"
+        val said = assertThrows(ImportedBook.CannotRead::class.java) {
+            ImportedBook.read("x.pdf", pdf.toByteArray(Charsets.ISO_8859_1))
+        }
+        assertEquals(ImportedBook.LOCKED, said.message)
+    }
+
+    private fun onlyChapter(pdf: String): String =
+        ImportedBook.read("x.pdf", pdf.toByteArray(Charsets.ISO_8859_1)).chapters.single().text
+
+    private fun packed(b: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        java.util.zip.DeflaterOutputStream(out).use { it.write(b) }
+        return out.toByteArray()
+    }
+
+    private fun base85(data: ByteArray): String = data.toList().chunked(4).joinToString("", postfix = "~>") { four ->
+        val value = (four + List(4 - four.size) { 0.toByte() }).fold(0L) { sum, b -> sum * 256 + (b.toInt() and 0xFF) }
+        val digits = generateSequence(value) { it / 85 }.take(5).map { '!' + (it % 85).toInt() }.toList().reversed()
+        if (four.size == 4 && value == 0L) "z" else digits.joinToString("").take(four.size + 1)
+    }
+
     /* The same PDF keeps each page's pictures in an object the page only
        points at, and its map as numbers into a table of colours. */
     @Test
     fun `a palette picture named through another object is found`() {
-        fun packed(b: ByteArray): String {
-            val out = ByteArrayOutputStream()
-            java.util.zip.DeflaterOutputStream(out).use { it.write(b) }
-            return String(out.toByteArray(), Charsets.ISO_8859_1)
-        }
+        fun packed(b: ByteArray) = String(this.packed(b), Charsets.ISO_8859_1)
         fun stream(id: Int, dict: String, data: String) =
             "$id 0 obj\n<< $dict /Length ${data.length} >>\nstream\n$data\nendstream\nendobj\n"
         val colours = byteArrayOf(1, 2, 3, 4, 5, 6)
@@ -261,25 +363,60 @@ class ImportedBookTest {
         val record = byteArrayOf(1, 2, 3, 4, 5, 6, 7) + door
         val text = "<html><body><h1>1</h1><p>$PROSE</p>" +
             "<img recindex=\"00001\" alt=\"A door\"></body></html>"
-        val book = ImportedBook.read("door.mobi", kindle(text.toByteArray(Charsets.UTF_8), record))
+        val book = ImportedBook.read("door.mobi", kindle(listOf(text.toByteArray(Charsets.UTF_8)), listOf(record)))
         val images = book.chapters.flatMap { it.images }
         assertEquals(listOf("A door"), images.map { it.alt })
         assertTrue(images[0].bytes.contentEquals(door))
     }
 
+    /* A book numbers its pictures by record, and a newer one writes the
+       number in base 32: "000B" is the eleventh. */
+    @Test
+    fun `a kindle picture is the record its number says`() {
+        val pictures = (1..11).map { jpeg(40 + it) }.toMutableList()
+        pictures[1] = "FONT".toByteArray() + ByteArray(60)
+        val text = "<h1>1</h1><p>$PROSE</p><img recindex=\"00003\" alt=\"third\">" +
+            "<img src=\"kindle:embed:000B?mime=image/jpeg\" alt=\"eleventh\">" +
+            "<img recindex=\"00002\" alt=\"a font\">"
+        val book = ImportedBook.read("x.azw3", kindle(listOf(text.toByteArray()), pictures))
+        assertEquals(
+            listOf("third" to 43, "eleventh" to 51),
+            book.chapters.flatMap { it.images }.map { it.alt to it.bytes.size },
+        )
+    }
+
+    /* A letter cut by the end of a text record is finished at the end of
+       that record and written again at the start of the next. The bytes
+       added are counted by the lowest flag, after an index entry that ends
+       with its own size, whose high bit is set. */
+    @Test
+    fun `kindle text joins across records without stray letters`() {
+        val text = "<p>Mưa rơi trên mái nhà. $PROSE</p>".toByteArray(Charsets.UTF_8)
+        val cut = text.indexOfFirst { it < 0 } + 1
+        val first = text.copyOf(cut) + text[cut] + 1.toByte() + byteArrayOf(7, 0x82.toByte())
+        val second = text.copyOfRange(cut, text.size) + 0.toByte() + 0x81.toByte()
+        val book = ImportedBook.read("x.mobi", kindle(listOf(first, second), emptyList(), flags = 3, length = text.size))
+        assertEquals("Mưa rơi trên mái nhà. $PROSE".trim(), book.chapters.single().text)
+    }
+
     /* Palm database: record 0 is the PalmDOC + MOBI header (uncompressed,
-       one text record, UTF-8, pictures from record 2), then the text, then
-       one picture record. */
-    private fun kindle(text: ByteArray, picture: ByteArray): ByteArray {
-        val rec0 = ByteArray(240)
+       UTF-8), then the text records, then the picture records. */
+    private fun kindle(
+        text: List<ByteArray>,
+        pictures: List<ByteArray>,
+        flags: Int = 0,
+        length: Int = text.sumOf { it.size },
+    ): ByteArray {
+        val rec0 = ByteArray(248)
         be16(1).copyInto(rec0, 0)
-        be32(text.size).copyInto(rec0, 4)
-        be16(1).copyInto(rec0, 8)
+        be32(length).copyInto(rec0, 4)
+        be16(text.size).copyInto(rec0, 8)
         "MOBI".toByteArray().copyInto(rec0, 16)
         be32(232).copyInto(rec0, 20)
         be32(65001).copyInto(rec0, 28)
-        be32(2).copyInto(rec0, 108)
-        val records = listOf(rec0, text, picture)
+        be32(1 + text.size).copyInto(rec0, 108)
+        be16(flags).copyInto(rec0, 0xF2)
+        val records = listOf(rec0) + text + pictures
         val out = ByteArrayOutputStream()
         val head = ByteArray(78)
         "BOOKMOBI".toByteArray().copyInto(head, 60)
@@ -308,6 +445,7 @@ class ImportedBookTest {
         docs: List<Pair<String, ByteArray>>,
         images: Map<String, ByteArray>,
         ncx: String? = null,
+        details: String = "",
     ): ByteArray {
         val manifest = StringBuilder()
         if (ncx != null) manifest.append("""<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>""")
@@ -323,7 +461,7 @@ class ImportedBookTest {
         val opf = """
             <package><metadata>
             <dc:title>The Trilogy</dc:title>
-            <dc:creator>Ada Lovelace</dc:creator>
+            <dc:creator>Ada Lovelace</dc:creator>$details
             </metadata><manifest>$manifest</manifest><spine>$spine</spine></package>
         """.trimIndent()
         val container = """
