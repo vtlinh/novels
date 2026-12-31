@@ -41,7 +41,7 @@ object TtsPlay {
     fun shouldRebind(ticks: Int, connecting: Boolean): Boolean =
         !connecting && ticks > 0 && ticks % LOAD_REBIND_EVERY == 0
 
-    /* and how long, once there are voices, for the saved one to be among them
+    /* How many polls to wait, once there are voices, for the saved one to be among them
        or for enough of a chapter to tell its language by */
     const val RESTORE_MAX_TICKS = 15
 

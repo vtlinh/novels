@@ -52,9 +52,7 @@ object TtsWarmup {
         connecting = false
     }
 
-    private fun hasVoices(): Boolean = try {
-        engine?.voices.orEmpty().any { !GoogleTts.isNetwork(it) }
-    } catch (e: Exception) { false }
+    private fun hasVoices(): Boolean = GoogleTts.offlineVoices(engine).any()
 
     private fun bind() {
         if (ReaderActivity.isOpen()) return

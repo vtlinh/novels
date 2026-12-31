@@ -387,8 +387,8 @@ object ReaderText {
     private fun isBreak(c: Char) = c == '\n' || c == ' ' || c == '⁂' || c == '\uFFFC'
 
     private fun firstContent(body: CharSequence): Int? =
-        body.indices.firstOrNull { !isBreak(body[it]) }
+        body.indexOfFirst { !isBreak(it) }.takeIf { it >= 0 }
 
     private fun lastParagraph(body: CharSequence): Int? =
-        body.indices.lastOrNull { !isBreak(body[it]) }?.let { paraStartOf(body, it) }
+        body.indexOfLast { !isBreak(it) }.takeIf { it >= 0 }?.let { paraStartOf(body, it) }
 }

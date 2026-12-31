@@ -608,7 +608,7 @@ class ReaderActivity : AppCompatActivity() {
         if (ownsTts) rememberReading()
 
         english = EnglishOnly.enabled(this) || prefs.getString("readerLang", "en") == "en"
-        fontSp = savedFont()
+        fontSp = ReadingSettingsPanel.savedFont(prefs)
 
         titleBar = findViewById(R.id.readerTitle)
         list = findViewById(R.id.readerList)
@@ -1267,11 +1267,7 @@ class ReaderActivity : AppCompatActivity() {
        Unsorted, for the questions order cannot change ("any?", "is the saved
        one there?"): the play button asks on every play, pause and poll tick,
        and sorting the whole list to answer it was wasted work. */
-    private fun offerable(): Sequence<android.speech.tts.Voice> = try {
-        boundTts()?.voices.orEmpty().asSequence().filter { !GoogleTts.isNetwork(it) }
-    } catch (e: Exception) {
-        emptySequence()
-    }
+    private fun offerable(): Sequence<android.speech.tts.Voice> = GoogleTts.offlineVoices(boundTts())
 
     private fun offerableVoices(): List<android.speech.tts.Voice> =
         offerable().sortedBy { Voices.sortKey(it.locale?.toString().orEmpty(), it.name.orEmpty()) }.toList()
@@ -1644,6 +1640,8 @@ class ReaderActivity : AppCompatActivity() {
         updateKeepAwake()
         updatePlayBtn()
         speakNext()
+        /* waiting for the next chapters to load: hold the process meanwhile */
+        if (loading && notifiedFor == null) notifyReading()
     }
 
     /* The ❮/❯ footer buttons and a headset's skip keys: move the reading
@@ -1871,7 +1869,7 @@ class ReaderActivity : AppCompatActivity() {
        rules: every return to the reader reloads them, and from then on every
        single sentence paid the timeout and abandoned another spinning thread.
        Once one is changed they get another go. */
-    private var slowRules: List<Any>? = null
+    private var slowRules: List<Triple<String, Set<RegexOption>, String>>? = null
 
     private fun ruleTexts() =
         (userSpeechRules + defaultSpeechRules).map { (re, say) -> Triple(re.pattern, re.options, say) }
@@ -2193,7 +2191,7 @@ class ReaderActivity : AppCompatActivity() {
         reloadSpeechRules()   // pick up any changes made on the Speech-edits screen
         resyncIfRenamed()     // a rename while we were away must not latch saving off
         reloadIfHideForeignChanged()
-        showFont(savedFont())   // changed from the novel page while we were behind it
+        showFont(ReadingSettingsPanel.savedFont(prefs))   // changed from the novel page while we were behind it
         loadNovelTtsLang()    // the novel-settings pin may have changed while away
         claimTtsIfFree()      // the novel being read may have ended since we opened
         updatePlayBtn()
@@ -2742,9 +2740,6 @@ class ReaderActivity : AppCompatActivity() {
         openAt(pos?.first ?: (nextIdx - 1).coerceAtLeast(0), pos?.second ?: 0)
     }
 
-    private fun savedFont() =
-        prefs.getFloat(ReadingSettingsPanel.FONT_KEY, ReadingSettingsPanel.FONT_DEFAULT)
-
     private fun adjustFont(delta: Float) {
         val sp = ReadingSettingsPanel.stepFont(fontSp, delta)
         prefs.edit().putFloat(ReadingSettingsPanel.FONT_KEY, sp).apply()
@@ -2810,10 +2805,9 @@ class ReaderActivity : AppCompatActivity() {
     private suspend fun readAt(i: Int): LoadedChapter? {
         val ch = chapters ?: return null
         val name = ch.ordered.getOrNull(i) ?: return null
-        val ref = (if (english) ch.translated[name] ?: ch.source[name] else ch.source[name])
-            ?: return null
+        val ref = if (english) ch.translated[name] ?: ch.source[name] else ch.source[name]
         val body = withContext(Dispatchers.IO) {
-            readRef(ref)?.let {
+            ref?.let { readRef(it) }?.let {
                 LeftOut.dim(decorateChapter(name, it), hideForeign, getColor(R.color.left_out))
             }
         }

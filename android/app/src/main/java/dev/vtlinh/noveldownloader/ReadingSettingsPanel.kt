@@ -30,6 +30,8 @@ class ReadingSettingsPanel(
         const val FONT_KEY = "readerFontSize"
         const val FONT_DEFAULT = 16f
         const val SLEEP_KEY = "sleepMinutes"
+        fun savedFont(prefs: android.content.SharedPreferences): Float =
+            prefs.getFloat(FONT_KEY, FONT_DEFAULT)
         fun stepFont(current: Float, delta: Float): Float = (current + delta).coerceIn(12f, 50f)
     }
 
@@ -155,7 +157,7 @@ class ReadingSettingsPanel(
                 },
             )
         }
-        fun fontNow(): Float = reader?.fontSp?.invoke() ?: prefs.getFloat(FONT_KEY, FONT_DEFAULT)
+        fun fontNow(): Float = reader?.fontSp?.invoke() ?: savedFont(prefs)
         /* one-line preview of the current size (ellipsized, never wrapped) */
         val fontSample = TextView(ctx).apply {
             text = "The quick brown fox jumps over the lazy dog"
