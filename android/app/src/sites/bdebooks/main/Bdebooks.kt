@@ -96,22 +96,16 @@ object Bdebooks : Site {
     override fun isCompleted(doc: Document) = true
 
     override fun title(doc: Document) =
-        doc.selectFirst("h1.bk-title")?.text()?.trim()?.ifEmpty { null }
+        SiteHelp.textOf(doc, "h1.bk-title")
 
     override fun author(doc: Document): String? =
-        doc.select("p.bkp-byline a").map { it.text().trim() }.filter { it.isNotEmpty() }
-            .joinToString(", ").ifEmpty { null }
+        SiteHelp.joined(doc.select("p.bkp-byline a"))
 
     override fun genres(doc: Document): String? =
-        doc.select("ul.bkp-tags a").map { it.text().trim() }.filter { it.isNotEmpty() }
-            .joinToString(", ").ifEmpty { null }
+        SiteHelp.joined(doc.select("ul.bkp-tags a"))
 
-    override fun description(doc: Document): String? {
-        val el = doc.selectFirst(".bkp-desc .bk-prose") ?: return null
-        return el.select("p").map { it.text().replace(' ', ' ').trim() }
-            .filter { it.isNotEmpty() }
-            .joinToString("\n\n").ifEmpty { null }
-    }
+    override fun description(doc: Document): String? =
+        SiteHelp.blocks(doc.select(".bkp-desc .bk-prose p"))
 
     /* "5.0 out of 5" over "Ratings: 1"; a book nobody has rated prints
        "No ratings yet" and no score at all. */

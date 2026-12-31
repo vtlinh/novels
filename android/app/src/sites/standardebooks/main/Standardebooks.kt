@@ -1,6 +1,7 @@
 package dev.vtlinh.noveldownloader.sites
 
 import dev.vtlinh.noveldownloader.Site
+import dev.vtlinh.noveldownloader.SiteHelp
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URI
@@ -124,26 +125,18 @@ object Standardebooks : Site {
     override fun isCompleted(doc: Document) = true
 
     override fun title(doc: Document) =
-        doc.selectFirst("article.ebook h1[property=schema:name]")?.text()?.trim()?.ifEmpty { null }
+        SiteHelp.textOf(doc, "article.ebook h1[property=schema:name]")
 
     /* Each author is a link in the header under the title; a book can have
        more than one (English as She Is Spoke has two). */
     override fun author(doc: Document): String? =
-        doc.select("article.ebook > header [property=schema:author] > [property=schema:name]")
-            .map { it.text().trim() }.filter { it.isNotEmpty() }
-            .joinToString(", ").ifEmpty { null }
+        SiteHelp.joined(doc.select("article.ebook > header [property=schema:author] > [property=schema:name]"))
 
     override fun genres(doc: Document): String? =
-        doc.select("article.ebook ul.tags a").map { it.text().trim() }.filter { it.isNotEmpty() }
-            .joinToString(", ").ifEmpty { null }
+        SiteHelp.joined(doc.select("article.ebook ul.tags a"))
 
-    override fun description(doc: Document): String? {
-        val el = doc.selectFirst("article.ebook [property=schema:description]") ?: return null
-        val t = el.select("p").map { it.text().replace('\u00a0', ' ').trim() }
-            .filter { it.isNotEmpty() }.joinToString("\n\n")
-            .ifEmpty { el.text().replace('\u00a0', ' ').trim() }
-        return t.ifEmpty { null }
-    }
+    override fun description(doc: Document): String? =
+        doc.selectFirst("article.ebook [property=schema:description]")?.let { SiteHelp.paragraphs(it) }
 
     /* ---- the chapter page ---- */
 
@@ -230,22 +223,7 @@ object Standardebooks : Site {
 
     internal fun restate(text: String): String {
         val m = leadRe.find(text) ?: return text
-        val n = m.groupValues[1].toIntOrNull() ?: roman(m.groupValues[1]) ?: return text
-        val rest = m.groupValues[2].trim()
-        return if (rest.isEmpty()) "Chapter $n" else "Chapter $n: $rest"
-    }
-
-    private val romanRe = Regex("^M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$")
-
-    private fun roman(s: String): Int? {
-        if (s.isEmpty() || !romanRe.matches(s)) return null
-        val v = mapOf('I' to 1, 'V' to 5, 'X' to 10, 'L' to 50, 'C' to 100, 'D' to 500, 'M' to 1000)
-        var total = 0
-        for (i in s.indices) {
-            val cur = v.getValue(s[i])
-            val next = if (i + 1 < s.length) v.getValue(s[i + 1]) else 0
-            total += if (cur < next) -cur else cur
-        }
-        return total
+        val n = SiteHelp.number(m.groupValues[1]) ?: return text
+        return SiteHelp.numberedHeading(n, m.groupValues[2].trim())
     }
 }

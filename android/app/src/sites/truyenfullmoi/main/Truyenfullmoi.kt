@@ -70,8 +70,7 @@ object Truyenfullmoi : Site {
     override fun maxPage(doc: Document, slug: String) =
         SiteHelp.highestLink(doc, Regex("/" + Regex.escape(slug) + "\\.\\d+/trang-(\\d+)"))
 
-    override fun chapterNumFromUrl(url: String) =
-        chuongNumRe.findAll(url).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
+    override fun chapterNumFromUrl(url: String) = SiteHelp.lastNumber(url, chuongNumRe)
 
     /* novel page: <h3>Trạng thái:</h3><span class="text-success">Full</span>,
        against <span class="text-primary">Đang ra</span> for one still
@@ -79,10 +78,7 @@ object Truyenfullmoi : Site {
        once on each of the 52 finished novels and not at all on the other 48,
        so the mark is unambiguous rather than merely usual. */
     override fun isCompleted(doc: Document) =
-        doc.select("span.text-success").any {
-            val t = it.text().trim()
-            t.equals("Full", true) || t.contains("Hoàn", true)
-        }
+        doc.select("span.text-success").any { SiteHelp.saysFinished(it.text()) }
 
     /* h3.title, not the shared og:title chain: this host serves no og:title
        on any of the 100 captured pages, so the chain would reach h3.title by
@@ -91,12 +87,11 @@ object Truyenfullmoi : Site {
        element that actually carries the name. Measured: present on all 100,
        and the same length as the slug on every one of them. */
     override fun title(doc: Document) =
-        doc.selectFirst("h3.title")?.text()?.trim()?.ifEmpty { null }
-            ?: doc.selectFirst("h1")?.text()?.trim()?.ifEmpty { null }
+        SiteHelp.textOf(doc, "h3.title") ?: SiteHelp.textOf(doc, "h1")
 
     override fun author(doc: Document) =
         SiteHelp.infoField(doc, "Tác giả")
-            ?: doc.selectFirst("a[itemprop=author]")?.text()?.trim()?.ifEmpty { null }
+            ?: SiteHelp.textOf(doc, "a[itemprop=author]")
 
     override fun genres(doc: Document) = SiteHelp.infoField(doc, "Thể loại")
 
