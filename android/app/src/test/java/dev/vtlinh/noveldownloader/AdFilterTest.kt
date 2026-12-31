@@ -70,7 +70,10 @@ class AdFilterTest {
             "hắt xuống mặt đường nhựa ẩm hơi mưa."
         assertTrue(page.contains(sentence))
         assertFalse(Extractor.isFurniture(sentence))
+        assertFalse(Extractor.isFurniture("Cô bấm vào quảng cáo rồi tắt máy."))
         assertTrue(Extractor.isFurniture("Vui lòng tắt quảng cáo để đọc truyện"))
+        assertTrue(Extractor.isFurniture("Bấm vào quảng cáo để ủng hộ nhóm dịch"))
+        assertTrue(Extractor.isFurniture("[Quảng cáo]"))
     }
 
     /* "do have a seat" is dialogue; "do read on at…" is the site talking */

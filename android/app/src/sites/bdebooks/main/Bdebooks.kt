@@ -105,7 +105,7 @@ object Bdebooks : Site {
         SiteHelp.joined(doc.select("ul.bkp-tags a"))
 
     override fun description(doc: Document): String? =
-        SiteHelp.blocks(doc.select(".bkp-desc .bk-prose p"))
+        doc.selectFirst(".bkp-desc .bk-prose")?.let { SiteHelp.blocks(it.select("p")) }
 
     /* "5.0 out of 5" over "Ratings: 1"; a book nobody has rated prints
        "No ratings yet" and no score at all. */
