@@ -375,7 +375,7 @@ object Gutenberg : Site {
     private fun headText(h: Element): String {
         val c = h.clone()
         c.select("*").filter { it !== c && (isPageNumber(it) || it.hasClass("caption")) }.forEach { it.remove() }
-        val t = c.text().replace('\u00a0', ' ').trim()
+        val t = SiteHelp.plainText(c)
         if (t.isNotEmpty()) return t
         return c.select("img[alt]").joinToString(" ") { it.attr("alt").trim() }.trim()
     }

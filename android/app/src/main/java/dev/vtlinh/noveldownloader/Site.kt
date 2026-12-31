@@ -319,7 +319,7 @@ internal object SiteHelp {
         return paragraphs(el)?.let { withoutSummaryLabel(it) }
     }
 
-    fun withoutSummaryLabel(t: String): String? = t.removePrefix("SUMMARY").trim().ifEmpty { null }
+    fun withoutSummaryLabel(t: String): String? = t.removePrefix("SUMMARY").removePrefix("summary").trim().ifEmpty { null }
 
     /* ---- chapter headings ---- */
 
