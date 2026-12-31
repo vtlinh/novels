@@ -1322,6 +1322,10 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     /* voice/rate/pitch are stored PER LANGUAGE ("ttsRate:en", ...) */
+    private fun ttsVoiceKey(lang: String) = "ttsVoice:$lang"
+    private fun ttsRateKey(lang: String) = "ttsRate:$lang"
+    private fun ttsPitchKey(lang: String) = "ttsPitch:$lang"
+
     private fun applyTtsConfig(lang: String) {
         /* Changed from a reader on standby: the settings are shared, so the
            novel being read picks them up at its next sentence. */
@@ -1331,13 +1335,13 @@ class ReaderActivity : AppCompatActivity() {
         }
         val t = tts ?: return
         curTtsLang = lang
-        t.setSpeechRate(prefs.getFloat("ttsRate:$lang", 1f))
-        t.setPitch(prefs.getFloat("ttsPitch:$lang", 1f))
+        t.setSpeechRate(prefs.getFloat(ttsRateKey(lang), 1f))
+        t.setPitch(prefs.getFloat(ttsPitchKey(lang), 1f))
         /* From the offerable set, so a network voice saved before they were
            dropped cannot go on being applied behind a picker that no longer
            lists it — it simply stops resolving, and the locale default below
            takes over, which is what the picker shows. */
-        val saved = prefs.getString("ttsVoice:$lang", null)
+        val saved = prefs.getString(ttsVoiceKey(lang), null)
         val v = saved?.let { name -> offerable().firstOrNull { it.name == name } }
         if (v != null) {
             t.voice = v
@@ -1407,9 +1411,8 @@ class ReaderActivity : AppCompatActivity() {
             if (voiceWait.keepRestoring()) scheduleVoicePoll(TtsPlay.LOAD_POLL_MS)
             return
         }
-        val saved = prefs.getString("ttsVoice:$lang", null) ?: return  // default → nothing to restore
-        val present = offerable().any { it.name == saved }
-        if (present) {
+        val saved = prefs.getString(ttsVoiceKey(lang), null) ?: return  // default → nothing to restore
+        if (offerable().any { it.name == saved }) {
             applyTtsConfig(lang)   // sets curTtsLang + the saved voice
         } else if (voiceWait.keepRestoring()) {
             scheduleVoicePoll(TtsPlay.LOAD_POLL_MS)
@@ -1864,25 +1867,29 @@ class ReaderActivity : AppCompatActivity() {
        user would notice between two spoken lines */
     private val RULE_BUDGET_MS = 150L
 
-    /* Latched once a rule blows its budget. Without it, reloadSpeechRules in
-       onResume put the runaway straight back — a screen off/on, a call, a trip
-       to the chapter list — and from then on every single sentence paid the
-       timeout and abandoned another spinning thread. */
-    private var rulesTooSlow = false
+    /* The rules that blew the budget. They stay off while they are the same
+       rules: every return to the reader reloads them, and from then on every
+       single sentence paid the timeout and abandoned another spinning thread.
+       Once one is changed they get another go. */
+    private var slowRules: List<Any>? = null
+
+    private fun ruleTexts() =
+        (userSpeechRules + defaultSpeechRules).map { (re, say) -> Triple(re.pattern, re.options, say) }
+
+    private fun noSpeechRules() {
+        userSpeechRules = emptyList()
+        defaultSpeechRules = emptyList()
+    }
 
     private fun reloadSpeechRules() {
-        if (rulesTooSlow) {
-            userSpeechRules = emptyList()
-            defaultSpeechRules = emptyList()
-            return
-        }
         try {
-            val slug = slug
             userSpeechRules = SpeechEdits.enabledUserRules(this, slug)
             defaultSpeechRules = SpeechEdits.enabledDefaultRules(this, slug)
         } catch (e: Exception) {
-            userSpeechRules = emptyList()
-            defaultSpeechRules = emptyList()
+            noSpeechRules()
+        }
+        if (slowRules != null) {
+            if (ruleTexts() == slowRules) noSpeechRules() else slowRules = null
         }
     }
 
@@ -1913,9 +1920,8 @@ class ReaderActivity : AppCompatActivity() {
             SpeechText.apply(rules, sentence, fold, sayNumbers = say)
         }
         if (out == null) {
-            rulesTooSlow = true
-            userSpeechRules = emptyList()
-            defaultSpeechRules = emptyList()
+            slowRules = ruleTexts()
+            noSpeechRules()
             android.widget.Toast.makeText(
                 this, "A speech-edit rule is too slow — rules turned off for now", android.widget.Toast.LENGTH_LONG,
             ).show()
@@ -2489,91 +2495,60 @@ class ReaderActivity : AppCompatActivity() {
            The language is named once in the header, not on every row. */
         var lang = profileLang()
         val heading = TextView(ctx).apply {
-            text = "TTS — " + Voices.ownNameOf(lang)
             textSize = 15f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             setTextColor(getColor(R.color.fg))
             setPadding(0, 0, 0, dp(4))
         }
         root.addView(heading)
-        fun retitle() {
-            heading.text = "TTS — " + Voices.ownNameOf(lang)
-        }
-        val langSpinner = if (asDocument()) null else android.widget.Spinner(ctx).also { spin ->
+        val langSpinner = android.widget.Spinner(ctx)
+        if (!asDocument()) {
             root.addView(label("Language"))
-            spin.adapter = android.widget.ArrayAdapter(
+            langSpinner.adapter = android.widget.ArrayAdapter(
                 ctx, android.R.layout.simple_spinner_dropdown_item,
                 Voices.PICKER,
             )
-            spin.setSelection(Voices.pickerPosition(novelTtsLang))
-            root.addView(spin)
+            langSpinner.setSelection(Voices.pickerPosition(novelTtsLang))
+            root.addView(langSpinner)
         }
 
         root.addView(label("Voice"))
-        /* nothing for this language → show everything rather than nothing,
-           and say so underneath rather than leave the mismatch unexplained */
-        fun voiceList(): List<android.speech.tts.Voice> = voicesFor(lang).ifEmpty { offerableVoices() }
-        var voices = voiceList()
+        var voices = emptyList<android.speech.tts.Voice>()
         val spinner = android.widget.Spinner(ctx)
-        /* Only a real tap on the spinner may overwrite the saved voice. A
-           programmatic (re)fill selects "Default" whenever voices haven't
-           loaded yet — without this guard that fill fires onItemSelected and
-           WIPES ttsVoice:$lang, so the pick could never be recovered. */
-        var userPicked = false
-        @Suppress("ClickableViewAccessibility")
-        spinner.setOnTouchListener { _, _ -> userPicked = true; false }
-        fun fillSpinner() {
+        val note = label("")
+        root.addView(spinner)
+        root.addView(note)
+        /* what the sheet says about `lang`: when it opens, when another is
+           picked, and when the voices arrive */
+        fun showLang() {
+            heading.text = "TTS — " + Voices.ownNameOf(lang)
+            /* nothing for this language → show everything rather than nothing,
+               and say so underneath rather than leave the mismatch unexplained */
+            val own = voicesFor(lang)
+            voices = own.ifEmpty { offerableVoices() }
+            val unexplained = own.isEmpty() && voices.isNotEmpty()
+            note.visibility = if (unexplained) android.view.View.VISIBLE else android.view.View.GONE
+            if (unexplained) note.text = noVoiceNote(lang)
             spinner.adapter = android.widget.ArrayAdapter(
                 ctx, android.R.layout.simple_spinner_dropdown_item,
                 listOf("Default") + voices.map { Voices.label(it.locale?.toString().orEmpty(), it.name.orEmpty()) },
             )
-            val savedVoice = prefs.getString("ttsVoice:$lang", null)
-            val savedIdx = voices.indexOfFirst { it.name == savedVoice }
-            spinner.setSelection(if (savedIdx >= 0) savedIdx + 1 else 0)
+            val savedVoice = prefs.getString(ttsVoiceKey(lang), null)
+            spinner.setSelection(voices.indexOfFirst { it.name == savedVoice } + 1)
         }
-        fillSpinner()
-        langSpinner?.let { spin ->
-            var langPicked = false
-            @Suppress("ClickableViewAccessibility")
-            spin.setOnTouchListener { _, _ -> langPicked = true; false }
-            spin.onItemSelectedListener =
-                object : android.widget.AdapterView.OnItemSelectedListener {
-                    override fun onItemSelected(
-                        parent: android.widget.AdapterView<*>?,
-                        view: android.view.View?,
-                        pos: Int,
-                        id: Long,
-                    ) {
-                        if (!langPicked) return
-                        langPicked = false
-                        persistTtsLang(Voices.pickerLang(pos))
-                        curTtsLang = ""
-                        lang = profileLang()
-                        retitle()
-                        applyTtsConfig(lang)
-                        voices = voiceList()
-                        fillSpinner()
-                    }
-                    override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
-                }
+        showLang()
+        onPicked(spinner) { pos ->
+            if (pos == 0) prefs.edit().remove(ttsVoiceKey(lang)).apply()
+            else prefs.edit().putString(ttsVoiceKey(lang), voices[pos - 1].name).apply()
+            applyTtsConfig(lang)
         }
-        spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(
-                parent: android.widget.AdapterView<*>?,
-                view: android.view.View?,
-                pos: Int,
-                id: Long,
-            ) {
-                if (!userPicked) return   // ignore programmatic fills
-                userPicked = false
-                if (pos == 0) prefs.edit().remove("ttsVoice:$lang").apply()
-                else prefs.edit().putString("ttsVoice:$lang", voices[pos - 1].name).apply()
-                applyTtsConfig(lang)
-            }
-            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        onPicked(langSpinner) { pos ->
+            persistTtsLang(Voices.pickerLang(pos))
+            curTtsLang = ""
+            lang = profileLang()
+            showLang()
+            applyTtsConfig(lang)
         }
-        root.addView(spinner)
-        if (voices.isNotEmpty() && voicesFor(lang).isEmpty()) root.addView(label(noVoiceNote(lang)))
         if (voices.isEmpty()) {
             /* Engine dropped, still connecting, or genuinely broken (e.g. a
                crashed Google TTS). Keep polling while the sheet is open,
@@ -2633,9 +2608,8 @@ class ReaderActivity : AppCompatActivity() {
             var tick = 0
             fun refresh() {
                 if (!sheet.isShowing) return
-                voices = voiceList()
-                if (voices.isNotEmpty()) {
-                    fillSpinner()
+                if (hasOfferableVoices()) {
+                    showLang()
                     applyTtsConfig(lang)   // voices arrived → apply the saved voice now
                     diag.text = ""
                     updatePlayBtn()
@@ -2704,15 +2678,37 @@ class ReaderActivity : AppCompatActivity() {
             row.addView(valueTv)
             root.addView(row)
         }
-        sliderRow("Rate", { prefs.getFloat("ttsRate:$lang", 1f) }) {
-            prefs.edit().putFloat("ttsRate:$lang", it).apply()
+        sliderRow("Rate", { prefs.getFloat(ttsRateKey(lang), 1f) }) {
+            prefs.edit().putFloat(ttsRateKey(lang), it).apply()
         }
-        sliderRow("Pitch", { prefs.getFloat("ttsPitch:$lang", 1f) }) {
-            prefs.edit().putFloat("ttsPitch:$lang", it).apply()
+        sliderRow("Pitch", { prefs.getFloat(ttsPitchKey(lang), 1f) }) {
+            prefs.edit().putFloat(ttsPitchKey(lang), it).apply()
         }
 
         sheet.setContentView(root)
         sheet.show()
+    }
+
+    /* Only a real tap on the spinner counts. Filling it selects a row too, and
+       "Default" whenever voices haven't loaded yet: taken for a choice, that
+       WIPED the saved voice, and the pick could never be recovered. */
+    @Suppress("ClickableViewAccessibility")
+    private fun onPicked(spinner: android.widget.Spinner, then: (Int) -> Unit) {
+        var touched = false
+        spinner.setOnTouchListener { _, _ -> touched = true; false }
+        spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(
+                parent: android.widget.AdapterView<*>?,
+                view: android.view.View?,
+                pos: Int,
+                id: Long,
+            ) {
+                if (!touched) return
+                touched = false
+                then(pos)
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()

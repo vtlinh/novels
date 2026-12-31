@@ -36,7 +36,9 @@ object SpeechText {
     /* Quote marks Google TTS reads aloud as "single quote" / "quote".
        Opening ‘ and closing ’ are different characters; a rule that
        matches only the one that was typed leaves the other standing. */
-    const val QUOTE_CHARS = "\\u2018\\u2019\\u201A\\u201B\\u0027\\u0060\\u00B4\\u201C\\u201D\\u201E\\u0022"
+    private const val SINGLE_QUOTES = "\\u2018\\u2019\\u201A\\u201B\\u0027\\u0060\\u00B4"
+    private const val DOUBLE_QUOTES = "\\u201C\\u201D\\u201E\\u0022"
+    private const val QUOTE_CHARS = SINGLE_QUOTES + DOUBLE_QUOTES
 
     /* A quote not inside a word. An apostrophe in don't sits between
        letters and is left alone. */
@@ -107,28 +109,22 @@ object SpeechText {
         return out.toString()
     }
 
-    private val SINGLE_QUOTE_CHARS = setOf(
-        '\'', '\u2018', '\u2019', '\u201A', '\u201B', '`', '\u00B4',
-    )
-    private val DOUBLE_QUOTE_CHARS = setOf('"', '\u201C', '\u201D', '\u201E')
-    private val SINGLE_QUOTE_CLASS = "[\\u2018\\u2019\\u201A\\u201B\\u0027\\u0060\\u00B4]"
-    private val DOUBLE_QUOTE_CLASS = "[\\u201C\\u201D\\u201E\\u0022]"
-
     /* A literal rule whose pattern is one quote matches every quote that
        looks like it, at a word edge. Typed ‘ did not match the closing ’,
        so the preview deleted one mark and TTS still said "single quote". */
     fun literalPattern(pattern: String, wholeWord: Boolean): String {
-        if (pattern.length == 1) {
-            val c = pattern[0]
-            if (c in SINGLE_QUOTE_CHARS) return "(?<!\\w)$SINGLE_QUOTE_CLASS+(?!\\w)"
-            if (c in DOUBLE_QUOTE_CHARS) return "(?<!\\w)$DOUBLE_QUOTE_CLASS+(?!\\w)"
+        for (quotes in listOf(SINGLE_QUOTES, DOUBLE_QUOTES)) {
+            if (Regex("[$quotes]").matches(pattern)) return "(?<!\\w)[$quotes]+(?!\\w)"
         }
         /* apply() closes the gaps in the sentence, so a ". . ." copied from
            the page has to lose them too or it never matches */
-        var p = Regex.escape(joinSpacedDots(pattern))
-        if (wholeWord) p = "\\b(?:$p)\\b"
-        return p
+        val literal = Regex.escape(joinSpacedDots(pattern))
+        return if (wholeWord) wholeWord(literal) else literal
     }
+
+    /* Whole-word boundary around a regex. Non-capturing, so $1 stays the
+       user's group. */
+    fun wholeWord(regex: String) = "\\b(?:$regex)\\b"
 
     private val WS = Regex("\\s+")
 
@@ -219,13 +215,4 @@ object SpeechText {
         if (rest > 0 || parts.isEmpty()) return n.toString()
         return parts.asReversed().joinToString(" ")
     }
-
-    /* The built-in punctuation silences, in the order the reader applies
-       them among the English defaults. Isolated so a test can ask the
-       same question the engine is asked. */
-    fun punctuationRules(): List<Pair<Regex, String>> = listOf(
-        Regex(LEADING_ELLIPSIS) to "",
-        Regex(ELLIPSIS) to "",
-        Regex(STANDALONE_QUOTES) to "",
-    )
 }
