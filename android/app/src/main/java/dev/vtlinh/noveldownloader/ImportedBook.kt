@@ -197,13 +197,8 @@ object ImportedBook {
         if (bytes.size >= 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) {
             return if (zipLooksEpub(bytes)) Format.EPUB else null
         }
-        if (isPalmBook(bytes)) return Format.KINDLE
+        if (KindleFile.isKindle(bytes)) return Format.KINDLE
         return null
-    }
-
-    private fun isPalmBook(bytes: ByteArray): Boolean {
-        if (bytes.size < 68) return false
-        return String(bytes, 60, 4, ISO) == "BOOK" && String(bytes, 64, 4, ISO) == "MOBI"
     }
 
     /* ---- EPUB ---- */
@@ -709,8 +704,9 @@ object ImportedBook {
 
     private fun readPdf(bytes: ByteArray, fallback: String): Book {
         if (indexOf(bytes, "%PDF-") < 0) throw CannotRead(COULDNT)
-        if (pdfEncrypted(bytes)) throw CannotRead(LOCKED)
-        val pages = pdfDocumentPages(bytes)
+        val byId = pdfObjects(bytes)
+        if (pdfEncrypted(bytes, byId)) throw CannotRead(LOCKED)
+        val pages = pdfDocumentPages(bytes, byId)
         if (pages.isEmpty()) throw CannotRead(NO_TEXT)
         val split = groupPages(pages)
         if (split.chapters.isEmpty()) throw CannotRead(NO_TEXT)
@@ -721,23 +717,17 @@ object ImportedBook {
     /* Pages in reading order when the file names them, pictures included.
        A file whose pages are not objects falls back to the content streams
        alone, which still has the text and simply has no pictures. */
-    private fun pdfDocumentPages(bytes: ByteArray): List<PdfPage> {
-        val structured = pdfStructured(bytes)
+    private fun pdfDocumentPages(bytes: ByteArray, byId: Map<Int, PdfObj>): List<PdfPage> {
+        val structured = pdfStructured(byId)
         if (structured.any { letters(it.text) > 0 }) return structured
         return pdfPages(bytes).map { PdfPage(it, emptyList()) }
     }
 
     private class PdfObj(val id: Int, val dict: String, val stream: ByteArray?)
 
-    private fun pdfStructured(bytes: ByteArray): List<PdfPage> {
-        val objs = pdfObjects(bytes)
-        if (objs.isEmpty()) return emptyList()
-        val byId = HashMap<Int, PdfObj>()
-        for (o in objs) if (o.id !in byId) byId[o.id] = o
-        val pages = orderedPages(objs, byId)
-        if (pages.isEmpty()) return emptyList()
+    private fun pdfStructured(byId: Map<Int, PdfObj>): List<PdfPage> {
         val out = ArrayList<PdfPage>()
-        for (page in pages) {
+        for (page in orderedPages(byId)) {
             val text = pageContents(page, byId)
             val images = pageImages(page, byId)
             if (letters(text) == 0 && images.isEmpty()) continue
@@ -746,13 +736,16 @@ object ImportedBook {
         return out
     }
 
-    private fun pdfObjects(bytes: ByteArray): List<PdfObj> {
-        val out = ArrayList<PdfObj>()
+    /* Every object in the file, by number. A PDF saved again after an edit
+       keeps the old object and adds the new one at the end, so the last of
+       a number is the one that counts. */
+    private fun pdfObjects(bytes: ByteArray): Map<Int, PdfObj> {
+        val out = LinkedHashMap<Int, PdfObj>()
         var i = 0
         while (i < bytes.size - 7) {
             val at = indexOfObj(bytes, i) ?: break
             val parsed = readObj(bytes, at) ?: break
-            out.add(parsed.first)
+            out[parsed.first.id] = parsed.first
             val next = parsed.second
             if (next <= i) break
             i = next
@@ -766,7 +759,7 @@ object ImportedBook {
             val at = indexOf(bytes, " obj", i)
             if (at < 0) return null
             val after = at + 4
-            val boundary = after >= bytes.size || isWs(bytes[after])
+            val boundary = after >= bytes.size || isDelim(bytes[after])
             if (boundary && objId(bytes, at) != null) return at
             i = at + 4
         }
@@ -824,7 +817,7 @@ object ImportedBook {
         return PdfObj(id, dict, null) to j
     }
 
-    private fun orderedPages(objs: List<PdfObj>, byId: Map<Int, PdfObj>): List<PdfObj> {
+    private fun orderedPages(byId: Map<Int, PdfObj>): List<PdfObj> {
         val out = ArrayList<PdfObj>()
         val seen = HashSet<Int>()
         fun walk(obj: PdfObj) {
@@ -835,9 +828,9 @@ object ImportedBook {
             }
             for (id in kidsOf(obj.dict)) byId[id]?.let { walk(it) }
         }
-        for (obj in objs) if (isPages(obj.dict)) walk(obj)
+        for (obj in byId.values) if (isPages(obj.dict)) walk(obj)
         if (out.isNotEmpty()) return out
-        return objs.filter { isPage(it.dict) }
+        return byId.values.filter { isPage(it.dict) }
     }
 
     private fun isPage(dict: String) =
@@ -853,19 +846,17 @@ object ImportedBook {
     private fun refIds(body: String): List<Int> =
         PDF_REF.findAll(body).map { it.groupValues[1].toInt() }.toList()
 
+    /* A page's drawing can be cut into several streams at any point, even in
+       the middle of a line, so they are read as the one they stand for. */
     private fun pageContents(page: PdfObj, byId: Map<Int, PdfObj>): String {
         val m = PDF_CONTENTS.find(page.dict) ?: return ""
-        val buf = StringBuilder()
+        val whole = ByteArrayOutputStream()
         for (id in refIds(m.groupValues[1])) {
             val obj = byId[id] ?: continue
-            val raw = obj.stream ?: continue
-            val data = decodeStream(obj.dict, raw) ?: continue
-            val text = pdfText(data)
-            if (text.isEmpty()) continue
-            if (buf.isNotEmpty()) buf.append("\n\n")
-            buf.append(text)
+            whole.write(decodeStream(obj.dict, obj.stream ?: continue) ?: continue)
+            whole.write('\n'.code)
         }
-        return buf.toString()
+        return pdfText(whole.toByteArray())
     }
 
     private fun pageImages(page: PdfObj, byId: Map<Int, PdfObj>): List<Fig> {
@@ -888,8 +879,8 @@ object ImportedBook {
        where pdfObjects does not look, but a picture is always an object of
        its own. */
     internal fun pdfPictures(bytes: ByteArray): Sequence<ByteArray> {
-        val objs = pdfObjects(bytes)
-        val byId = objs.associateBy { it.id }
+        val byId = pdfObjects(bytes)
+        val objs = byId.values
         /* what makes another picture see-through, not a picture itself */
         val masks = objs.flatMap { o -> PDF_MASK_REF.findAll(o.dict).map { it.groupValues[1].toIntOrNull() } }.toSet()
         return objs.asSequence()
@@ -900,17 +891,17 @@ object ImportedBook {
 
     private fun rasterOf(obj: PdfObj, byId: Map<Int, PdfObj>): ByteArray? {
         val raw = obj.stream ?: return null
-        if (raw.size < 4 || raw.size > 6 * 1024 * 1024) return null
+        if (raw.size > BookBytes.MAX_PICTURE) return null
         val dict = obj.dict
         if (hasFilter(dict, "DCTDecode") || hasFilter(dict, "DCT")) {
-            return raw.takeIf { isRaster(it) }
+            return raw.takeIf { BookBytes.isPictureAt(it, 0) }
         }
         if (hasFilter(dict, "FlateDecode") || hasFilter(dict, "Fl")) {
             val pixels = decodeStream(dict, raw) ?: return null
-            if (isRaster(pixels)) return pixels
+            if (BookBytes.isPictureAt(pixels, 0)) return pixels
             return pngFromRaw(dict, pixels, byId)
         }
-        if (!dict.contains("/Filter") && isRaster(raw)) return raw
+        if (!dict.contains("/Filter") && BookBytes.isPictureAt(raw, 0)) return raw
         return null
     }
 
@@ -1057,12 +1048,15 @@ object ImportedBook {
         return out
     }
 
-    private fun pdfEncrypted(bytes: ByteArray): Boolean {
+    /* A locked file says so in its trailer, or in newer files in the
+       dictionary of the stream that took the trailer's place. */
+    private fun pdfEncrypted(bytes: ByteArray, byId: Map<Int, PdfObj>): Boolean {
         val start = lastIndexOf(bytes, "trailer")
-        if (start < 0) return false
-        val end = minOf(bytes.size, start + 2000)
-        val trailer = String(bytes, start, end - start, ISO)
-        return trailer.contains("/Encrypt")
+        if (start >= 0) {
+            val end = minOf(bytes.size, start + 2000)
+            if (String(bytes, start, end - start, ISO).contains("/Encrypt")) return true
+        }
+        return byId.values.any { PDF_TYPE_XREF.containsMatchIn(it.dict) && it.dict.contains("/Encrypt") }
     }
 
     private fun skipStream(dict: String): Boolean {
@@ -1114,10 +1108,11 @@ object ImportedBook {
         val names = if (filter == null) emptyList()
         else PDF_NAME.findAll(filter).map { it.groupValues[1] }.toList()
         var data = raw
-        for (f in names.asReversed()) {
+        for (f in names) {
             data = when (f) {
                 "FlateDecode", "Fl" -> inflate(data) ?: return null
-                "ASCIIHexDecode", "AHx" -> asciiHex(data) ?: return null
+                "ASCIIHexDecode", "AHx" -> asciiHex(data)
+                "ASCII85Decode", "A85" -> ascii85(data)
                 else -> return null
             }
         }
@@ -1150,15 +1145,36 @@ object ImportedBook {
         return run(false) ?: run(true)
     }
 
-    private fun asciiHex(data: ByteArray): ByteArray? {
-        val hex = String(data, ISO).filter { it.isDigit() || it.lowercaseChar() in 'a'..'f' }
-        if (hex.isEmpty()) return ByteArray(0)
+    private fun asciiHex(data: ByteArray): ByteArray {
+        val hex = String(data, ISO).filter { it in HEX_DIGITS }
         val even = if (hex.length % 2 == 0) hex else hex + "0"
-        val out = ByteArray(even.length / 2)
-        for (i in out.indices) {
-            out[i] = even.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        return ByteArray(even.length / 2) { even.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+    }
+
+    /* Five printable characters for every four bytes, "z" for four zeros,
+       and "~>" at the end. A short last group is padded with the highest
+       digit and gives one byte fewer than it has characters. */
+    private fun ascii85(data: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        val group = IntArray(5)
+        var n = 0
+        fun flush() {
+            if (n < 2) return
+            for (k in n until 5) group[k] = 84
+            val value = group.fold(0L) { sum, digit -> sum * 85 + digit }
+            for (k in 0 until n - 1) out.write((value shr (24 - 8 * k)).toInt() and 0xFF)
+            n = 0
         }
-        return out
+        for (b in data) {
+            val c = b.toInt() and 0xFF
+            if (c == '~'.code) break
+            if (c == 'z'.code && n == 0) out.write(ByteArray(4))
+            if (c !in '!'.code..'u'.code) continue
+            group[n++] = c - '!'.code
+            if (n == 5) flush()
+        }
+        flush()
+        return out.toByteArray()
     }
 
     private fun pdfText(data: ByteArray): String {
@@ -1430,7 +1446,7 @@ object ImportedBook {
             i++
         }
         val s = hex.toString()
-        if (s.any { it !in "0123456789abcdefABCDEF" }) return null to i
+        if (s.any { it !in HEX_DIGITS }) return null to i
         val even = if (s.length % 2 == 0) s else s + "0"
         val raw = ByteArray(even.length / 2)
         for (k in raw.indices) raw[k] = even.substring(k * 2, k * 2 + 2).toInt(16).toByte()
@@ -1545,228 +1561,37 @@ object ImportedBook {
     /* ---- Kindle ---- */
 
     private fun readKindle(bytes: ByteArray, fallback: String): Book {
-        if (!isPalmBook(bytes)) throw CannotRead(KINDLE_UNSUPPORTED)
-        val records = palmRecords(bytes) ?: throw CannotRead(COULDNT)
-        val first = readPalmBook(records, 0) ?: throw CannotRead(COULDNT)
-        var best = first
-        if (first.kf8 >= 0) {
-            val k = readPalmBook(records, first.kf8) ?: readPalmBook(records, first.kf8 + 1)
-            if (k != null && !k.huff && k.html != null &&
-                (best.huff || letters(k.html) > letters(best.html ?: ""))
-            ) {
-                best = k
+        if (!KindleFile.isKindle(bytes)) throw CannotRead(KINDLE_UNSUPPORTED)
+        val file = KindleFile.open(bytes) ?: throw CannotRead(COULDNT)
+        val first = file.header(0) ?: throw CannotRead(COULDNT)
+        if (first.encrypted) throw CannotRead(LOCKED)
+        var header = first
+        var html = file.html(0, first)
+        /* the file's newer copy of the book, when it reads better */
+        for (at in if (first.kf8 < 0) emptyList() else listOf(first.kf8, first.kf8 + 1)) {
+            val newer = file.header(at) ?: continue
+            if (newer.encrypted) throw CannotRead(LOCKED)
+            val text = file.html(at, newer) ?: continue
+            if (letters(text) > letters(html)) {
+                header = newer
+                html = text
             }
+            break
         }
-        val html = best.html
-        if (best.huff || html.isNullOrBlank()) throw CannotRead(KINDLE_UNSUPPORTED)
+        if (html.isNullOrBlank()) throw CannotRead(KINDLE_UNSUPPORTED)
         val doc = Jsoup.parse(html)
         doc.select("script, style, svg").remove()
-        val pictures = if (best.images.isNotEmpty()) best.images else first.images
+        /* both copies share the pictures the first one names */
+        val pictures = file.pictures(first)
         val split = piecesFromHtml(doc.body()) { kindleFig(it, pictures) }
         if (split.chapters.isEmpty() || letters(split.chapters.joinToString("\n") { it.text }) < 20) {
             throw CannotRead(NO_TEXT)
         }
-        val title = cleanTitle(best.title).ifEmpty { fallback }
+        val title = cleanTitle(header.title).ifEmpty { fallback }
         return Book(
-            title, cleanAuthor(best.author), cleanDesc(best.description),
+            title, cleanAuthor(header.author), cleanDesc(header.description),
             Format.KINDLE, split.chapters, split.byPage,
         )
-    }
-
-    private class PalmBook(
-        val title: String,
-        val author: String,
-        val description: String,
-        val html: String?,
-        val kf8: Int,
-        val huff: Boolean,
-        val images: List<ByteArray> = emptyList(),
-    )
-
-    private fun palmRecords(bytes: ByteArray): List<ByteArray>? {
-        if (bytes.size < 78) return null
-        val n = u16(bytes, 76)
-        if (n <= 0 || n > 200_000) return null
-        if (bytes.size < 78 + n * 8) return null
-        val offsets = IntArray(n) { u32(bytes, 78 + it * 8) }
-        if (offsets.any { it < 0 || it > bytes.size }) return null
-        return List(n) { i ->
-            val start = offsets[i]
-            val end = if (i + 1 < n) offsets[i + 1].coerceAtMost(bytes.size) else bytes.size
-            if (end < start) return null
-            bytes.copyOfRange(start, end)
-        }
-    }
-
-    private fun readPalmBook(records: List<ByteArray>, index: Int): PalmBook? {
-        if (index !in records.indices) return null
-        val rec = records[index]
-        if (rec.size < 16) return null
-        val compression = u16(rec, 0)
-        if (compression != 1 && compression != 2 && compression != 17480) return null
-        val textLen = u32(rec, 4)
-        val textRecords = u16(rec, 8)
-        val encryption = u16(rec, 12)
-        if (encryption != 0) throw CannotRead(LOCKED)
-        if (textRecords <= 0 || index + textRecords >= records.size) return null
-        var encoding = 1252
-        var title = ""
-        var author = ""
-        var description = ""
-        var kf8 = -1
-        var extra = 0
-        if (rec.size >= 20 && String(rec, 16, 4, ISO) == "MOBI") {
-            val headerLen = u32(rec, 20)
-            if (rec.size >= 32) encoding = u32(rec, 28)
-            if (rec.size >= 92) {
-                val off = u32(rec, 84)
-                val len = u32(rec, 88)
-                if (len in 1..400 && off >= 0 && off + len <= rec.size) {
-                    title = decodeBytes(rec.copyOfRange(off, off + len), encoding)
-                }
-            }
-            if (rec.size >= 132 && headerLen >= 0xE4 && rec.size >= 0xF4) {
-                extra = u16(rec, 0xF2)
-            }
-            if (rec.size >= 132 && u32(rec, 128) and 0x40 != 0) {
-                val exth = parseExth(rec, 16 + headerLen, encoding)
-                if (exth.title.isNotBlank()) title = exth.title
-                author = exth.author
-                description = exth.description
-                kf8 = exth.kf8
-            }
-        }
-        val images = palmImages(records, rec)
-        if (compression == 17480) return PalmBook(title, author, description, null, kf8, true, images)
-        val parts = ArrayList<ByteArray>()
-        for (r in 1..textRecords) {
-            var chunk = records[index + r]
-            val trail = trailSize(chunk, extra)
-            if (trail in 1 until chunk.size) chunk = chunk.copyOfRange(0, chunk.size - trail)
-            parts.add(if (compression == 2) palmdoc(chunk) else chunk)
-        }
-        var all = ByteArray(parts.sumOf { it.size })
-        var p = 0
-        for (part in parts) {
-            part.copyInto(all, p)
-            p += part.size
-        }
-        if (textLen in 1 until all.size) all = all.copyOf(textLen)
-        return PalmBook(title, author, description, decodeBytes(all, encoding), kf8, false, images)
-    }
-
-    private class ExthInfo(val title: String, val author: String, val description: String, val kf8: Int)
-
-    private fun parseExth(rec: ByteArray, at: Int, encoding: Int): ExthInfo {
-        if (at < 0 || at + 12 > rec.size) return ExthInfo("", "", "", -1)
-        if (String(rec, at, 4, ISO) != "EXTH") return ExthInfo("", "", "", -1)
-        val count = u32(rec, at + 8)
-        var p = at + 12
-        val authors = ArrayList<String>()
-        var title = ""
-        var desc = ""
-        var kf8 = -1
-        var n = 0
-        while (n < count && p + 8 <= rec.size) {
-            val type = u32(rec, p)
-            val len = u32(rec, p + 4)
-            if (len < 8 || p + len > rec.size) break
-            val data = rec.copyOfRange(p + 8, p + len)
-            when (type) {
-                100 -> {
-                    val a = decodeBytes(data, encoding).trim()
-                    if (a.isNotEmpty()) authors.add(a)
-                }
-                103 -> desc = decodeBytes(data, encoding)
-                121 -> if (data.size >= 4) kf8 = u32(data, 0)
-                503 -> title = decodeBytes(data, encoding)
-            }
-            p += len
-            n++
-        }
-        return ExthInfo(title.trim(), authors.joinToString(", "), desc, kf8)
-    }
-
-    /* Trailing entries sit at the end of each text record. High flag bits
-       are the entries closest to the end, so they are measured first; the
-       value is the size of that entry including the bytes that store it.
-       Bit 0 is the overlap byte, counted last. */
-    private fun trailSize(data: ByteArray, flags: Int): Int {
-        if (flags == 0 || data.isEmpty()) return 0
-        var num = 0
-        for (bit in 15 downTo 1) {
-            if (flags and (1 shl bit) == 0) continue
-            val entry = varLen(data, data.size - num)
-            if (entry <= 0 || num + entry > data.size) return 0
-            num += entry
-        }
-        if (flags and 1 != 0) {
-            val idx = data.size - num - 1
-            if (idx < 0) return 0
-            val add = (data[idx].toInt() and 0x3) + 1
-            if (num + add > data.size) return 0
-            num += add
-        }
-        return num
-    }
-
-    private fun varLen(data: ByteArray, pos: Int): Int {
-        var result = 0
-        var shift = 0
-        var p = pos - 1
-        while (p >= 0 && shift <= 28) {
-            val b = data[p].toInt() and 0xFF
-            result = result or ((b and 0x7F) shl shift)
-            shift += 7
-            p--
-            if (b and 0x80 == 0) break
-        }
-        return result
-    }
-
-    private fun palmdoc(data: ByteArray): ByteArray {
-        val out = Grow()
-        var i = 0
-        while (i < data.size) {
-            val c = data[i].toInt() and 0xFF
-            i++
-            when {
-                c == 0 || c in 9..0x7F -> out.add(c)
-                c in 1..8 -> {
-                    val n = minOf(c, data.size - i)
-                    for (k in 0 until n) out.add(data[i + k].toInt() and 0xFF)
-                    i += n
-                }
-                c in 0x80..0xBF -> {
-                    if (i >= data.size) break
-                    val c2 = data[i].toInt() and 0xFF
-                    i++
-                    val combined = (c shl 8) or c2
-                    val distance = (combined shr 3) and 0x7FF
-                    val length = (combined and 7) + 3
-                    if (distance in 1..out.n) {
-                        val start = out.n - distance
-                        for (k in 0 until length) out.add(out.get(start + (k % distance)))
-                    }
-                }
-                else -> {
-                    out.add(' '.code)
-                    out.add(c xor 0x80)
-                }
-            }
-        }
-        return out.bytes()
-    }
-
-    private class Grow {
-        var a = ByteArray(4096)
-        var n = 0
-        fun add(b: Int) {
-            if (n == a.size) a = a.copyOf(a.size * 2)
-            a[n++] = b.toByte()
-        }
-        fun get(i: Int) = a[i].toInt() and 0xFF
-        fun bytes() = a.copyOf(n)
     }
 
     /* ---- shared text ---- */
@@ -1837,15 +1662,6 @@ object ImportedBook {
     fun cleanAuthor(s: String) = s.replace('\u0000', ' ').replace(Regex("\\s+"), " ").trim().take(200)
     private fun cleanDesc(s: String) = s.replace('\u0000', ' ').replace(Regex("\\s+"), " ").trim().take(4000)
 
-    private fun decodeBytes(data: ByteArray, encoding: Int): String {
-        val cs = when (encoding) {
-            65001 -> Charsets.UTF_8
-            1252 -> WIN
-            else -> Charsets.UTF_8
-        }
-        return String(data, cs).replace("\u0000", "").trim()
-    }
-
     /* ---- zip, paths, bytes ---- */
 
     private fun zipLooksEpub(bytes: ByteArray): Boolean = try {
@@ -1881,9 +1697,10 @@ object ImportedBook {
                     lower.endsWith(".xhtml") || lower.endsWith(".htm") ||
                     lower.endsWith(".xml") || lower.endsWith(".ncx") || lower == "mimetype"
                 if (!keep) continue
-                val data = if (image) readLimited(zis, 6 * 1024 * 1024) else readCap(zis, 8 * 1024 * 1024)
+                val data = BookBytes.readLimited(zis, if (image) BookBytes.MAX_PICTURE else MAX_TEXT_FILE)
+                if (data == null && !image) throw CannotRead(TOO_BIG)
                 if (data == null) continue
-                if (image && !isRaster(data)) continue
+                if (image && !BookBytes.isPictureAt(data, 0)) continue
                 if (image && total + data.size > MAX_BYTES) continue
                 total += data.size
                 if (!image && total > MAX_BYTES) throw CannotRead(TOO_BIG)
@@ -1929,77 +1746,19 @@ object ImportedBook {
     }
 
     private fun figBytes(bytes: ByteArray, alt: String): Fig? {
-        if (bytes.size < 32 || bytes.size > 6 * 1024 * 1024) return null
-        if (!isRaster(bytes)) return null
+        if (bytes.size < 32 || bytes.size > BookBytes.MAX_PICTURE) return null
+        if (!BookBytes.isPictureAt(bytes, 0)) return null
         return Fig(bytes, alt)
     }
 
-    private fun isRaster(b: ByteArray): Boolean = isRasterAt(b, 0)
-
-    /* Whether the bytes from `o` on start like a picture. */
-    private fun isRasterAt(b: ByteArray, o: Int): Boolean {
-        if (b.size - o < 4) return false
-        if (b[o] == 0xFF.toByte() && b[o + 1] == 0xD8.toByte()) return true
-        if (b[o] == 0x89.toByte() && b[o + 1] == 'P'.code.toByte() &&
-            b[o + 2] == 'N'.code.toByte() && b[o + 3] == 'G'.code.toByte()
-        ) return true
-        if (b[o] == 'G'.code.toByte() && b[o + 1] == 'I'.code.toByte() && b[o + 2] == 'F'.code.toByte()) return true
-        if (b.size - o >= 12 && b[o] == 'R'.code.toByte() && b[o + 1] == 'I'.code.toByte() &&
-            b[o + 8] == 'W'.code.toByte() && b[o + 9] == 'E'.code.toByte() &&
-            b[o + 10] == 'B'.code.toByte() && b[o + 11] == 'P'.code.toByte()
-        ) return true
-        return false
-    }
-
-    /* Pictures start at the record the MOBI header names. A record that is
-       not a picture is skipped, so recindex stays the count of pictures. */
-    private fun palmImages(records: List<ByteArray>, header: ByteArray): List<ByteArray> {
-        if (header.size < 112) return emptyList()
-        val first = u32(header, 108)
-        if (first <= 0 || first >= records.size) return emptyList()
-        val out = ArrayList<ByteArray>()
-        for (i in first until records.size) {
-            val img = sniffImage(records[i]) ?: continue
-            if (img.size > 6 * 1024 * 1024) continue
-            out.add(img)
-        }
-        return out
-    }
-
-    /* Compared in place, copied once on a hit: copying the rest of the
-       record at each of 64 offsets cost up to 64 copies of every picture. */
-    private fun sniffImage(rec: ByteArray): ByteArray? {
-        val limit = minOf(rec.size, 64)
-        for (i in 0 until limit) {
-            if (isRasterAt(rec, i)) return rec.copyOfRange(i, rec.size)
-        }
-        return null
-    }
-
-    private fun kindleFig(el: Element, images: List<ByteArray>): Fig? {
-        if (images.isEmpty()) return null
-        val raw = el.attr("recindex").trim().ifEmpty {
-            val src = el.attr("src")
-            Regex("""kindle:embed:0*(\d+)""", RegexOption.IGNORE_CASE)
-                .find(src)?.groupValues?.get(1).orEmpty()
-        }
-        val n = raw.toIntOrNull() ?: return null
-        if (n < 1 || n > images.size) return null
-        return Fig(images[n - 1], el.attr("alt").trim())
-    }
-
-    private fun readLimited(input: java.io.InputStream, max: Int): ByteArray? {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        var total = 0
-        while (true) {
-            val n = input.read(buf)
-            if (n < 0) break
-            total += n
-            if (total > max) return null
-            out.write(buf, 0, n)
-        }
-        return out.toByteArray()
+    /* The picture a Kindle tag names by number, counting from 1: `recindex`
+       in decimal, or a newer book's `kindle:embed:` address, whose digits
+       run 0-9 then A-V. */
+    private fun kindleFig(el: Element, pictures: List<ByteArray?>): Fig? {
+        val number = el.attr("recindex").trim().toIntOrNull()
+            ?: KINDLE_EMBED.find(el.attr("src"))?.groupValues?.get(1)?.toIntOrNull(32)
+            ?: return null
+        return pictures.getOrNull(number - 1)?.let { Fig(it, el.attr("alt").trim()) }
     }
 
     private fun zipFind(zip: Map<String, ByteArray>, path: String): ByteArray? {
@@ -2047,27 +1806,6 @@ object ImportedBook {
         }
         return out
     }
-
-    private fun readCap(input: java.io.InputStream, max: Int): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        var total = 0
-        while (true) {
-            val n = input.read(buf)
-            if (n < 0) break
-            total += n
-            if (total > max) throw CannotRead(TOO_BIG)
-            out.write(buf, 0, n)
-        }
-        return out.toByteArray()
-    }
-
-    private fun u16(b: ByteArray, o: Int) =
-        ((b[o].toInt() and 0xFF) shl 8) or (b[o + 1].toInt() and 0xFF)
-
-    private fun u32(b: ByteArray, o: Int) =
-        ((b[o].toInt() and 0xFF) shl 24) or ((b[o + 1].toInt() and 0xFF) shl 16) or
-            ((b[o + 2].toInt() and 0xFF) shl 8) or (b[o + 3].toInt() and 0xFF)
 
     private fun isWs(b: Byte) : Boolean {
         val c = b.toInt() and 0xFF
@@ -2138,10 +1876,11 @@ object ImportedBook {
     private val PDF_NEW_LINE_OPS = setOf("'", "\"", "T*", "Tm", "BT")
 
     private val PDF_TYPE_PAGE = Regex("/Type\\s*/Page\\b")
+    private val PDF_TYPE_XREF = Regex("/Type\\s*/XRef\\b")
     private val PDF_TYPE_PAGES = Regex("/Type\\s*/Pages\\b")
     private val PDF_KIDS = Regex("/Kids\\s*\\[(.*?)]", RegexOption.DOT_MATCHES_ALL)
     private val PDF_REF = Regex("(\\d+)\\s+\\d+\\s+R")
-    private val PDF_CONTENTS = Regex("/Contents\\s+(\\[.*?]|\\d+\\s+\\d+\\s+R)", RegexOption.DOT_MATCHES_ALL)
+    private val PDF_CONTENTS = Regex("/Contents\\s*(\\[.*?]|\\d+\\s+\\d+\\s+R)", RegexOption.DOT_MATCHES_ALL)
     private val PDF_XOBJECT = Regex("/XObject\\s*<<(.*?)>>", RegexOption.DOT_MATCHES_ALL)
     private val PDF_RESOURCES_REF = Regex("/Resources\\s+(\\d+)\\s+\\d+\\s+R")
     private val PDF_COLORSPACE_REF = Regex("/ColorSpace\\s+(\\d+)\\s+\\d+\\s+R")
@@ -2161,6 +1900,10 @@ object ImportedBook {
     private val SPACED_NEWLINE = Regex(" *\\n *")
     private val NEWLINE_RUN = Regex("\\n{3,}")
 
+    private val KINDLE_EMBED = Regex("kindle:embed:([0-9A-V]+)", RegexOption.IGNORE_CASE)
+
+    private const val MAX_TEXT_FILE = 8 * 1024 * 1024
+    private const val HEX_DIGITS = "0123456789abcdefABCDEF"
     private const val MIN_CHAPTER = 20
     /* about two lines of prose: under it, an unnamed piece is a scrap */
     private const val FOLD_LETTERS = 200
