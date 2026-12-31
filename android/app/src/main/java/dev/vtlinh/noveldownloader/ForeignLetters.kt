@@ -49,26 +49,29 @@ object ForeignLetters {
     }
 
     private fun hasForeign(text: String): Boolean {
-        var i = 0
-        while (i < text.length) {
-            if (isForeignAt(text, i)) return true
-            i += charsAt(text, i)
-        }
+        eachCodePoint(text) { i, _ -> if (isForeignAt(text, i)) return true }
         return false
     }
 
     private fun mostlyForeign(text: String): Boolean {
         var letters = 0
         var foreign = 0
-        var i = 0
-        while (i < text.length) {
-            if (Character.isLetter(text.codePointAt(i))) {
+        eachCodePoint(text) { i, cp ->
+            if (Character.isLetter(cp)) {
                 letters++
                 if (isForeignAt(text, i)) foreign++
             }
-            i += charsAt(text, i)
         }
         return foreign * 2 > letters
+    }
+
+    private inline fun eachCodePoint(text: String, use: (at: Int, cp: Int) -> Unit) {
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            use(i, cp)
+            i += Character.charCount(cp)
+        }
     }
 
     private fun charsAt(text: String, i: Int) = Character.charCount(text.codePointAt(i))
@@ -131,13 +134,10 @@ object ForeignLetters {
     /* Anything the reader is left with besides spaces and punctuation: a
        word, a number, a symbol or an emoji. */
     private fun saysSomething(line: String): Boolean {
-        var i = 0
-        while (i < line.length) {
-            val cp = line.codePointAt(i)
+        eachCodePoint(line) { i, cp ->
             if (!isForeignAt(line, i) &&
                 (Character.isLetterOrDigit(cp) || Character.getType(cp).toByte() in SYMBOLS)
             ) return true
-            i += Character.charCount(cp)
         }
         return false
     }
