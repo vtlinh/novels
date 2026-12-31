@@ -3,6 +3,7 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
+	A lone "advertisement" label is left out of chapters again, and a sentence about clicking an ad is kept
 	Sharing a link into the app now says what came of it, and a dropped update download keeps the update that was already waiting
 	Downloads no longer cut real sentences that mention an ad out of chapters, and your place is kept when the site moves a chapter
 	A chapter saved in place of a removed one no longer shows the old chapter's picture
