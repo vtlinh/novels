@@ -9,36 +9,18 @@
 
     <TextView
         android:id="@+id/navBrowser"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Browser"
-        android:textSize="16sp"
-        android:textColor="@color/fg"
-        android:padding="16dp"
-        android:clickable="true"
-        android:focusable="true" />
+        style="@style/DrawerItem"
+        android:text="Browser" />
 
     <TextView
         android:id="@+id/navNovels"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Library"
-        android:textSize="16sp"
-        android:textColor="@color/fg"
-        android:padding="16dp"
-        android:clickable="true"
-        android:focusable="true" />
+        style="@style/DrawerItem"
+        android:text="Library" />
 
     <TextView
         android:id="@+id/navDocuments"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Documents"
-        android:textSize="16sp"
-        android:textColor="@color/fg"
-        android:padding="16dp"
-        android:clickable="true"
-        android:focusable="true" />
+        style="@style/DrawerItem"
+        android:text="Documents" />
 
     <View
         android:layout_width="match_parent"
@@ -47,25 +29,13 @@
 
     <TextView
         android:id="@+id/navLogs"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Logs"
-        android:textSize="16sp"
-        android:textColor="@color/fg"
-        android:padding="16dp"
-        android:clickable="true"
-        android:focusable="true" />
+        style="@style/DrawerItem"
+        android:text="Logs" />
 
     <TextView
         android:id="@+id/navSettings"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Settings"
-        android:textSize="16sp"
-        android:textColor="@color/fg"
-        android:padding="16dp"
-        android:clickable="true"
-        android:focusable="true" />
+        style="@style/DrawerItem"
+        android:text="Settings" />
 
     <TextView
         android:id="@+id/navAbout"

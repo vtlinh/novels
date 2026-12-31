@@ -19,6 +19,7 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -73,7 +74,7 @@ class BrowserActivity : AppCompatActivity() {
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     private val store by lazy { DownloadStore.of(this) }
     private val recentPanel by lazy { findViewById<View>(R.id.recentPanel) }
-    private val onStartScreen get() = recentPanel.visibility == View.VISIBLE
+    private val onStartScreen get() = recentPanel.isVisible
     private var currentUrl: String = "https://truyenfull.today/"
 
     /* Novel URL waiting on a download folder being picked. Kept in prefs, not
@@ -199,7 +200,7 @@ class BrowserActivity : AppCompatActivity() {
                     currentUrl = url
                     /* don't clobber the field while the user is typing in it */
                     if (!urlEdit.hasFocus()) urlEdit.setText(url)
-                    recentPanel.visibility = View.GONE
+                    recentPanel.isVisible = false
                     syncDownloadButton(url)
                     syncTranslateBox(url)
                     syncLibraryBanner(url)
@@ -378,15 +379,14 @@ class BrowserActivity : AppCompatActivity() {
             ): android.view.View {
                 val v = super.getView(position, convertView, parent)
                 val site = Sites.forUrl("https://${history[position]}/")
-                val shown = if (site == null) View.GONE else View.VISIBLE
                 v.findViewById<TextView>(R.id.siteBlurb).apply {
                     text = site?.blurb
-                    visibility = shown
+                    isVisible = site != null
                 }
                 v.findViewById<TextView>(R.id.siteLanguage).apply {
                     text = if (site?.english == true) "EN" else "VN"
                     /* every listed site is English then, so it says nothing */
-                    visibility = if (englishOnly) View.GONE else shown
+                    isVisible = site != null && !englishOnly
                 }
                 return v
             }
@@ -398,9 +398,9 @@ class BrowserActivity : AppCompatActivity() {
         findViewById<EditText>(R.id.browseUrl).setText("")
         setDownloadButton(enabled = false, busy = false)
         /* no page open, so nothing to translate or to already own */
-        findViewById<View>(R.id.browseTranslate).visibility = View.GONE
-        findViewById<View>(R.id.libraryBanner).visibility = View.GONE
-        recentPanel.visibility = View.VISIBLE
+        findViewById<View>(R.id.browseTranslate).isVisible = false
+        findViewById<View>(R.id.libraryBanner).isVisible = false
+        recentPanel.isVisible = true
     }
 
     /* ---- download button ---- */
@@ -466,9 +466,9 @@ class BrowserActivity : AppCompatActivity() {
         val box = findViewById<CheckBox>(R.id.browseTranslate)
         /* nothing downloadable here, so nothing to offer translating */
         val site = Sites.forUrl(url)
-        if (site == null || EnglishOnly.enabled(this)) { box.visibility = View.GONE; return }
+        if (site == null || EnglishOnly.enabled(this)) { box.isVisible = false; return }
         val english = site.english
-        box.visibility = View.VISIBLE
+        box.isVisible = true
         /* detach while setting isChecked so syncing doesn't count as a tick */
         box.setOnCheckedChangeListener(null)
         box.isEnabled = !english
@@ -618,7 +618,7 @@ class BrowserActivity : AppCompatActivity() {
     private fun showBanner(text: String, onTap: () -> Unit) {
         val banner = findViewById<TextView>(R.id.libraryBanner)
         banner.text = text
-        banner.visibility = View.VISIBLE
+        banner.isVisible = true
         banner.setOnClickListener { onTap() }
     }
 
@@ -652,10 +652,10 @@ class BrowserActivity : AppCompatActivity() {
        while this page's lookup runs. */
     private fun syncLibraryBanner(url: String) {
         val banner = findViewById<TextView>(R.id.libraryBanner)
-        if (url != bannerUrl) banner.visibility = View.GONE
+        if (url != bannerUrl) banner.isVisible = false
         bannerUrl = url
         val slugKey = slugKeyFor(url)
-        if (slugKey.isEmpty()) { banner.visibility = View.GONE; return }   // names no novel
+        if (slugKey.isEmpty()) { banner.isVisible = false; return }   // names no novel
         /* downloading right now takes precedence over "you already have it":
            it's the newer truth, and re-downloading for new chapters is both */
         val busy = DownloadService.isBusy(slugKey)
@@ -663,7 +663,7 @@ class BrowserActivity : AppCompatActivity() {
         if (busy) showBusyBanner(active)
         /* every way out below that shows nothing new: a busy novel keeps the
            banner just put up, anything else has none */
-        fun noBanner() { if (!busy) banner.visibility = View.GONE }
+        fun noBanner() { if (!busy) banner.isVisible = false }
 
         val folder = prefs.getString("tree", null) ?: return noBanner()
         /* garbage-marked novels aren't in the list, so don't advertise them —

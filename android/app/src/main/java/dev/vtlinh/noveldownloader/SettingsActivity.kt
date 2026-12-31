@@ -10,6 +10,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -188,7 +189,7 @@ class SettingsActivity : AppCompatActivity() {
        The saved key stays where it is. */
     private fun syncEnglishOnly() {
         val on = EnglishOnly.enabled(this)
-        findViewById<View>(R.id.apiKeyCard).visibility = if (on) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.apiKeyCard).isVisible = !on
         bindHelp(
             R.id.autoDownloadAllHelp, "Download new chapters of every novel",
             "When the app checks for new chapters, it also downloads every chapter " +

@@ -914,11 +914,11 @@ class NovelListActivity : AppCompatActivity() {
             LibraryRow.Tag.READ ->
                 line.addView(tagPill("READ", getColor(R.color.muted), getColor(R.color.card)))
             LibraryRow.Tag.COMPLETE ->
-                line.addView(tagPill("COMPLETE", Color.parseColor("#3DDC84"), Color.parseColor("#1E3527")))
+                line.addView(tagPill("COMPLETE", getColor(R.color.complete_fg), getColor(R.color.complete_bg)))
             /* Caught up on an ongoing novel — same pill as COMPLETE, accent
                blue so it reads as "current" rather than "finished". */
             LibraryRow.Tag.UP_TO_DATE ->
-                line.addView(tagPill("UP TO DATE", Color.parseColor("#4F8CFF"), Color.parseColor("#1A2740")))
+                line.addView(tagPill("UP TO DATE", getColor(R.color.accent), getColor(R.color.accent_bg)))
             LibraryRow.Tag.DOWNLOADING, LibraryRow.Tag.QUEUED, LibraryRow.Tag.DOWNLOAD -> {
                 val busy = m.tag != LibraryRow.Tag.DOWNLOAD
                 line.addView(

@@ -20,25 +20,12 @@
 
             <TextView
                 android:id="@+id/menuBtn"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="☰"
-                android:textSize="24sp"
-                android:textColor="@color/fg"
-                android:paddingEnd="14dp"
-                android:paddingTop="2dp"
-                android:paddingBottom="2dp"
-                android:clickable="true"
-                android:focusable="true" />
+                style="@style/HeaderGlyph"
+                android:text="☰" />
 
             <TextView
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="Documents"
-                android:textSize="22sp"
-                android:textColor="@color/fg"
-                android:textStyle="bold" />
+                style="@style/HeaderTitle"
+                android:text="Documents" />
 
             <Button
                 android:id="@+id/addBtn"

@@ -11,6 +11,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -412,7 +413,7 @@ class NovelSettingsPanel(
     private fun showSiteActions() {
         val fromSite = !ImportedBook.fromFile(rec?.url.orEmpty())
         fun show(id: Int, on: Boolean) {
-            find<View>(id).visibility = if (on) View.VISIBLE else View.GONE
+            find<View>(id).isVisible = on
         }
         show(R.id.autoDownloadRow, fromSite)
         show(R.id.recheckRow, fromSite)
