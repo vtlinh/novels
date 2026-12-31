@@ -118,7 +118,6 @@ object Voices {
     fun sortKey(voiceLocale: String, voiceName: String): String =
         label(voiceLocale, voiceName).lowercase()
 
-
     /* Above this share of unaccented letters a chapter is English. Measured,
        not picked: over the 150 real chapter pages captured under the sites'
        test/resources, the unaccented share is 99.3–100% on the three English

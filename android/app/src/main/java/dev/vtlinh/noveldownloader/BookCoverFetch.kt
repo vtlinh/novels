@@ -139,7 +139,7 @@ object BookCoverFetch {
     }
 
     private fun prefs(context: Context) =
-        context.getSharedPreferences("app", Context.MODE_PRIVATE)
+        context.appPrefs
 
     private fun missed(context: Context, slug: String) =
         prefs(context).getBoolean(BookCover.MISS_PREFIX + slug, false)

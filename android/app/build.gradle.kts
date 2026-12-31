@@ -144,6 +144,9 @@ dependencies {
        deleted or misfiled chapters. */
     testImplementation("junit:junit:4.13.2")
 
+    /* The JSON classes Android brings itself, for the plain JVM tests. */
+    testImplementation("org.json:json:20240303")
+
     /* A real SQLite for the migration tests. The statements live in Schema,
        which has no Android in it, so the same list the app executes on a
        device can be executed here against a real engine — see SchemaTest.

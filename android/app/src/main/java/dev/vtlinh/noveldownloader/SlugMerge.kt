@@ -10,7 +10,7 @@ object SlugMerge {
        folder-scan novel look unrated the moment the site row appeared, and
        the library now sorts by those stars. */
     val PREF_PREFIXES = ReadingSpot.PER_NOVEL + listOf(
-        "novelRead:",
+        ChapterImages.READ_PREFIX,
         LibraryUnread.ADDED_PREFIX,
         NovelRating.PREF_PREFIX,
     )

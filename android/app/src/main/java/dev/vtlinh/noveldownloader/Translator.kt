@@ -75,6 +75,8 @@ class Translator(
         )
     }
 
+    private val store = DownloadStore.of(context)
+
     private val client = OkHttpClient.Builder()
         .callTimeout(10, TimeUnit.MINUTES)
         .build()
@@ -339,49 +341,20 @@ class Translator(
         }
     }
 
-    /* A chapter is stored gzipped whenever compression is on — since the
-       download now writes it that way from the start, not just after the
-       compress pass — so decide by what the bytes are rather than by the
-       name we happen to hold. Reading a .gz as UTF-8 would hand the API a
-       chapter of binary noise. */
     private fun readText(uri: String): String? = try {
-        context.contentResolver.openInputStream(Uri.parse(uri))?.use { ins ->
-            val bytes = ins.readBytes()
-            val gzipped = bytes.size > 1 &&
-                bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()
-            if (gzipped) {
-                java.util.zip.GZIPInputStream(bytes.inputStream()).use {
-                    it.readBytes().toString(Charsets.UTF_8)
-                }
-            } else {
-                bytes.toString(Charsets.UTF_8)
-            }
+        context.contentResolver.openInputStream(Uri.parse(uri))?.use {
+            Zips.unpacked(it.readBytes()).toString(Charsets.UTF_8)
         }
     } catch (e: Exception) { null }
 
-    private val compressOn: Boolean
-        get() = Compression.enabled(context)
-
-    private fun writeTranslated(tdir: DocumentFile, name: String, text: String): Boolean {
-        return try {
-            val body = Extractor.singleNewlines(Extractor.cleanEncoding(text))
-            /* same as the source chapters: written compressed rather than
-               saved plain for the post-download pass to rewrite */
-            if (compressOn &&
-                Zips.writeGzDoc(context.contentResolver, tdir.uri, "$name.gz", body) != null
-            ) {
-                return true
-            }
-            /* Through Zips.writeUnder, the same as a source chapter. Here a
-               short file left by a kill mid-write is a translation the next
-               run never re-sends — English truncated for good, at the API's
-               price. */
-            Zips.writeUnder(context.contentResolver, tdir.uri, Zips.partName(name), name, "text/plain") {
-                it.write(body.toByteArray(Charsets.UTF_8))
-            }
-            true
-        } catch (e: Exception) { false }
-    }
+    /* Never half a file under the real name: a short one left by a kill
+       mid-write is a translation the next run never re-sends — English
+       truncated for good, at the API's price. */
+    private fun writeTranslated(tdir: DocumentFile, name: String, text: String): Boolean = try {
+        val body = Extractor.singleNewlines(Extractor.cleanEncoding(text))
+        Zips.writeText(context.contentResolver, tdir.uri, name, body, Compression.enabled(context))
+        true
+    } catch (e: Exception) { false }
 
     private enum class Filed { SAVED, SKIPPED, MISNUMBERED, WRITE_FAILED }
 
@@ -501,7 +474,6 @@ class Translator(
     private fun mergeNames(
         parsed: JSONObject,
         glossary: LinkedHashMap<String, String>,
-        store: DownloadStore,
         folder: String,
         slug: String,
     ) {
@@ -518,8 +490,6 @@ class Translator(
         if (newPairs.isNotEmpty()) store.addNames(folder, slug, newPairs)
     }
 
-    private lateinit var store: DownloadStore
-
     /* Render the novel-folder name "English (Vietnamese)" via a Sonnet batch,
        BEFORE the folder is created, so the download saves straight into the
        English-named folder. Cached in the DB, so it's translated once. A title
@@ -528,12 +498,10 @@ class Translator(
        (caller falls back to the Vietnamese name). */
     suspend fun ensureEnglishTitle(
         vietTitle: String,
-        store: DownloadStore,
         folder: String,
         slug: String,
         isStopped: () -> Boolean,
     ): String? = withContext(Dispatchers.IO) {
-        this@Translator.store = store
         /* A cached title that is just the sanitised Vietnamese name is not a
            translation — it is the folder name a since-fixed build wrote into
            this column while claiming folder ownership. Trusting it returned
@@ -637,21 +605,19 @@ class Translator(
     /* translate every downloaded chapter not already present in translated/ */
     suspend fun translate(
         dir: DocumentFile,
-        store: DownloadStore,
         folder: String,
         slug: String,
         filenames: List<String>,
         isStopped: () -> Boolean,
     ) = withContext(Dispatchers.IO) {
-        this@Translator.store = store
-        val tdir = dir.findFile("translated")?.takeIf { it.isDirectory }
-            ?: dir.createDirectory("translated")
+        val tdir = dir.findFile(Translations.DIR)?.takeIf { it.isDirectory }
+            ?: dir.createDirectory(Translations.DIR)
         if (tdir == null) { log("Could not create translated/ folder"); return@withContext }
 
         val glossary = store.getNames(folder, slug)
 
         try {
-            recoverPendingBatches(tdir, store, folder, slug, glossary, isStopped)
+            recoverPendingBatches(tdir, folder, slug, glossary, isStopped)
         } catch (e: StoppedException) {
             log("Translation stopped."); return@withContext
         } catch (e: CancellationException) {
@@ -717,7 +683,7 @@ class Translator(
                    never contained. Only the first is worth keeping the batch
                    record for, and the two were counted as one thing. */
                 var writeFailed = 0
-                val refused = HashSet<String>()   // in the reply, but not saved
+                val returnedUnsaved = HashSet<String>()   // in the reply, but not saved
                 status("Translating bundle $bundleNo (${bundle.size} chapter(s))…")
 
                 val run = runBatch(
@@ -758,7 +724,7 @@ class Translator(
                     continue
                 }
 
-                mergeNames(parsed, glossary, store, folder, slug)
+                mergeNames(parsed, glossary, folder, slug)
 
                 val chapters = parsed.optJSONArray("chapters")
                 if (chapters != null) {
@@ -774,8 +740,8 @@ class Translator(
                             }
                         ) {
                             Filed.SAVED -> saved++
-                            Filed.MISNUMBERED -> refused.add(ch.first)
-                            Filed.WRITE_FAILED -> { writeFailed++; refused.add(ch.first) }
+                            Filed.MISNUMBERED -> returnedUnsaved.add(ch.first)
+                            Filed.WRITE_FAILED -> { writeFailed++; returnedUnsaved.add(ch.first) }
                             Filed.SKIPPED -> {}
                         }
                     }
@@ -787,7 +753,7 @@ class Translator(
                    would have fixed it. Reconcile against what we submitted. */
                 val unsaved = bundle.map { it.first }.filter { it !in done }
                 failed += unsaved.size
-                val missing = unsaved.count { it !in refused }
+                val missing = unsaved.count { it !in returnedUnsaved }
                 if (missing > 0) {
                     log("! bundle $bundleNo: $missing chapter(s) missing from the reply — left for a re-run")
                 }
@@ -831,7 +797,6 @@ class Translator(
        original run would have, instead of paying to redo the work. */
     private suspend fun recoverPendingBatches(
         tdir: DocumentFile,
-        store: DownloadStore,
         folder: String,
         slug: String,
         glossary: LinkedHashMap<String, String>,
@@ -888,7 +853,7 @@ class Translator(
                 if (msg != null && msg.optString("stop_reason") != "max_tokens") {
                     val parsed = parseBundle(messageText(msg))
                     if (parsed != null) {
-                        mergeNames(parsed, glossary, store, folder, slug)
+                        mergeNames(parsed, glossary, folder, slug)
                         val chapters = parsed.optJSONArray("chapters")
                         if (chapters != null) {
                             for (i in 0 until chapters.length()) {
@@ -902,7 +867,7 @@ class Translator(
                                    number the site prints, and this app exists
                                    because those two are not the same. */
                                 val filed = fileReply(tdir, folder, slug, fn, text, done, "recovered") {
-                                    readHeadingNum(store, folder, slug, fn)
+                                    readHeadingNum(folder, slug, fn)
                                 }
                                 if (filed == Filed.SAVED) n++
                                 if (filed == Filed.WRITE_FAILED) recWriteFailed++
@@ -941,7 +906,7 @@ class Translator(
                    the distinction has to be made on this side as well. */
                 if (unaccounted > 0 && recWriteFailed > 0) {
                     log("! batch …${rec.batchId.takeLast(8)}: $unaccounted chapter(s) not saved — keeping it for the next run")
-                    retryLater(store, rec, "could not write results")
+                    retryLater(rec, "could not write results")
                     continue
                 }
                 if (unaccounted > 0) {
@@ -963,7 +928,7 @@ class Translator(
                     }
                     Translations.RecoveryVerdict.KEEP ->
                         log("! could not recover batch …${rec.batchId.takeLast(8)} this time (${e.message}); will try again next run")
-                    Translations.RecoveryVerdict.COUNT -> retryLater(store, rec, e.message)
+                    Translations.RecoveryVerdict.COUNT -> retryLater(rec, e.message)
                 }
             }
         }
@@ -971,7 +936,7 @@ class Translator(
 
     /* The chapter number printed at the top of a saved chapter, read back off
        disk — what a translated reply's own heading has to agree with. */
-    private fun readHeadingNum(store: DownloadStore, folder: String, slug: String, fn: String): Int? {
+    private fun readHeadingNum(folder: String, slug: String, fn: String): Int? {
         /* `chapters.uri` holds a FULL document URI — every writer of the column
            stores `uri.toString()` — not a document id and never a "gz::" ref
            (that shape exists only inside ChapterListActivity's own listing).
@@ -991,7 +956,7 @@ class Translator(
     private fun headingNumber(text: String): Int? =
         Extractor.parseHeading(text.lineSequence().firstOrNull().orEmpty()).first
 
-    private fun retryLater(store: DownloadStore, rec: PendingBatch, why: String?) {
+    private fun retryLater(rec: PendingBatch, why: String?) {
         val tries = store.bumpPendingTries(rec.batchId)
         if (tries >= RECOVER_MAX_TRIES) {
             log("! batch …${rec.batchId.takeLast(8)} failed recovery $tries times ($why); giving up")

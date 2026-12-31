@@ -210,7 +210,6 @@ object Listing {
         return Found(loose, loose.isNotEmpty())
     }
 
-
     /* Pages that reported "not there" and can be written off as the page
        count over-reading the pagination, rather than as holes in the listing.
 

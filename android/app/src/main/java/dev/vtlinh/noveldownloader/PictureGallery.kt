@@ -67,8 +67,7 @@ object PictureGallery {
         val host = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
         if (activity.isFinishing || activity.isDestroyed) return
         close()
-        val density = activity.resources.displayMetrics.density
-        val dp: (Int) -> Int = { n -> (n * density).toInt() }
+        val dp: (Int) -> Int = activity::dp
         val edge = maxOf(
             activity.resources.displayMetrics.widthPixels,
             activity.resources.displayMetrics.heightPixels,

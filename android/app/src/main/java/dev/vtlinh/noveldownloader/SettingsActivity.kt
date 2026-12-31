@@ -34,7 +34,7 @@ class SettingsActivity : AppCompatActivity() {
         )
     }
 
-    private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+    private val prefs by lazy { appPrefs }
     /* bumped on every scan so a slower walk cannot overwrite a newer folder */
     private var storageGen = 0
 
@@ -82,7 +82,7 @@ class SettingsActivity : AppCompatActivity() {
            new downloads, off → uncompress everything and download plain. The
            background service converts the library to match either way. */
         bindCheck(R.id.compressCheck, Compression.enabled(this)) { checked ->
-            val hasFolder = prefs.getString("tree", null) != null
+            val hasFolder = prefs.libraryFolder != null
             prefs.edit()
                 .putBoolean("compressNovels", checked)
                 .putBoolean("compressJobActive", hasFolder)
@@ -295,7 +295,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun updateFolderLabel() {
-        val tree = prefs.getString("tree", null)
+        val tree = prefs.libraryFolder
         findViewById<TextView>(R.id.folderLabel).text =
             if (tree == null) "No folder selected"
             else folderDisplayName(tree)
@@ -308,7 +308,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun refreshStorage() {
         val gen = ++storageGen
         val label = findViewById<TextView>(R.id.storageUsedLabel)
-        val tree = prefs.getString("tree", null)
+        val tree = prefs.libraryFolder
         if (tree == null) {
             label.text = "—"
             return
@@ -350,9 +350,7 @@ class SettingsActivity : AppCompatActivity() {
         val byName = HashMap<String, Saf.Entry>()
         for (e in root) if (e.isDir) byName[e.name] = e
         fun kids(docId: String) = try {
-            Saf.children(contentResolver, treeUri, docId).map {
-                Folder.Item(it.name, it.docId, it.isDir, it.size)
-            }
+            Saf.children(contentResolver, treeUri, docId).map { it.toItem() }
         } catch (e: Exception) {
             emptyList()
         }
@@ -372,13 +370,10 @@ class SettingsActivity : AppCompatActivity() {
             }
             /* mtime BEFORE the listing, same race Folder.Stamp documents */
             val listing = kids(dir.docId)
-            val translated = listing.firstOrNull { it.isDir && it.name == "translated" }
+            val translated = listing.firstOrNull { it.isDir && it.name == Translations.DIR }
             val trNow = translated?.let { Saf.modified(contentResolver, treeUri, it.ref) } ?: 0L
             val stamp = Folder.Stamp(dir.docId, dirMod, translated?.ref ?: "", trNow)
-            var got = Storage.of(listing)
-            if (translated != null) got += Storage.of(kids(translated.ref))
-            val scenes = listing.firstOrNull { it.isDir && it.name == Scenes.DIR }
-            if (scenes != null) got += Storage.ofScenes(kids(scenes.ref))
+            val got = Storage.ofNovel(listing, ::kids)
             acc += got
             if (got.files == 0 || got.files != got.unknown) {
                 try { store.setDiskBytes(tree, row.slug, got.bytes, stamp) } catch (e: Exception) {}

@@ -11,8 +11,7 @@ package dev.vtlinh.noveldownloader
 object NovelErase {
 
     val PREF_PREFIXES = ReadingSpot.PER_NOVEL + listOf(
-        "novelHot:",
-        "novelRead:",
+        ChapterImages.READ_PREFIX,
         LibraryUnread.ADDED_PREFIX,
         /* a string set too, and not in SlugMerge's list for the same reason */
         ReadPictures.ASKED_PREFIX,

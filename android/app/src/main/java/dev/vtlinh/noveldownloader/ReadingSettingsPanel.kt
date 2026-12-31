@@ -35,7 +35,7 @@ class ReadingSettingsPanel(
         fun stepFont(current: Float, delta: Float): Float = (current + delta).coerceIn(12f, 50f)
     }
 
-    private val prefs = host.getSharedPreferences("app", android.content.Context.MODE_PRIVATE)
+    private val prefs = host.appPrefs
 
     val view = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
 
@@ -46,7 +46,7 @@ class ReadingSettingsPanel(
     private var saveShake: () -> Unit = {}
     private var stopShakeTest: (() -> Unit)? = null
 
-    private fun dp(v: Int): Int = (v * host.resources.displayMetrics.density).toInt()
+    private fun dp(v: Int) = host.dp(v)
     private fun color(id: Int) = host.getColor(id)
 
     init { build() }

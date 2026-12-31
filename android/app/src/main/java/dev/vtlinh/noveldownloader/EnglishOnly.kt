@@ -11,12 +11,9 @@ object EnglishOnly {
 
     private const val KEY = "englishOnly"
 
-    private fun prefs(context: Context) =
-        context.getSharedPreferences("app", Context.MODE_PRIVATE)
-
-    fun enabled(context: Context): Boolean = prefs(context).getBoolean(KEY, false)
+    fun enabled(context: Context): Boolean = context.appPrefs.getBoolean(KEY, false)
 
     fun set(context: Context, on: Boolean) {
-        prefs(context).edit().putBoolean(KEY, on).apply()
+        context.appPrefs.edit().putBoolean(KEY, on).apply()
     }
 }

@@ -1,9 +1,7 @@
 package dev.vtlinh.noveldownloader
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.net.Uri
-import android.provider.DocumentsContract
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,7 +28,7 @@ object ReadPictures {
     private val locks = KeyedLocks()
 
     fun setRead(ctx: Context, slug: String, read: Boolean) {
-        prefs(ctx).edit()
+        ctx.appPrefs.edit()
             .putBoolean(ChapterImages.readKey(slug), read)
             .remove(ASKED_PREFIX + slug)
             .apply()
@@ -40,7 +38,7 @@ object ReadPictures {
     /* The reader asked for this chapter's picture. */
     fun asked(ctx: Context, slug: String, chapter: String) = locks.withLock(slug) {
         if (ChapterImages.novelRead(ctx, slug)) {
-            prefs(ctx).edit().putStringSet(ASKED_PREFIX + slug, askedFor(ctx, slug) + chapter).apply()
+            ctx.appPrefs.edit().putStringSet(ASKED_PREFIX + slug, askedFor(ctx, slug) + chapter).apply()
         }
     }
 
@@ -101,7 +99,7 @@ object ReadPictures {
     }
 
     private fun sweep(ctx: Context) {
-        val folder = prefs(ctx).getString("tree", "") ?: ""
+        val folder = ctx.appPrefs.libraryFolder.orEmpty()
         if (folder.isEmpty()) return
         val store = DownloadStore.of(ctx)
         val novels = try {
@@ -144,7 +142,7 @@ object ReadPictures {
         for (r in removals(pictures, asked, files, ownFolder = recorded != null)) {
             /* marked unread, or a download started, since we began */
             if (!isDue(ctx, slug, url)) break
-            if (r.docId != null && !delete(ctx, tree, r.docId)) continue
+            if (r.docId != null && !Saf.delete(ctx.contentResolver, tree, r.docId)) continue
             store.forgetPicture(folder, slug, r.image)
             removed++
         }
@@ -154,17 +152,8 @@ object ReadPictures {
         }
     }
 
-    private fun delete(ctx: Context, tree: Uri, docId: String): Boolean = try {
-        DocumentsContract.deleteDocument(
-            ctx.contentResolver, DocumentsContract.buildDocumentUriUsingTree(tree, docId),
-        )
-    } catch (e: Exception) { false }
-
     private fun askedFor(ctx: Context, slug: String): Set<String> =
-        prefs(ctx).getStringSet(ASKED_PREFIX + slug, null) ?: emptySet()
+        ctx.appPrefs.getStringSet(ASKED_PREFIX + slug, null) ?: emptySet()
 
     private fun log(msg: String) = DownloadService.appendLog("image: $msg")
-
-    private fun prefs(ctx: Context): SharedPreferences =
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
 }

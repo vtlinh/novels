@@ -50,8 +50,8 @@ class CompressService : Service() {
 
         /* resume an unfinished run on app start */
         fun resumeIfNeeded(ctx: Context) {
-            val p = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-            if (p.getBoolean("compressJobActive", false) && p.getString("tree", null) != null) {
+            val p = ctx.appPrefs
+            if (p.getBoolean("compressJobActive", false) && p.libraryFolder != null) {
                 start(ctx)
             }
         }
@@ -66,8 +66,8 @@ class CompressService : Service() {
         /* already running → the in-flight pass will pick up the new target */
         if (runningFlow.value) return START_NOT_STICKY
 
-        val prefs = getSharedPreferences("app", Context.MODE_PRIVATE)
-        val treeStr = prefs.getString("tree", null)
+        val prefs = appPrefs
+        val treeStr = prefs.libraryFolder
         if (treeStr == null) {
             prefs.edit().putBoolean("compressJobActive", false).apply()
             stopSelfResult(startId)

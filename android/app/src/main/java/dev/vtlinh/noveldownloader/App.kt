@@ -46,9 +46,7 @@ class App : Application() {
                     try { CompressService.resumeIfNeeded(applicationContext) } catch (e: Exception) {}
                     /* Pictures run in this process. The read-aloud
                        notification is what holds it once the screen
-                       is off. Drop the leftover Chapter pictures
-                       notification from older builds. */
-                    try { ImageService.dropLegacyNotification(applicationContext) } catch (e: Exception) {}
+                       is off. */
                     try { ImageService.startIfNeeded(applicationContext) } catch (e: Exception) {}
                     /* after the download queue, whose novels it leaves alone */
                     ReadPictures.start(applicationContext)

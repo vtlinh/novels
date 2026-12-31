@@ -94,8 +94,6 @@ class SpeechEditsActivity : AppCompatActivity() {
             override fun afterTextChanged(s: Editable?) = then(s?.toString().orEmpty())
         })
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-
     private fun doExport(uri: Uri) {
         /* the file format has no way to say which novel a rule is for */
         val global = userList.filter { it.novel == null }
@@ -140,7 +138,7 @@ class SpeechEditsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         userList = SpeechEdits.user(this)
         slug = intent.getStringExtra(EXTRA_SLUG)?.takeIf { it.isNotEmpty() }
-        hideInactive = getSharedPreferences("app", MODE_PRIVATE)
+        hideInactive = appPrefs
             .getBoolean("hideInactiveEdits", false)
 
         val root = LinearLayout(this).apply {
@@ -199,7 +197,7 @@ class SpeechEditsActivity : AppCompatActivity() {
                     "Export" -> exportLauncher.launch("replaceeng.txt")
                     "Hide inactive" -> {
                         hideInactive = !hideInactive
-                        getSharedPreferences("app", MODE_PRIVATE).edit()
+                        appPrefs.edit()
                             .putBoolean("hideInactiveEdits", hideInactive).apply()
                         multiSelect = false          // hidden rows must not stay selected
                         selected = sortedSetOf()
@@ -686,7 +684,7 @@ class SpeechEditsActivity : AppCompatActivity() {
            at (falling back to a sample sentence); it stays freely editable */
         form.addView(label("Test"))
         val SAMPLE = "There is a tinge of annoyance on Azure Dragon's face."
-        val ttsPara = getSharedPreferences("app", MODE_PRIVATE)
+        val ttsPara = appPrefs
             .getString("lastTtsPara", null)?.takeIf { it.isNotBlank() }
         val applyAll = optionBox("Apply all active edits", top = 0, bottom = 4)
         form.addView(applyAll)
@@ -744,7 +742,7 @@ class SpeechEditsActivity : AppCompatActivity() {
                back says so instead. */
             val input = testInput.text.toString()
             val rules = if (applyAll.isChecked) allActiveRules(compiled) else listOf(compiled)
-            val fold = getSharedPreferences("app", MODE_PRIVATE)
+            val fold = appPrefs
                 .getBoolean(SpeechText.FOLD_ALL_CAPS_KEY, SpeechText.FOLD_ALL_CAPS_DEFAULT)
             val done = SpeechEdits.within(300L) { SpeechText.apply(rules, input, fold) }
             if (done == null) testResult.setTextColor(getColor(R.color.err))

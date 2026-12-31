@@ -1,7 +1,6 @@
 package dev.vtlinh.noveldownloader
 
 import android.net.Uri
-import android.provider.DocumentsContract
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -46,9 +45,9 @@ class NovelSettingsPanel(
             "Translate this novel into English. This costs money, charged to your Anthropic account."
     }
 
-    private val prefs = host.getSharedPreferences("app", android.content.Context.MODE_PRIVATE)
+    private val prefs = host.appPrefs
     private val store by lazy { DownloadStore.of(host) }
-    private val folder: String? = prefs.getString("tree", null)
+    private val folder: String? = prefs.libraryFolder
 
     val view: View = host.layoutInflater.inflate(R.layout.view_novel_settings, null)
 
@@ -223,10 +222,7 @@ class NovelSettingsPanel(
         val treeUri = Uri.parse(folder)
         for (name in ch?.ordered.orEmpty().take(5)) {
             val ref = ch?.source?.get(name) ?: continue
-            val text = try {
-                if (Zips.isGzRef(ref)) Zips.readGz(host.contentResolver, treeUri, Zips.gzDocId(ref))
-                else Saf.readText(host.contentResolver, treeUri, ref)
-            } catch (e: Exception) { null } ?: continue
+            val text = Zips.readRef(host.contentResolver, treeUri, ref) ?: continue
             Voices.detect(text)?.let { return it }
         }
         return null
@@ -432,11 +428,7 @@ class NovelSettingsPanel(
         status("Checking the site…")
         host.lifecycleScope.launch {
             val res = withContext(Dispatchers.IO) {
-                val engine = DownloadEngine(
-                    host,
-                    { line -> DownloadService.appendLog(line) },
-                    {}, { _, _ -> },
-                )
+                val engine = NovelCheck.engine(host)
                 try {
                     NovelCheck.one(engine, store, folder, rec, title, local)
                 } catch (e: Exception) { null }
@@ -618,8 +610,8 @@ class NovelSettingsPanel(
        which for a novel that has been translated, or pushed off a colliding
        name, is somewhere else entirely.
 
-       A refusal is REPORTED, not thrown — DocumentsContract.deleteDocument
-       answers false rather than raising. Counting only the successes and
+       A refusal is REPORTED, not thrown — Saf.delete answers
+       false rather than raising. Counting only the successes and
        carrying on would be the quiet failure worth avoiding here: the index is
        cleared straight after this, so a file that survived is one the download
        then finds sitting at a listed chapter's name, skips as already present,
@@ -640,13 +632,8 @@ class NovelSettingsPanel(
             /* the chapters, their compressed forms, and translated/ whole —
                a partly-emptied novel is worse than either end of this */
             val isChapter = ChapterName.isStored(kid.name)
-            if (!isChapter && !(kid.isDir && (kid.name == "translated" || kid.name == Scenes.DIR))) continue
-            val ok = try {
-                DocumentsContract.deleteDocument(
-                    host.contentResolver,
-                    DocumentsContract.buildDocumentUriUsingTree(treeUri, kid.docId),
-                )
-            } catch (e: Exception) { false }
+            if (!isChapter && !(kid.isDir && (kid.name == Translations.DIR || kid.name == Scenes.DIR))) continue
+            val ok = Saf.delete(host.contentResolver, treeUri, kid.docId)
             if (ok) gone++ else kept++
         }
         return Deleted(true, gone, kept)

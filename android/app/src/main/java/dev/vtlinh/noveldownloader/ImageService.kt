@@ -1,6 +1,5 @@
 package dev.vtlinh.noveldownloader
 
-import android.app.NotificationManager
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,19 +17,12 @@ import kotlinx.coroutines.launch
    or the novel being read — or a novel's own switch is what turns
    this on. */
 object ImageService {
-    /* Old foreground-service channel. Deleted on start so an
-       existing install loses the leftover Chapter pictures
-       notification and the channel in system settings. */
-    const val LEGACY_CHANNEL = "chapter_images"
-    const val LEGACY_NOTIF_ID = 4
-
     val runningFlow = MutableStateFlow(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
 
     fun start(ctx: Context) {
         val app = ctx.applicationContext
-        dropLegacyNotification(app)
         synchronized(lock) {
             if (runningFlow.value) return
             runningFlow.value = true
@@ -52,13 +44,5 @@ object ImageService {
         if (runningFlow.value) return
         if (!ChapterImages.hasBackgroundWork(ctx)) return
         start(ctx)
-    }
-
-    fun dropLegacyNotification(ctx: Context) {
-        try {
-            val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
-            nm.cancel(LEGACY_NOTIF_ID)
-            nm.deleteNotificationChannel(LEGACY_CHANNEL)
-        } catch (e: Exception) {}
     }
 }

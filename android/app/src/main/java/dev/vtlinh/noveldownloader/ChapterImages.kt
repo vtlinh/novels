@@ -11,7 +11,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 
@@ -45,7 +44,6 @@ import java.io.IOException
    already posted is not posted again. */
 object ChapterImages {
 
-    private const val WAIT_KEY = "slackImageWait"
     const val GIVE_UP_MS = 30L * 24L * 60L * 60L * 1000L
     const val AUTO_EVERY_DEFAULT = 20
     const val AUTO_FROM_DEFAULT = 0
@@ -360,21 +358,18 @@ object ChapterImages {
     }
 
     fun autoEnabled(ctx: Context, slug: String): Boolean =
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-            .getBoolean(autoEnabledKey(slug), false)
+        ctx.appPrefs.getBoolean(autoEnabledKey(slug), false)
 
     fun autoEvery(ctx: Context, slug: String): Int =
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-            .getInt(autoEveryKey(slug), AUTO_EVERY_DEFAULT).coerceAtLeast(1)
+        ctx.appPrefs.getInt(autoEveryKey(slug), AUTO_EVERY_DEFAULT).coerceAtLeast(1)
 
     fun autoFrom(ctx: Context, slug: String): Int =
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-            .getInt(autoFromKey(slug), AUTO_FROM_DEFAULT).coerceAtLeast(0)
+        ctx.appPrefs.getInt(autoFromKey(slug), AUTO_FROM_DEFAULT).coerceAtLeast(0)
 
     fun setAuto(ctx: Context, slug: String, enabled: Boolean, every: Int, from: Int) {
         if (slug.isEmpty()) return
         val wasOn = autoEnabled(ctx, slug)
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
+        ctx.appPrefs.edit()
             .putBoolean(autoEnabledKey(slug), enabled)
             .putInt(autoEveryKey(slug), every.coerceAtLeast(1))
             .putInt(autoFromKey(slug), from.coerceAtLeast(0))
@@ -383,13 +378,14 @@ object ChapterImages {
         if (enabled) ImageService.start(ctx) else ImageService.startIfNeeded(ctx)
     }
 
-    fun readKey(slug: String) = "novelRead:$slug"
+    const val READ_PREFIX = "novelRead:"
+    fun readKey(slug: String) = READ_PREFIX + slug
 
     fun novelRead(prefs: SharedPreferences, slug: String): Boolean =
         slug.isNotEmpty() && prefs.getBoolean(readKey(slug), false)
 
     fun novelRead(ctx: Context, slug: String): Boolean =
-        novelRead(ctx.getSharedPreferences("app", Context.MODE_PRIVATE), slug)
+        novelRead(ctx.appPrefs, slug)
 
     data class AutoCadence(val every: Int, val from: Int)
 
@@ -425,30 +421,24 @@ object ChapterImages {
         else AutoCadence(globalEvery.coerceAtLeast(1), globalFrom.coerceAtLeast(0))
 
     fun globalEnabled(ctx: Context): Boolean =
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-            .getBoolean(GLOBAL_ON_KEY, false)
+        ctx.appPrefs.getBoolean(GLOBAL_ON_KEY, false)
 
     fun globalEvery(ctx: Context): Int =
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-            .getInt(GLOBAL_EVERY_KEY, AUTO_EVERY_DEFAULT).coerceAtLeast(1)
+        ctx.appPrefs.getInt(GLOBAL_EVERY_KEY, AUTO_EVERY_DEFAULT).coerceAtLeast(1)
 
     fun globalFrom(ctx: Context): Int =
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-            .getInt(GLOBAL_FROM_KEY, AUTO_FROM_DEFAULT).coerceAtLeast(0)
+        ctx.appPrefs.getInt(GLOBAL_FROM_KEY, AUTO_FROM_DEFAULT).coerceAtLeast(0)
 
     fun minStars(ctx: Context): Int =
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-            .getInt(GLOBAL_MIN_STARS_KEY, AUTO_MIN_STARS_DEFAULT)
+        ctx.appPrefs.getInt(GLOBAL_MIN_STARS_KEY, AUTO_MIN_STARS_DEFAULT)
             .coerceIn(0, NovelRating.MAX)
 
     fun readingOnly(ctx: Context): Boolean =
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-            .getBoolean(GLOBAL_READING_KEY, false)
+        ctx.appPrefs.getBoolean(GLOBAL_READING_KEY, false)
 
     fun globalGapMinutes(ctx: Context): Int =
         clampGapMinutes(
-            ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-                .getInt(GLOBAL_GAP_MINUTES_KEY, AUTO_GAP_MINUTES_DEFAULT),
+            ctx.appPrefs.getInt(GLOBAL_GAP_MINUTES_KEY, AUTO_GAP_MINUTES_DEFAULT),
         )
 
     private fun autoGapMs(ctx: Context): Long = gapMs(globalGapMinutes(ctx))
@@ -464,7 +454,7 @@ object ChapterImages {
     ) {
         val wasOn = globalEnabled(ctx) || readingOnly(ctx)
         val oldGap = globalGapMinutes(ctx)
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
+        ctx.appPrefs.edit()
             .putBoolean(GLOBAL_ON_KEY, enabled)
             .putInt(GLOBAL_EVERY_KEY, every.coerceAtLeast(1))
             .putInt(GLOBAL_FROM_KEY, from.coerceAtLeast(0))
@@ -495,7 +485,7 @@ object ChapterImages {
         currentSlug: String?,
     ): Boolean {
         if (slug.isEmpty()) return false
-        val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
+        val prefs = ctx.appPrefs
         return autoApplies(
             novelOn = autoEnabled(ctx, slug),
             globalOn = globalEnabled(ctx),
@@ -508,8 +498,7 @@ object ChapterImages {
     }
 
     private fun lastReads(ctx: Context): Map<String, Long> {
-        val folder = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-            .getString("tree", "") ?: ""
+        val folder = ctx.appPrefs.libraryFolder.orEmpty()
         if (folder.isEmpty()) return emptyMap()
         val recs = try { DownloadStore.of(ctx).novels(folder) } catch (e: Exception) { emptyList() }
         return recs.associate { it.slug to it.lastRead }
@@ -518,8 +507,7 @@ object ChapterImages {
     private fun openOrLastRead(ctx: Context, lastReads: Map<String, Long>): String? =
         currentSlug(
             openedSlug(
-                ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-                    .getString(LAST_READING_KEY, null),
+                ctx.appPrefs.getString(LAST_READING_KEY, null),
             ),
             lastReads,
         )
@@ -536,7 +524,7 @@ object ChapterImages {
     /* The Slack bot token and channel from Settings, trimmed; null
        when either is missing. */
     fun slackCredentials(ctx: Context): Pair<String, String>? {
-        val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
+        val prefs = ctx.appPrefs
         val token = (prefs.getString("slackBotToken", "") ?: "").trim()
         val channel = (prefs.getString("slackChannelId", "") ?: "").trim()
         if (token.isEmpty() || channel.isEmpty()) return null
@@ -645,8 +633,7 @@ object ChapterImages {
     private fun captionLookedKey(slug: String) = CAPTION_LOOKED_PREFIX + slug
 
     private fun captionLooked(ctx: Context, slug: String): Set<String> =
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-            .getStringSet(captionLookedKey(slug), null) ?: emptySet()
+        ctx.appPrefs.getStringSet(captionLookedKey(slug), null) ?: emptySet()
 
     /* autoSweep, the background pass and resumeWaitingNow can each be
        mid-pass on the same novel; writing back the set read at the
@@ -658,7 +645,7 @@ object ChapterImages {
             val looked = captionLooked(ctx, slug)
             val next = change(looked)
             if (next == looked) return
-            ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
+            ctx.appPrefs.edit()
                 .putStringSet(captionLookedKey(slug), next)
                 .apply()
         }
@@ -699,20 +686,19 @@ object ChapterImages {
     }
 
     private fun autoTried(ctx: Context, slug: String, chapter: String): Boolean =
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-            .getBoolean(autoTriedKey(slug, chapter), false)
+        ctx.appPrefs.getBoolean(autoTriedKey(slug, chapter), false)
 
     private fun markAutoTried(ctx: Context, slug: String, chapter: String) {
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
+        ctx.appPrefs.edit()
             .putBoolean(autoTriedKey(slug, chapter), true)
             .apply()
     }
 
     private fun autoLastAt(ctx: Context): Long =
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE).getLong(AUTO_LAST_KEY, 0L)
+        ctx.appPrefs.getLong(AUTO_LAST_KEY, 0L)
 
     private fun markAutoLast(ctx: Context, at: Long = System.currentTimeMillis()) {
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
+        ctx.appPrefs.edit()
             .putLong(AUTO_LAST_KEY, at).apply()
     }
 
@@ -789,8 +775,7 @@ object ChapterImages {
         if (!slackReady(ctx)) return false
         val store = try { DownloadStore.of(ctx) } catch (e: Exception) { return false }
         if (waitingReqs(ctx, store).isNotEmpty()) return true
-        val folder = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-            .getString("tree", "") ?: ""
+        val folder = ctx.appPrefs.libraryFolder.orEmpty()
         if (folder.isEmpty()) return false
         val novels = try { store.novels(folder) } catch (e: Exception) { emptyList() }
         val current = openOrLastRead(ctx, novels.associate { it.slug to it.lastRead })
@@ -870,12 +855,11 @@ object ChapterImages {
     )
 
     private fun loadAutoNovels(app: Context): List<AutoTarget> {
-        val folder = app.getSharedPreferences("app", Context.MODE_PRIVATE)
-            .getString("tree", "") ?: ""
+        val folder = app.appPrefs.libraryFolder.orEmpty()
         if (folder.isEmpty()) return emptyList()
         val store = try { DownloadStore.of(app) } catch (e: Exception) { return emptyList() }
         val recs = try { store.novels(folder) } catch (e: Exception) { return emptyList() }
-        val prefs = app.getSharedPreferences("app", Context.MODE_PRIVATE)
+        val prefs = app.appPrefs
         val globalOn = globalEnabled(app)
         val readingOn = readingOnly(app)
         val gEvery = globalEvery(app)
@@ -1001,8 +985,7 @@ object ChapterImages {
     }
 
     fun alreadyRequested(ctx: Context, dirName: String, slug: String, chapter: String): Boolean {
-        val folder = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-            .getString("tree", "") ?: ""
+        val folder = ctx.appPrefs.libraryFolder.orEmpty()
         return alreadyRequested(ctx, folder, dirName, slug, chapter)
     }
 
@@ -1026,7 +1009,6 @@ object ChapterImages {
         if (folder.isEmpty() || slug.isEmpty() || chapter.isEmpty()) {
             return ImageAction.GENERATE
         }
-        importLegacyWaits(ctx)
         val store = DownloadStore.of(ctx)
         return imageAction(
             hasImage = linkedImage(ctx, folder, slug, chapter) != null,
@@ -1078,7 +1060,6 @@ object ChapterImages {
         wait: Boolean = true,
     ): Result<Boolean> {
         val (token, channel) = slackCredentials(ctx) ?: ("" to "")
-        importLegacyWaits(ctx)
         val store = DownloadStore.of(ctx)
         val where = describe(dirName, chapter)
         return try {
@@ -1213,7 +1194,6 @@ object ChapterImages {
        auto post. Called from the loop so a backgrounded listen still
        finishes a png that landed after we left. */
     private fun resumeWaitingNow(ctx: Context) {
-        importLegacyWaits(ctx)
         val store = DownloadStore.of(ctx)
         val waiting = waitingReqs(ctx, store)
         if (waiting.isEmpty()) return
@@ -1280,30 +1260,6 @@ object ChapterImages {
         }
     }
 
-    /* Prefs wait list from builds before the database rows. Fold it
-       in once so a kill mid-poll still resumes. */
-    private fun importLegacyWaits(ctx: Context) {
-        val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-        val raw = prefs.getString(WAIT_KEY, "") ?: ""
-        if (raw.isEmpty()) return
-        val arr = try { JSONArray(raw.ifEmpty { "[]" }) } catch (e: Exception) { JSONArray() }
-        val store = DownloadStore.of(ctx)
-        for (i in 0 until arr.length()) {
-            val w = arr.optJSONObject(i) ?: continue
-            val folder = w.optString("folder")
-            val slug = w.optString("slug")
-            val chapter = w.optString("chapter")
-            if (folder.isEmpty() || slug.isEmpty() || chapter.isEmpty()) continue
-            val started = w.optLong("startedAt", 0L)
-            store.rememberImageReq(
-                folder, slug, chapter,
-                w.optString("hash"), w.optString("threadTs"),
-                if (started > 0L) started else System.currentTimeMillis(),
-            )
-        }
-        prefs.edit().remove(WAIT_KEY).apply()
-    }
-
     /* One Slack lookup, no new post. Poll image uses this so a missed
        png can be fetched without uploading the chapter again. */
     fun poll(
@@ -1314,7 +1270,6 @@ object ChapterImages {
         chapter: String,
     ): Result<Boolean> {
         val (token, channel) = slackCredentials(ctx) ?: ("" to "")
-        importLegacyWaits(ctx)
         val where = describe(dirName, chapter)
         report("$where — checking Slack again")
         val onDisk = linkedImage(ctx, folder, slug, chapter) != null
@@ -1458,10 +1413,7 @@ object ChapterImages {
         fun text(chapter: String): String? {
             val ch = names ?: return null
             val ref = ch.translated[chapter] ?: ch.source[chapter] ?: return null
-            return try {
-                if (Zips.isGzRef(ref)) Zips.readGz(ctx.contentResolver, treeUri, Zips.gzDocId(ref))
-                else Saf.readText(ctx.contentResolver, treeUri, ref)
-            } catch (e: Exception) { null }
+            return Zips.readRef(ctx.contentResolver, treeUri, ref)
         }
     }
 
@@ -1546,7 +1498,7 @@ object ChapterImages {
     fun showAlt(alt: String): Boolean = altText(alt).isNotEmpty()
 
     /* A png already on disk with no caption should still ask Slack.
-       Poll / adopt / resume fill chapter_image.alt and leave the file. */
+       Poll / adopt / resume fill the caption and leave the file. */
     fun needsAltRefresh(hasImage: Boolean, storedAlt: String): Boolean =
         hasImage && !showAlt(storedAlt)
 
