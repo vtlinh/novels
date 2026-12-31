@@ -1,6 +1,5 @@
 package dev.vtlinh.noveldownloader
 
-import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.view.View
@@ -10,8 +9,8 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -25,6 +24,15 @@ import kotlinx.coroutines.withContext
    flag. The keys are saved on focus loss and when leaving.
    Descriptions live behind each setting's help icon. */
 class SettingsActivity : AppCompatActivity() {
+
+    private companion object {
+        /* the secrets typed here, by the preference each is kept in */
+        val KEY_FIELDS = listOf(
+            "apiKey" to R.id.apiKeyInput,
+            "slackBotToken" to R.id.slackTokenInput,
+            "slackChannelId" to R.id.slackChannelInput,
+        )
+    }
 
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     /* bumped on every scan so a slower walk cannot overwrite a newer folder */
@@ -45,8 +53,8 @@ class SettingsActivity : AppCompatActivity() {
        nothing, with no error anywhere to explain it. */
     override fun onPause() {
         super.onPause()
-        try { saveKeys() } catch (e: Exception) {}
-        try { saveAutoImage() } catch (e: Exception) {}
+        saveKeys()
+        saveAutoImage()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,35 +64,14 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.backBtn).setOnClickListener { finish() }
         findViewById<TextView>(R.id.folderBtn).setOnClickListener { pickFolder.launch(null) }
 
-        val key = findViewById<EditText>(R.id.apiKeyInput)
-        key.setText(prefs.getString("apiKey", ""))
-        key.setOnFocusChangeListener { _, hasFocus ->
-            if (!hasFocus) saveKeys()
+        for ((pref, id) in KEY_FIELDS) {
+            findViewById<EditText>(id).apply {
+                setText(prefs.getString(pref, ""))
+                onLeft { saveKeys() }
+            }
         }
-        findViewById<TextView>(R.id.apiKeyLink).setOnClickListener {
-            try {
-                startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse("https://console.anthropic.com/settings/keys")),
-                )
-            } catch (e: Exception) {}
-        }
-        val slackToken = findViewById<EditText>(R.id.slackTokenInput)
-        slackToken.setText(prefs.getString("slackBotToken", ""))
-        slackToken.setOnFocusChangeListener { _, hasFocus ->
-            if (!hasFocus) saveKeys()
-        }
-        val slackChannel = findViewById<EditText>(R.id.slackChannelInput)
-        slackChannel.setText(prefs.getString("slackChannelId", ""))
-        slackChannel.setOnFocusChangeListener { _, hasFocus ->
-            if (!hasFocus) saveKeys()
-        }
-        findViewById<TextView>(R.id.slackLink).setOnClickListener {
-            try {
-                startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse("https://api.slack.com/apps")),
-                )
-            } catch (e: Exception) {}
-        }
+        findViewById<TextView>(R.id.apiKeyLink).setOnClickListener { openLink(ANTHROPIC_KEYS_URL) }
+        findViewById<TextView>(R.id.slackLink).setOnClickListener { openLink("https://api.slack.com/apps") }
         updateFolderLabel()
         bindHelp(
             R.id.storageUsedHelp, "Used",
@@ -94,25 +81,21 @@ class SettingsActivity : AppCompatActivity() {
         /* single "Compress my novels" switch: on → compress every novel and
            new downloads, off → uncompress everything and download plain. The
            background service converts the library to match either way. */
-        val compressCheck = findViewById<CheckBox>(R.id.compressCheck)
-        compressCheck.isChecked = Compression.enabled(this)
-        compressCheck.setOnCheckedChangeListener { _, checked ->
+        bindCheck(R.id.compressCheck, Compression.enabled(this)) { checked ->
+            val hasFolder = prefs.getString("tree", null) != null
             prefs.edit()
                 .putBoolean("compressNovels", checked)
-                .putBoolean("compressJobActive", true)
+                .putBoolean("compressJobActive", hasFolder)
                 .apply()
-            if (prefs.getString("tree", null) == null) {
-                Toast.makeText(this, "Pick a download folder first.", Toast.LENGTH_SHORT).show()
-                prefs.edit().putBoolean("compressJobActive", false).apply()
-            } else {
+            if (hasFolder) {
                 try { CompressService.start(this) } catch (e: Exception) {}
+            } else {
+                Toast.makeText(this, "Pick a download folder first.", Toast.LENGTH_SHORT).show()
             }
         }
 
-        val englishOnlyCheck = findViewById<CheckBox>(R.id.englishOnlyCheck)
-        englishOnlyCheck.isChecked = EnglishOnly.enabled(this)
         syncEnglishOnly()
-        englishOnlyCheck.setOnCheckedChangeListener { _, checked ->
+        bindCheck(R.id.englishOnlyCheck, EnglishOnly.enabled(this)) { checked ->
             EnglishOnly.set(this, checked)
             syncEnglishOnly()
         }
@@ -140,23 +123,19 @@ class SettingsActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(sb: SeekBar?) {}
         })
 
-        val downloadAllCheck = findViewById<CheckBox>(R.id.autoDownloadAllCheck)
-        downloadAllCheck.isChecked = StatusAutoCheck.downloadAll(this)
-        downloadAllCheck.setOnCheckedChangeListener { _, checked ->
+        bindCheck(R.id.autoDownloadAllCheck, StatusAutoCheck.downloadAll(this)) { checked ->
             StatusAutoCheck.setDownloadAll(this, checked)
         }
 
         /* keep the reader's screen on while TTS reads aloud (off by default) */
-        val keepAwakeCheck = findViewById<CheckBox>(R.id.keepAwakeCheck)
-        keepAwakeCheck.isChecked = prefs.getBoolean("keepAwake", false)
-        keepAwakeCheck.setOnCheckedChangeListener { _, checked ->
+        bindCheck(R.id.keepAwakeCheck, prefs.getBoolean("keepAwake", false)) { checked ->
             prefs.edit().putBoolean("keepAwake", checked).apply()
         }
 
-        val hideForeignCheck = findViewById<CheckBox>(R.id.hideForeignCheck)
-        hideForeignCheck.isChecked =
-            prefs.getBoolean(ForeignLetters.HIDE_KEY, ForeignLetters.HIDE_DEFAULT)
-        hideForeignCheck.setOnCheckedChangeListener { _, checked ->
+        bindCheck(
+            R.id.hideForeignCheck,
+            prefs.getBoolean(ForeignLetters.HIDE_KEY, ForeignLetters.HIDE_DEFAULT),
+        ) { checked ->
             prefs.edit().putBoolean(ForeignLetters.HIDE_KEY, checked).apply()
         }
 
@@ -210,7 +189,7 @@ class SettingsActivity : AppCompatActivity() {
        The saved key stays where it is. */
     private fun syncEnglishOnly() {
         val on = EnglishOnly.enabled(this)
-        findViewById<View>(R.id.apiKeyCard).visibility = if (on) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.apiKeyCard).isVisible = !on
         bindHelp(
             R.id.autoDownloadAllHelp, "Download new chapters of every novel",
             "When the app checks for new chapters, it also downloads every chapter " +
@@ -223,33 +202,23 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun bindAutoImage() {
-        val autoCheck = findViewById<CheckBox>(R.id.autoImageCheck)
-        val readingCheck = findViewById<CheckBox>(R.id.autoImageReadingCheck)
-        val everyInput = findViewById<EditText>(R.id.autoImageEveryInput)
-        val gapInput = findViewById<EditText>(R.id.autoImageGapInput)
-        val fromInput = findViewById<EditText>(R.id.autoImageFromInput)
-        val starsInput = findViewById<EditText>(R.id.autoImageMinStarsInput)
-        autoCheck.isChecked = ChapterImages.globalEnabled(this)
-        readingCheck.isChecked = ChapterImages.readingOnly(this)
-        everyInput.setText(ChapterImages.globalEvery(this).toString())
-        gapInput.setText(ChapterImages.globalGapMinutes(this).toString())
-        fromInput.setText(ChapterImages.globalFrom(this).toString())
-        starsInput.setText(ChapterImages.minStars(this).toString())
-        syncAutoImageMode()
-        autoCheck.setOnCheckedChangeListener { _, _ ->
-            saveAutoImage()
+        for ((id, value) in listOf(
+            R.id.autoImageEveryInput to ChapterImages.globalEvery(this),
+            R.id.autoImageGapInput to ChapterImages.globalGapMinutes(this),
+            R.id.autoImageFromInput to ChapterImages.globalFrom(this),
+            R.id.autoImageMinStarsInput to ChapterImages.minStars(this),
+        )) {
+            findViewById<EditText>(id).apply {
+                setText(value.toString())
+                onLeft { saveAutoImage() }
+            }
         }
-        readingCheck.setOnCheckedChangeListener { _, _ ->
+        bindCheck(R.id.autoImageCheck, ChapterImages.globalEnabled(this)) { saveAutoImage() }
+        bindCheck(R.id.autoImageReadingCheck, ChapterImages.readingOnly(this)) {
             syncAutoImageMode()
             saveAutoImage()
         }
-        val persist = { _: android.view.View, hasFocus: Boolean ->
-            if (!hasFocus) saveAutoImage()
-        }
-        everyInput.setOnFocusChangeListener(persist)
-        gapInput.setOnFocusChangeListener(persist)
-        fromInput.setOnFocusChangeListener(persist)
-        starsInput.setOnFocusChangeListener(persist)
+        syncAutoImageMode()
         bindHelp(
             R.id.autoImageHelp, "Chapter images",
             "Auto-generate images makes pictures for novels that meet the filters below. " +
@@ -283,52 +252,41 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun saveAutoImage() {
-        val everyInput = findViewById<EditText>(R.id.autoImageEveryInput)
-        val gapInput = findViewById<EditText>(R.id.autoImageGapInput)
-        val fromInput = findViewById<EditText>(R.id.autoImageFromInput)
-        val starsInput = findViewById<EditText>(R.id.autoImageMinStarsInput)
-        val every = everyInput.text.toString().trim().toIntOrNull()?.coerceAtLeast(1)
-            ?: ChapterImages.AUTO_EVERY_DEFAULT
-        val gap = ChapterImages.clampGapMinutes(
-            gapInput.text.toString().trim().toIntOrNull()
-                ?: ChapterImages.AUTO_GAP_MINUTES_DEFAULT,
-        )
-        val from = fromInput.text.toString().trim().toIntOrNull()?.coerceAtLeast(0)
-            ?: ChapterImages.AUTO_FROM_DEFAULT
-        val stars = starsInput.text.toString().trim().toIntOrNull()
-            ?.coerceIn(0, NovelRating.MAX)
-            ?: ChapterImages.AUTO_MIN_STARS_DEFAULT
+        fun number(id: Int, default: Int, range: IntRange) =
+            findViewById<EditText>(id).settleNumber(default, range)
+        fun ticked(id: Int) = findViewById<CheckBox>(id).isChecked
         ChapterImages.setGlobal(
             this,
-            findViewById<CheckBox>(R.id.autoImageCheck).isChecked,
-            every, from, stars,
-            findViewById<CheckBox>(R.id.autoImageReadingCheck).isChecked,
-            gap,
+            enabled = ticked(R.id.autoImageCheck),
+            every = number(R.id.autoImageEveryInput, ChapterImages.AUTO_EVERY_DEFAULT, 1..Int.MAX_VALUE),
+            from = number(R.id.autoImageFromInput, ChapterImages.AUTO_FROM_DEFAULT, 0..Int.MAX_VALUE),
+            minStars = number(
+                R.id.autoImageMinStarsInput, ChapterImages.AUTO_MIN_STARS_DEFAULT, 0..NovelRating.MAX,
+            ),
+            readingOnly = ticked(R.id.autoImageReadingCheck),
+            gapMinutes = number(
+                R.id.autoImageGapInput, ChapterImages.AUTO_GAP_MINUTES_DEFAULT,
+                ChapterImages.AUTO_GAP_MINUTES_MIN..ChapterImages.AUTO_GAP_MINUTES_MAX,
+            ),
         )
-        if (everyInput.text.toString() != every.toString()) everyInput.setText(every.toString())
-        if (gapInput.text.toString() != gap.toString()) gapInput.setText(gap.toString())
-        if (fromInput.text.toString() != from.toString()) fromInput.setText(from.toString())
-        if (starsInput.text.toString() != stars.toString()) starsInput.setText(stars.toString())
     }
 
-    /* Keep `message` in everyday words. What the reader will see, not how
-       the machine does it — bindHelp is how a new string reaches the user. */
-    private fun bindHelp(id: Int, title: String, message: String) {
-        findViewById<View>(id).setOnClickListener {
-            AlertDialog.Builder(this)
-                .setTitle(title)
-                .setMessage(message)
-                .setPositiveButton("OK", null)
-                .show()
+    private fun bindHelp(id: Int, title: String, message: String) =
+        findViewById<View>(id).showsHelp(title) { message }
+
+    private fun bindCheck(id: Int, on: Boolean, changed: (Boolean) -> Unit) {
+        findViewById<CheckBox>(id).apply {
+            isChecked = on
+            setOnCheckedChangeListener { _, checked -> changed(checked) }
         }
     }
 
     private fun saveKeys() {
-        prefs.edit()
-            .putString("apiKey", findViewById<EditText>(R.id.apiKeyInput).text.toString().trim())
-            .putString("slackBotToken", findViewById<EditText>(R.id.slackTokenInput).text.toString().trim())
-            .putString("slackChannelId", findViewById<EditText>(R.id.slackChannelInput).text.toString().trim())
-            .apply()
+        val edit = prefs.edit()
+        for ((pref, id) in KEY_FIELDS) {
+            edit.putString(pref, findViewById<EditText>(id).text.toString().trim())
+        }
+        edit.apply()
     }
 
     override fun onResume() {

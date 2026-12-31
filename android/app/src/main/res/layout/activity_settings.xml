@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg"
@@ -22,25 +21,12 @@
 
             <TextView
                 android:id="@+id/backBtn"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="←"
-                android:textSize="24sp"
-                android:textColor="@color/fg"
-                android:paddingEnd="14dp"
-                android:paddingTop="2dp"
-                android:paddingBottom="2dp"
-                android:clickable="true"
-                android:focusable="true" />
+                style="@style/HeaderGlyph"
+                android:text="←" />
 
             <TextView
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="Settings"
-                android:textSize="22sp"
-                android:textColor="@color/fg"
-                android:textStyle="bold" />
+                style="@style/HeaderTitle"
+                android:text="Settings" />
         </LinearLayout>
 
         <!-- ══ Storage (download folder + compression) ══ -->
@@ -53,12 +39,8 @@
             android:padding="18dp">
 
             <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Storage"
-                android:textSize="16sp"
-                android:textStyle="bold"
-                android:textColor="@color/fg" />
+                style="@style/SettingsCardTitle"
+                android:text="Storage" />
 
             <!-- Download folder: {Folder} {edit icon} -->
             <LinearLayout
@@ -128,13 +110,7 @@
 
                 <ImageView
                     android:id="@+id/storageUsedHelp"
-                    android:layout_width="28dp"
-                    android:layout_height="28dp"
-                    android:layout_marginStart="4dp"
-                    android:padding="5dp"
-                    android:src="@drawable/ic_help"
-                    android:clickable="true"
-                    android:focusable="true"
+                    style="@style/HelpIcon"
                     android:contentDescription="About Used" />
             </LinearLayout>
 
@@ -147,44 +123,23 @@
 
                 <CheckBox
                     android:id="@+id/compressCheck"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:paddingStart="6dp"
-                    android:text="Compress my novels"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg"
-                    app:buttonTint="@color/accent" />
+                    style="@style/SettingsCheck"
+                    android:text="Compress my novels" />
 
                 <ImageView
                     android:id="@+id/compressHelp"
-                    android:layout_width="28dp"
-                    android:layout_height="28dp"
-                    android:layout_marginStart="4dp"
-                    android:padding="5dp"
-                    android:src="@drawable/ic_help"
-                    android:clickable="true"
-                    android:focusable="true"
+                    style="@style/HelpIcon"
                     android:contentDescription="About Compress my novels" />
             </LinearLayout>
         </LinearLayout>
 
         <!-- ══ Language ══ -->
         <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:orientation="vertical"
-            android:background="@drawable/bg_settings_card"
-            android:padding="18dp">
+            style="@style/SettingsCard">
 
             <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Language"
-                android:textSize="16sp"
-                android:textStyle="bold"
-                android:textColor="@color/fg" />
+                style="@style/SettingsCardTitle"
+                android:text="Language" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -195,24 +150,12 @@
 
                 <CheckBox
                     android:id="@+id/englishOnlyCheck"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:paddingStart="6dp"
-                    android:text="English only"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg"
-                    app:buttonTint="@color/accent" />
+                    style="@style/SettingsCheck"
+                    android:text="English only" />
 
                 <ImageView
                     android:id="@+id/englishOnlyHelp"
-                    android:layout_width="28dp"
-                    android:layout_height="28dp"
-                    android:layout_marginStart="4dp"
-                    android:padding="5dp"
-                    android:src="@drawable/ic_help"
-                    android:clickable="true"
-                    android:focusable="true"
+                    style="@style/HelpIcon"
                     android:contentDescription="About English only" />
             </LinearLayout>
         </LinearLayout>
@@ -220,12 +163,7 @@
         <!-- ══ Anthropic API key (translation only) ══ -->
         <LinearLayout
             android:id="@+id/apiKeyCard"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:orientation="vertical"
-            android:background="@drawable/bg_settings_card"
-            android:padding="18dp">
+            style="@style/SettingsCard">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -234,22 +172,12 @@
                 android:gravity="center_vertical">
 
                 <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Anthropic API key"
-                    android:textSize="16sp"
-                    android:textStyle="bold"
-                    android:textColor="@color/fg" />
+                    style="@style/SettingsCardTitle"
+                    android:text="Anthropic API key" />
 
                 <ImageView
                     android:id="@+id/apiKeyHelp"
-                    android:layout_width="28dp"
-                    android:layout_height="28dp"
-                    android:layout_marginStart="4dp"
-                    android:padding="5dp"
-                    android:src="@drawable/ic_help"
-                    android:clickable="true"
-                    android:focusable="true"
+                    style="@style/HelpIcon"
                     android:contentDescription="About Anthropic API key" />
             </LinearLayout>
 
@@ -282,12 +210,7 @@
 
         <!-- ══ Slack ══ -->
         <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:orientation="vertical"
-            android:background="@drawable/bg_settings_card"
-            android:padding="18dp">
+            style="@style/SettingsCard">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -296,22 +219,12 @@
                 android:gravity="center_vertical">
 
                 <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Slack"
-                    android:textSize="16sp"
-                    android:textStyle="bold"
-                    android:textColor="@color/fg" />
+                    style="@style/SettingsCardTitle"
+                    android:text="Slack" />
 
                 <ImageView
                     android:id="@+id/slackHelp"
-                    android:layout_width="28dp"
-                    android:layout_height="28dp"
-                    android:layout_marginStart="4dp"
-                    android:padding="5dp"
-                    android:src="@drawable/ic_help"
-                    android:clickable="true"
-                    android:focusable="true"
+                    style="@style/HelpIcon"
                     android:contentDescription="About Slack" />
             </LinearLayout>
 
@@ -358,12 +271,7 @@
 
         <!-- ══ Chapter images ══ -->
         <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:orientation="vertical"
-            android:background="@drawable/bg_settings_card"
-            android:padding="18dp">
+            style="@style/SettingsCard">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -372,22 +280,12 @@
                 android:gravity="center_vertical">
 
                 <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Chapter images"
-                    android:textSize="16sp"
-                    android:textStyle="bold"
-                    android:textColor="@color/fg" />
+                    style="@style/SettingsCardTitle"
+                    android:text="Chapter images" />
 
                 <ImageView
                     android:id="@+id/autoImageHelp"
-                    android:layout_width="28dp"
-                    android:layout_height="28dp"
-                    android:layout_marginStart="4dp"
-                    android:padding="5dp"
-                    android:src="@drawable/ic_help"
-                    android:clickable="true"
-                    android:focusable="true"
+                    style="@style/HelpIcon"
                     android:contentDescription="About Chapter images" />
             </LinearLayout>
 
@@ -400,14 +298,8 @@
 
                 <CheckBox
                     android:id="@+id/autoImageCheck"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:paddingStart="6dp"
-                    android:text="Auto-generate images"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg"
-                    app:buttonTint="@color/accent" />
+                    style="@style/SettingsCheck"
+                    android:text="Auto-generate images" />
             </LinearLayout>
 
             <LinearLayout
@@ -419,14 +311,8 @@
 
                 <CheckBox
                     android:id="@+id/autoImageReadingCheck"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:paddingStart="6dp"
-                    android:text="Auto-generate for the novel I'm reading"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg"
-                    app:buttonTint="@color/accent" />
+                    style="@style/SettingsCheck"
+                    android:text="Auto-generate for the novel I'm reading" />
             </LinearLayout>
 
             <LinearLayout
@@ -445,19 +331,8 @@
 
                 <EditText
                     android:id="@+id/autoImageEveryInput"
-                    android:layout_width="72dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="10dp"
-                    android:layout_marginEnd="10dp"
-                    android:background="@drawable/bg_input"
-                    android:padding="11dp"
-                    android:gravity="center"
-                    android:hint="20"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg"
-                    android:textColorHint="@color/muted"
-                    android:inputType="number"
-                    android:importantForAutofill="no" />
+                    style="@style/NumberInput"
+                    android:hint="20" />
 
                 <TextView
                     android:layout_width="wrap_content"
@@ -483,19 +358,8 @@
 
                 <EditText
                     android:id="@+id/autoImageGapInput"
-                    android:layout_width="72dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="10dp"
-                    android:layout_marginEnd="10dp"
-                    android:background="@drawable/bg_input"
-                    android:padding="11dp"
-                    android:gravity="center"
-                    android:hint="30"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg"
-                    android:textColorHint="@color/muted"
-                    android:inputType="number"
-                    android:importantForAutofill="no" />
+                    style="@style/NumberInput"
+                    android:hint="30" />
 
                 <TextView
                     android:layout_width="wrap_content"
@@ -551,19 +415,8 @@
 
                 <EditText
                     android:id="@+id/autoImageMinStarsInput"
-                    android:layout_width="72dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="10dp"
-                    android:layout_marginEnd="10dp"
-                    android:background="@drawable/bg_input"
-                    android:padding="11dp"
-                    android:gravity="center"
-                    android:hint="7"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg"
-                    android:textColorHint="@color/muted"
-                    android:inputType="number"
-                    android:importantForAutofill="no" />
+                    style="@style/NumberInput"
+                    android:hint="7" />
 
                 <TextView
                     android:layout_width="wrap_content"
@@ -576,20 +429,11 @@
 
         <!-- ══ Library ══ -->
         <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:orientation="vertical"
-            android:background="@drawable/bg_settings_card"
-            android:padding="18dp">
+            style="@style/SettingsCard">
 
             <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Library"
-                android:textSize="16sp"
-                android:textStyle="bold"
-                android:textColor="@color/fg" />
+                style="@style/SettingsCardTitle"
+                android:text="Library" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -607,13 +451,7 @@
 
                 <ImageView
                     android:id="@+id/statusCheckHelp"
-                    android:layout_width="28dp"
-                    android:layout_height="28dp"
-                    android:layout_marginStart="4dp"
-                    android:padding="5dp"
-                    android:src="@drawable/ic_help"
-                    android:clickable="true"
-                    android:focusable="true"
+                    style="@style/HelpIcon"
                     android:contentDescription="About Automatic status check" />
 
                 <TextView
@@ -648,44 +486,23 @@
 
                 <CheckBox
                     android:id="@+id/autoDownloadAllCheck"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:paddingStart="6dp"
-                    android:text="Download new chapters of every novel"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg"
-                    app:buttonTint="@color/accent" />
+                    style="@style/SettingsCheck"
+                    android:text="Download new chapters of every novel" />
 
                 <ImageView
                     android:id="@+id/autoDownloadAllHelp"
-                    android:layout_width="28dp"
-                    android:layout_height="28dp"
-                    android:layout_marginStart="4dp"
-                    android:padding="5dp"
-                    android:src="@drawable/ic_help"
-                    android:clickable="true"
-                    android:focusable="true"
+                    style="@style/HelpIcon"
                     android:contentDescription="About Download new chapters of every novel" />
             </LinearLayout>
         </LinearLayout>
 
         <!-- ══ Reading ══ -->
         <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:orientation="vertical"
-            android:background="@drawable/bg_settings_card"
-            android:padding="18dp">
+            style="@style/SettingsCard">
 
             <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Reading"
-                android:textSize="16sp"
-                android:textStyle="bold"
-                android:textColor="@color/fg" />
+                style="@style/SettingsCardTitle"
+                android:text="Reading" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -696,24 +513,12 @@
 
                 <CheckBox
                     android:id="@+id/keepAwakeCheck"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:paddingStart="6dp"
-                    android:text="Keep screen awake while reading aloud"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg"
-                    app:buttonTint="@color/accent" />
+                    style="@style/SettingsCheck"
+                    android:text="Keep screen awake while reading aloud" />
 
                 <ImageView
                     android:id="@+id/keepAwakeHelp"
-                    android:layout_width="28dp"
-                    android:layout_height="28dp"
-                    android:layout_marginStart="4dp"
-                    android:padding="5dp"
-                    android:src="@drawable/ic_help"
-                    android:clickable="true"
-                    android:focusable="true"
+                    style="@style/HelpIcon"
                     android:contentDescription="About Keep screen awake" />
             </LinearLayout>
 
@@ -726,24 +531,12 @@
 
                 <CheckBox
                     android:id="@+id/hideForeignCheck"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:paddingStart="6dp"
-                    android:text="Dim letters that aren\'t English or Vietnamese"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg"
-                    app:buttonTint="@color/accent" />
+                    style="@style/SettingsCheck"
+                    android:text="Dim letters that aren\'t English or Vietnamese" />
 
                 <ImageView
                     android:id="@+id/hideForeignHelp"
-                    android:layout_width="28dp"
-                    android:layout_height="28dp"
-                    android:layout_marginStart="4dp"
-                    android:padding="5dp"
-                    android:src="@drawable/ic_help"
-                    android:clickable="true"
-                    android:focusable="true"
+                    style="@style/HelpIcon"
                     android:contentDescription="About dimming other languages" />
             </LinearLayout>
         </LinearLayout>

@@ -19,8 +19,11 @@ class ReleaseNotesTest {
             1.33.21${'\t'}Split the novel page into tabs
         """.trimIndent()
         assertEquals(
-            "1.33.22\n• Newer fix\n• Other fix\n\n1.33.21\n• Split the novel page into tabs",
-            ReleaseNotes.render(tsv, "1.33.22"),
+            listOf(
+                ReleaseNotes.Section("1.33.22", listOf("Newer fix", "Other fix")),
+                ReleaseNotes.Section("1.33.21", listOf("Split the novel page into tabs")),
+            ),
+            ReleaseNotes.sections(tsv, "1.33.22"),
         )
     }
 
@@ -85,14 +88,9 @@ class ReleaseNotesTest {
             1.37.19${'\t'}Frame the chapter image
         """.trimIndent()
         assertEquals(
-            listOf("Pace auto images", "Reuse Slack list"),
-            ReleaseNotes.summariesFor(tsv, "1.37.20"),
-        )
-        assertEquals(
             "• Pace auto images\n• Reuse Slack list",
             ReleaseNotes.renderVersion(tsv, "1.37.20"),
         )
-        assertEquals(emptyList<String>(), ReleaseNotes.summariesFor(tsv, "9.9.9"))
         assertEquals("", ReleaseNotes.renderVersion(tsv, "9.9.9"))
     }
 
