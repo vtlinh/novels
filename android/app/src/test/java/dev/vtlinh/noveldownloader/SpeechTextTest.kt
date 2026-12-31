@@ -13,7 +13,9 @@ import org.junit.Test
    that look the same. */
 class SpeechTextTest {
 
-    private val punct = SpeechText.punctuationRules()
+    private val punct = SpeechEdits.defaults
+        .filter { it.title in setOf("Remove ellipsis at start", "Silence ellipsis", "Silence standalone quotes") }
+        .map { it.compiled()!! }
 
     private fun spoken(text: String) = SpeechText.apply(punct, text)
 

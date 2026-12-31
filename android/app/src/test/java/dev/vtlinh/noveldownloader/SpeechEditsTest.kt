@@ -153,6 +153,32 @@ class SpeechEditsTest {
         }
     }
 
+    /* THE DEFECT. The backup spelled a whole-word literal its own way, so a
+       lone quote came back matching only between two letters, and dots printed
+       with gaps matched nothing at all. */
+    @Test
+    fun `a whole-word literal matches the same after a backup round-trip`() {
+        for (pattern in listOf("'", "\"", "Mc", "end. . .of")) for (type in 0..1) {
+            val rule = SpeechEdit("u", "", type, true, pattern, "X", true, false)
+            val imported = SpeechEdits.parse(SpeechEdits.export(listOf(rule))).single()
+            for (sample in listOf("'Go,' he said, don't", "\"Go,\" MC and Mc", "the end. . .of it")) {
+                assertEquals(
+                    "$pattern in $sample",
+                    SpeechText.apply(listOf(rule.compiled()!!), sample),
+                    SpeechText.apply(listOf(imported.compiled()!!), sample),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `a backup keeps quotes and switched-off rules`() {
+        val rule = regexRule("u", "\"+\\s", "say \"it\"").copy(enabled = false)
+        val back = SpeechEdits.parse("; note\n\"no replacement\"\n" + SpeechEdits.export(listOf(rule))).single()
+        assertEquals(rule.copy(id = back.id), back)
+        assertEquals("", SpeechEdits.parse("\"a\" \"\"").single().replace)
+    }
+
     @Test
     fun `a whole-word literal still matches only the whole word`() {
         val rule = SpeechEdit("u", "", 1, true, "se", "seconds", true, false)

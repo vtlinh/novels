@@ -12,11 +12,6 @@ import org.json.JSONObject
    Default rules are built in and always applied; user rules are editable,
    persisted as JSON, and import/export in the @Voice text format. */
 
-/* Whole-word boundary around a regex. Shared by compiled() and export so a
-   backup round-trip (which stores the wrap and clears the flag) matches the
-   same text the rule matches now. Non-capturing, so $1 stays the user's group. */
-private fun wholeWordRegex(pattern: String) = "\\b(?:$pattern)\\b"
-
 data class SpeechEdit(
     val id: String,
     var title: String,
@@ -39,7 +34,7 @@ data class SpeechEdit(
     fun compiled(): Pair<Regex, String>? = try {
         val p = when {
             type != 2 -> SpeechText.literalPattern(pattern, wholeWord)
-            wholeWord -> wholeWordRegex(pattern)
+            wholeWord -> SpeechText.wholeWord(pattern)
             else -> pattern
         }
         val opts = if (type == 0) setOf(RegexOption.IGNORE_CASE) else emptySet()
@@ -186,36 +181,38 @@ object SpeechEdits {
 
     private const val OVR_KEY = "defaultOverrides"
 
-    fun overrides(ctx: Context): MutableMap<String, SpeechEdit> {
-        val raw = prefs(ctx).getString(OVR_KEY, null) ?: return mutableMapOf()
-        return try {
-            val o = JSONObject(raw)
-            val out = mutableMapOf<String, SpeechEdit>()
-            for (k in o.keys()) {
-                out[k] = SpeechEdit.fromJson(o.getJSONObject(k)).copy(isDefault = true)
-            }
-            out
+    /* rules stored by id, under one preference */
+    private fun rulesById(ctx: Context, key: String): MutableMap<String, SpeechEdit> {
+        val out = linkedMapOf<String, SpeechEdit>()
+        try {
+            val o = JSONObject(prefs(ctx).getString(key, null) ?: return out)
+            for (k in o.keys()) out[k] = SpeechEdit.fromJson(o.getJSONObject(k))
         } catch (e: Exception) {
-            mutableMapOf()
+            out.clear()
         }
+        return out
     }
 
-    private fun saveOverrides(ctx: Context, map: Map<String, SpeechEdit>) {
+    private fun putRule(ctx: Context, key: String, edit: SpeechEdit) =
+        saveRules(ctx, key, rulesById(ctx, key).also { it[edit.id] = edit })
+
+    private fun dropRule(ctx: Context, key: String, id: String) {
+        val m = rulesById(ctx, key)
+        if (m.remove(id) != null) saveRules(ctx, key, m)
+    }
+
+    private fun saveRules(ctx: Context, key: String, rules: Map<String, SpeechEdit>) {
         val o = JSONObject()
-        map.forEach { (k, v) -> o.put(k, v.toJson()) }
-        prefs(ctx).edit().putString(OVR_KEY, o.toString()).apply()
+        rules.forEach { (k, v) -> o.put(k, v.toJson()) }
+        prefs(ctx).edit().putString(key, if (rules.isEmpty()) null else o.toString()).apply()
     }
 
-    fun saveOverride(ctx: Context, edit: SpeechEdit) {
-        val m = overrides(ctx)
-        m[edit.id] = edit
-        saveOverrides(ctx, m)
-    }
+    fun overrides(ctx: Context): Map<String, SpeechEdit> =
+        rulesById(ctx, OVR_KEY).mapValues { it.value.copy(isDefault = true) }
 
-    fun clearOverride(ctx: Context, id: String) {
-        val m = overrides(ctx)
-        if (m.remove(id) != null) saveOverrides(ctx, m)
-    }
+    fun saveOverride(ctx: Context, edit: SpeechEdit) = putRule(ctx, OVR_KEY, edit)
+
+    fun clearOverride(ctx: Context, id: String) = dropRule(ctx, OVR_KEY, id)
 
     /* the default list with any overrides applied, in the built-in order */
     fun effectiveDefaults(ctx: Context): List<SpeechEdit> {
@@ -234,41 +231,12 @@ object SpeechEdits {
 
     private fun novelKey(slug: String) = "novel:$slug"
 
-    fun novelEdits(ctx: Context, slug: String?): MutableMap<String, SpeechEdit> {
-        if (slug.isNullOrEmpty()) return linkedMapOf()
-        val raw = prefs(ctx).getString(novelKey(slug), null) ?: return linkedMapOf()
-        return try {
-            val o = JSONObject(raw)
-            val out = linkedMapOf<String, SpeechEdit>()
-            for (k in o.keys()) out[k] = SpeechEdit.fromJson(o.getJSONObject(k))
-            out
-        } catch (e: Exception) {
-            linkedMapOf()
-        }
-    }
+    fun novelEdits(ctx: Context, slug: String?): Map<String, SpeechEdit> =
+        if (slug.isNullOrEmpty()) emptyMap() else rulesById(ctx, novelKey(slug))
 
-    private fun saveNovelEdits(ctx: Context, slug: String, map: Map<String, SpeechEdit>) {
-        val ed = prefs(ctx).edit()
-        if (map.isEmpty()) {
-            ed.remove(novelKey(slug))
-        } else {
-            val o = JSONObject()
-            map.forEach { (k, v) -> o.put(k, v.toJson()) }
-            ed.putString(novelKey(slug), o.toString())
-        }
-        ed.apply()
-    }
+    fun saveNovelEdit(ctx: Context, slug: String, edit: SpeechEdit) = putRule(ctx, novelKey(slug), edit)
 
-    fun saveNovelEdit(ctx: Context, slug: String, edit: SpeechEdit) {
-        val m = novelEdits(ctx, slug)
-        m[edit.id] = edit
-        saveNovelEdits(ctx, slug, m)
-    }
-
-    fun clearNovelEdit(ctx: Context, slug: String, id: String) {
-        val m = novelEdits(ctx, slug)
-        if (m.remove(id) != null) saveNovelEdits(ctx, slug, m)
-    }
+    fun clearNovelEdit(ctx: Context, slug: String, id: String) = dropRule(ctx, novelKey(slug), id)
 
     /* the global rules with this novel's versions put in their slots */
     fun forNovel(global: List<SpeechEdit>, novel: Map<String, SpeechEdit>): List<SpeechEdit> =
@@ -436,7 +404,9 @@ object SpeechEdits {
             var regex = e.type == 2
             var pat = e.pattern
             if (e.wholeWord) {
-                pat = if (regex) wholeWordRegex(pat) else "\\b\\Q$pat\\E\\b"
+                /* the text the rule itself matches by, or the copy that is
+                   read back matches something else */
+                pat = if (regex) SpeechText.wholeWord(pat) else SpeechText.literalPattern(pat, true)
                 /* Wrapping forces this out as a regex, and a regex rule is
                    read back as case-SENSITIVE — so exporting and re-importing
                    (the documented backup route) quietly stopped a
@@ -458,6 +428,23 @@ object SpeechEdits {
         return sb.toString()
     }
 
+    /* The quoted field starting at `at`, and where it ends; null when none
+       starts there. A quote inside it is doubled. */
+    private fun quoted(line: String, at: Int): Pair<String, Int>? {
+        if (line.getOrNull(at) != '"') return null
+        val field = StringBuilder()
+        var i = at + 1
+        while (i < line.length) {
+            if (line[i] == '"') {
+                if (line.getOrNull(i + 1) != '"') return Pair(field.toString(), i + 1)
+                i++
+            }
+            field.append(line[i])
+            i++
+        }
+        return Pair(field.toString(), i)
+    }
+
     /* parse the @Voice text format into user rules. Skips blank and ;-comment
        lines; a leading '*' means regex, '^' means case-sensitive literal, a
        trailing 256 flag means disabled. Quotes inside a field are doubled. */
@@ -473,28 +460,11 @@ object SpeechEdits {
                 if (line[i] == '*') regex = true else caseSensitive = true
                 i++
             }
-            if (i >= line.length || line[i] != '"') continue
-            val pat = StringBuilder(); i++
-            while (i < line.length) {
-                val c = line[i]
-                if (c == '"') {
-                    if (i + 1 < line.length && line[i + 1] == '"') { pat.append('"'); i += 2; continue }
-                    i++; break
-                }
-                pat.append(c); i++
-            }
+            val (pat, afterPat) = quoted(line, i) ?: continue
+            i = afterPat
             while (i < line.length && line[i] == ' ') i++
-            if (i >= line.length || line[i] != '"') continue
-            val rep = StringBuilder(); i++
-            while (i < line.length) {
-                val c = line[i]
-                if (c == '"') {
-                    if (i + 1 < line.length && line[i + 1] == '"') { rep.append('"'); i += 2; continue }
-                    i++; break
-                }
-                rep.append(c); i++
-            }
-            val rest = line.substring(i.coerceAtMost(line.length)).trim()
+            val (rep, afterRep) = quoted(line, i) ?: continue
+            val rest = line.substring(afterRep).trim()
             val flags = rest.toIntOrNull() ?: 0
             val type = if (regex) 2 else if (caseSensitive) 1 else 0
             /* An empty pattern compiles to a regex that matches at EVERY
@@ -506,7 +476,7 @@ object SpeechEdits {
             out.add(
                 SpeechEdit(
                     newId(), "", type, false,
-                    pat.toString(), rep.toString(), (flags and DISABLED) == 0, false,
+                    pat, rep, (flags and DISABLED) == 0, false,
                 ),
             )
         }

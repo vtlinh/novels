@@ -50,8 +50,16 @@ class TtsService : Service() {
             speaking = now
         }
 
+        /* Starts asked for that the service has not run yet, and whether it was
+           to stop meanwhile. Stopping a foreground service before it has put
+           its notification up is a crash, so a stop then waits for the start.
+           Main thread only. */
+        private var starting = 0
+        private var stopWhenStarted = false
+
         fun start(ctx: Context, title: String, speaking: Boolean, token: MediaSessionCompat.Token?, slug: String?) {
             setSpeaking(speaking)
+            stopWhenStarted = false
             ctx.startForegroundService(
                 Intent(ctx, TtsService::class.java)
                     .putExtra("title", title)
@@ -59,11 +67,13 @@ class TtsService : Service() {
                     .putExtra("token", token)
                     .putExtra("slug", slug),
             )
+            starting++
         }
 
         fun stop(ctx: Context) {
             setSpeaking(false)
-            ctx.stopService(Intent(ctx, TtsService::class.java))
+            if (starting > 0) stopWhenStarted = true
+            else ctx.stopService(Intent(ctx, TtsService::class.java))
         }
 
         /* coverBitmap's last result, keyed "slug|lastModified|length";
@@ -85,6 +95,11 @@ class TtsService : Service() {
         val token = intent?.getParcelableExtra<MediaSessionCompat.Token>("token")
 
         postNotification(intent?.getStringExtra("title"), speaking, token, intent?.getStringExtra("slug"))
+        starting--
+        if (stopWhenStarted) {
+            stopSelf(startId)   // does nothing while a later start is still to come
+            return START_NOT_STICKY
+        }
         /* The player notification already holds the process. Picture
            work starts here so a second notification is not needed. */
         try { ImageService.startIfNeeded(applicationContext) } catch (e: Exception) {}
@@ -97,14 +112,13 @@ class TtsService : Service() {
            claiming it was playing. Rolling renewal keeps the backstop (a
            leaked lock still dies within 4h of the last chapter change)
            without the deadline. */
-        if (speaking) {
-            try { wakeLock?.release() } catch (e: Exception) {}
-            wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
+        try { wakeLock?.release() } catch (e: Exception) {}
+        wakeLock = if (speaking) {
+            (getSystemService(POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "novels:tts")
                 .apply { acquire(4 * 60 * 60 * 1000L) }
         } else {
-            try { wakeLock?.release() } catch (e: Exception) {}
-            wakeLock = null
+            null
         }
         return START_NOT_STICKY
     }
