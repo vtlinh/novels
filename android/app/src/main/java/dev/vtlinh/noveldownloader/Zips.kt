@@ -218,27 +218,10 @@ object Zips {
         d: Saf.Entry,
         ours: (String) -> Boolean = { ChapterName.RE.matches(it) },
         includeTranslated: Boolean = true,
-    ): Boolean {
-        var changed = false
-
-        /* gz every loose chapter file directly under parentDocId; returns
-           the listing it worked from, so the caller can find translated/ in
-           it rather than listing the folder a second time */
-        fun gzChildren(parentDocId: String): List<Saf.Entry> {
-            val kids = Saf.children(cr, treeUri, parentDocId)
-            /* Sweep up half-written chapters from a run the system killed.
-               They are invisible to everything else by design, so this is the
-               only thing that would ever remove them; the chapter itself is
-               absent from the index, so the next download fetches it again. */
-            for (f in kids) {
-                if (!f.isDir && isPartName(f.name, ours) &&
-                    deleteDoc(cr, docUri(treeUri, f.docId))
-                ) {
-                    changed = true
-                }
-            }
+    ): Boolean =
+        eachFolder(cr, treeUri, d, ours, includeTranslated) { kids, parentUri ->
+            var changed = false
             val byName = kids.associateBy { it.name }
-            val parentUri = docUri(treeUri, parentDocId)
             for (f in kids) {
                 if (f.isDir || isGzName(f.name) || !ours(f.name)) continue
                 val target = f.name + ".gz"
@@ -282,16 +265,8 @@ object Zips {
                 if (!deleteDoc(cr, docUri(treeUri, f.docId))) continue
                 changed = true
             }
-            return kids
+            changed
         }
-        val kids = gzChildren(d.docId)
-        if (includeTranslated) {
-            val tDocId = kids.firstOrNull { it.isDir && it.name == "translated" }?.docId
-            tDocId?.let { gzChildren(it) }
-        }
-
-        return changed
-    }
 
     /* the reverse: each "Chapter N.txt.gz" back to a plain .txt, one
        chapter at a time */
@@ -301,23 +276,9 @@ object Zips {
         d: Saf.Entry,
         ours: (String) -> Boolean = { ChapterName.RE.matches(it) },
         includeTranslated: Boolean = true,
-    ): Boolean {
-        var changed = false
-
-        /* returns the listing it worked from — see gzChildren */
-        fun unGzChildren(parentDocId: String): List<Saf.Entry> {
-            val kids = Saf.children(cr, treeUri, parentDocId)
-            val parentUri = docUri(treeUri, parentDocId)
-            /* Half-written files from a killed run, swept here as the compress
-               direction sweeps them — this pass is the only one that walks the
-               folder when compression is off. */
-            for (f in kids) {
-                if (!f.isDir && isPartName(f.name, ours) &&
-                    deleteDoc(cr, docUri(treeUri, f.docId))
-                ) {
-                    changed = true
-                }
-            }
+    ): Boolean =
+        eachFolder(cr, treeUri, d, ours, includeTranslated) { kids, parentUri ->
+            var changed = false
             /* Loose files by name, the FIRST of each name as a scan of the
                listing would find it. Looked up once per .gz, and a scan per
                file was ~49 million comparisons on a 7,000-file folder.
@@ -326,71 +287,69 @@ object Zips {
             val looseByName = HashMap<String, Saf.Entry>()
             for (k in kids) if (!k.isDir) looseByName.getOrPut(k.name) { k }
             for (f in kids) {
-                if (f.isDir || isPartName(f.name, ours) || !isGzName(f.name)) continue
+                if (f.isDir || !isGzName(f.name)) continue
                 val target = f.name.removeSuffix(".gz")
-                /* OUR files only. The compress direction has always checked the
-                   name against the chapter pattern; this one asked nothing but
-                   ".txt.gz" — and the tree it walks is whatever folder the user
-                   picked, one level down, which can be a shared folder they
-                   keep other things in. Their own "notes.txt.gz" was
-                   decompressed and the original deleted, silently. */
+                /* OUR files only: the tree can be a shared folder the user
+                   keeps other things in, and their own "notes.txt.gz" is not
+                   ours to unpack and delete. */
                 if (!ours(target)) continue
                 /* bytes, not text: decoding and re-encoding would rewrite
                    anything that isn't valid UTF-8 as replacement characters
                    and then delete the .gz that still held the real thing */
                 val bytes = readGzBytes(cr, treeUri, f.docId) ?: continue   // unreadable .gz: leave it be
-                /* A plain file being PRESENT is not proof it holds the
-                   chapter: an interrupted run (a kill, a full volume) leaves
-                   an empty or short one behind, and trusting the name alone
-                   meant skipping the rewrite and then deleting the .gz — the
-                   only good copy. Compare what's there against what we're
-                   about to write, exactly as the compress direction verifies
-                   its .gz before dropping the original. */
-                val existing = looseByName[target]
-                /* Which copy is newer, not which is bigger. A loose chapter
-                   beside a .gz is the shape the download itself leaves when
-                   the .gz name could not be cleared: the loose file is the one
-                   just written, and the compress direction says so in as many
-                   words. Rewriting it from the .gz — on a SIZE test, so any
-                   two chapters of equal length swapped silently — replaced
-                   fresh text with stale and then deleted the .gz, losing both
-                   copies of the new chapter. The index counts the file as
-                   present, so nothing re-fetches it. Keep the loose one and
-                   drop the archive. */
-                if (existing != null && existing.size > 0L) {
-                    val onDisk = Saf.readBytes(cr, treeUri, existing.docId)
-                    if (onDisk != null && !onDisk.contentEquals(bytes)) {
-                        if (deleteDoc(cr, docUri(treeUri, f.docId))) changed = true
-                        continue
-                    }
-                }
-                if (existing == null || existing.size != bytes.size.toLong()) {
+                val loose = looseByName[target]
+                val onDisk = loose?.let { Saf.readBytes(cr, treeUri, it.docId) }
+                if (loose != null && onDisk == null) continue   // can't tell which copy is good: keep both
+                /* A loose chapter with text in it beside a .gz is the newer of
+                   the two: it is the shape a download leaves when the .gz name
+                   could not be cleared. It stays, whatever the .gz holds. An
+                   empty one is what an interrupted run or a full volume
+                   leaves, and there the .gz is the only good copy. */
+                if (onDisk == null || onDisk.isEmpty()) {
                     /* a refused delete is reported, not thrown — going ahead
                        would create a second file under a minted name and then
                        drop the .gz that is still the only good copy */
-                    if (existing != null && !deleteDoc(cr, docUri(treeUri, existing.docId))) continue
-                    /* Under a name nothing adopts, then renamed into place —
-                       the same protection every other writer in the app has.
-                       This was the last one creating a document under its
-                       final name: a kill mid-write left a stub that the next
-                       compress pass then promoted over the good .gz. */
-                    val ok = try {
+                    if (loose != null && !deleteDoc(cr, docUri(treeUri, loose.docId))) continue
+                    /* Under a name nothing adopts, then renamed into place, so
+                       a kill mid-write leaves no stub for the next compress
+                       pass to promote over the good .gz. */
+                    try {
                         writeUnder(cr, parentUri, partName(target), target, "text/plain") { it.write(bytes) }
-                        true
-                    } catch (e: Exception) { false }
-                    if (!ok) continue
+                    } catch (e: Exception) { continue }
                 }
                 if (!deleteDoc(cr, docUri(treeUri, f.docId))) continue
                 changed = true
             }
-            return kids
-        }
-        val kids = unGzChildren(d.docId)
-        if (includeTranslated) {
-            val tDocId = kids.firstOrNull { it.isDir && it.name == "translated" }?.docId
-            tDocId?.let { unGzChildren(it) }
+            changed
         }
 
+    /* A novel's own folder and then its translated/ one, each listed once and
+       handed to `convert` with its document Uri. True when anything changed.
+
+       Half-written files from a run the system killed are swept here, in both
+       directions. They are invisible to everything else by design, so little
+       else would ever remove them; the chapter itself is absent from the
+       index, so the next download fetches it again. */
+    private fun eachFolder(
+        cr: ContentResolver,
+        treeUri: Uri,
+        d: Saf.Entry,
+        ours: (String) -> Boolean,
+        includeTranslated: Boolean,
+        convert: (kids: List<Saf.Entry>, parentUri: Uri) -> Boolean,
+    ): Boolean {
+        var changed = false
+        fun folder(docId: String): List<Saf.Entry> {
+            val (parts, kids) = Saf.children(cr, treeUri, docId)
+                .partition { !it.isDir && isPartName(it.name, ours) }
+            for (p in parts) if (deleteDoc(cr, docUri(treeUri, p.docId))) changed = true
+            if (convert(kids, docUri(treeUri, docId))) changed = true
+            return kids
+        }
+        val kids = folder(d.docId)
+        if (includeTranslated) {
+            kids.firstOrNull { it.isDir && it.name == "translated" }?.let { folder(it.docId) }
+        }
         return changed
     }
 }
