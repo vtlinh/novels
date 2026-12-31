@@ -59,7 +59,6 @@ class TtsService : Service() {
 
         fun start(ctx: Context, title: String, speaking: Boolean, token: MediaSessionCompat.Token?, slug: String?) {
             setSpeaking(speaking)
-            starting++
             stopWhenStarted = false
             ctx.startForegroundService(
                 Intent(ctx, TtsService::class.java)
@@ -68,6 +67,7 @@ class TtsService : Service() {
                     .putExtra("token", token)
                     .putExtra("slug", slug),
             )
+            starting++
         }
 
         fun stop(ctx: Context) {
@@ -97,7 +97,7 @@ class TtsService : Service() {
         postNotification(intent?.getStringExtra("title"), speaking, token, intent?.getStringExtra("slug"))
         starting--
         if (stopWhenStarted) {
-            stopSelf(startId)   // only once no later start is still to come
+            stopSelf(startId)   // does nothing while a later start is still to come
             return START_NOT_STICKY
         }
         /* The player notification already holds the process. Picture

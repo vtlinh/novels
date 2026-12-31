@@ -1639,7 +1639,8 @@ class ReaderActivity : AppCompatActivity() {
         updatePlayBtn()
         speakNext()
         /* waiting for the next chapters, to load or to be found: hold the
-           process meanwhile */
+           process meanwhile. With nothing left to read, speakNext has
+           already stopped. */
         if (speaking && notifiedFor == null) notifyReading()
     }
 
