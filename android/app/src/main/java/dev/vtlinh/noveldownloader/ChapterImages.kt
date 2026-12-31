@@ -25,11 +25,13 @@ import java.io.IOException
    is not a look.
 
    Auto-generate: Settings can turn this on for the whole library,
-   with a minimum star rating and an unread-only filter, or for
-   only the novel currently being read. That novel is the one the
-   reader has open, or, once the reader has been left, the one
-   most recently read aloud. A novel's own switch, when on, always
-   includes that book and uses its Every / Starting from. The app
+   with a minimum star rating, or for only the novel currently
+   being read. That novel is the one the reader has open, or,
+   once the reader has been left, the one most recently read
+   aloud. A novel's own switch, when on, always includes that book
+   and uses its Every / Starting from. A novel marked as read never
+   gets automatic pictures: marking it removes the ones it had (see
+   ReadPictures). The app
    posts chapter N ≥ from where (N − from) is a multiple of every
    (chapter 1 standing in for chapter 0 when from is 0) — and, once
    the novel is marked complete, its last 5 chapters too — at most
@@ -57,9 +59,6 @@ object ChapterImages {
     const val GLOBAL_FROM_KEY = "autoImageGlobalFrom"
     const val GLOBAL_GAP_MINUTES_KEY = "autoImageGapMinutes"
     const val GLOBAL_MIN_STARS_KEY = "autoImageMinStars"
-    /* Stored under the old unfinished-only name so existing installs
-       keep the filter they already picked. */
-    const val GLOBAL_UNREAD_KEY = "autoImageUnfinishedOnly"
     const val GLOBAL_READING_KEY = "autoImageReadingOnly"
     /* The reader writes this while it is open and clears it on Back.
        The library resumes a session from the same marker. */
@@ -389,28 +388,30 @@ object ChapterImages {
     fun novelRead(prefs: SharedPreferences, slug: String): Boolean =
         slug.isNotEmpty() && prefs.getBoolean(readKey(slug), false)
 
+    fun novelRead(ctx: Context, slug: String): Boolean =
+        novelRead(ctx.getSharedPreferences("app", Context.MODE_PRIVATE), slug)
+
     data class AutoCadence(val every: Int, val from: Int)
 
-    /* A novel switch that is on always wins. The reading option
-       includes only the novel currently being read, and ignores
-       the library switch, the star floor, and the unread filter.
-       Otherwise the library switch applies, then those filters. */
+    /* Never for a novel marked as read. Otherwise a novel switch that
+       is on always wins. The reading option includes only the novel
+       currently being read, and ignores the library switch and the
+       star floor. Otherwise the library switch applies, then the
+       star floor. */
     fun autoApplies(
         novelOn: Boolean,
         globalOn: Boolean,
         stars: Int,
         minStars: Int,
         read: Boolean,
-        unreadOnly: Boolean,
         current: Boolean = false,
         readingOnly: Boolean = false,
     ): Boolean {
+        if (read) return false
         if (novelOn) return true
         if (readingOnly) return current
         if (!globalOn) return false
-        if (stars < minStars.coerceAtLeast(0)) return false
-        if (unreadOnly && read) return false
-        return true
+        return stars >= minStars.coerceAtLeast(0)
     }
 
     fun autoCadence(
@@ -440,10 +441,6 @@ object ChapterImages {
             .getInt(GLOBAL_MIN_STARS_KEY, AUTO_MIN_STARS_DEFAULT)
             .coerceIn(0, NovelRating.MAX)
 
-    fun unreadOnly(ctx: Context): Boolean =
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-            .getBoolean(GLOBAL_UNREAD_KEY, true)
-
     fun readingOnly(ctx: Context): Boolean =
         ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
             .getBoolean(GLOBAL_READING_KEY, false)
@@ -462,7 +459,6 @@ object ChapterImages {
         every: Int,
         from: Int,
         minStars: Int,
-        unreadOnly: Boolean,
         readingOnly: Boolean = false,
         gapMinutes: Int = AUTO_GAP_MINUTES_DEFAULT,
     ) {
@@ -473,7 +469,6 @@ object ChapterImages {
             .putInt(GLOBAL_EVERY_KEY, every.coerceAtLeast(1))
             .putInt(GLOBAL_FROM_KEY, from.coerceAtLeast(0))
             .putInt(GLOBAL_MIN_STARS_KEY, minStars.coerceIn(0, NovelRating.MAX))
-            .putBoolean(GLOBAL_UNREAD_KEY, unreadOnly)
             .putBoolean(GLOBAL_READING_KEY, readingOnly)
             .putInt(GLOBAL_GAP_MINUTES_KEY, clampGapMinutes(gapMinutes))
             .commit()
@@ -507,7 +502,6 @@ object ChapterImages {
             stars = NovelRating.effective(NovelRating.get(prefs, slug), siteRating),
             minStars = minStars(ctx),
             read = novelRead(prefs, slug),
-            unreadOnly = unreadOnly(ctx),
             current = slug == currentSlug,
             readingOnly = readingOnly(ctx),
         )
@@ -574,7 +568,7 @@ object ChapterImages {
            picture on disk is due a caption look */
         val captionLookEntries = HashMap<String, String>()
         for (chapter in chapters.distinct()) {
-            if (chapter.isEmpty()) continue
+            if (chapter.isEmpty() || !ReadPictures.allowed(ctx, slug, chapter)) continue
             val image = linkedImage(ctx, folder, slug, chapter)
             if (image != null) {
                 if (!captionLookDue(chapter, image, linkedAlt(ctx, folder, slug, chapter), looked)) continue
@@ -618,7 +612,11 @@ object ChapterImages {
             var saveFailed = false
             if (ex.png != null) {
                 try {
-                    keepImage(ctx, folder, dirName, slug, chapter, ex.png, ex.alt)
+                    val kept = ReadPictures.saveIfAllowed(ctx, slug, chapter) {
+                        keepImage(ctx, folder, dirName, slug, chapter, ex.png, ex.alt)
+                    }
+                    /* marked as read while Slack was answering */
+                    if (!kept) continue
                     saved++
                 } catch (e: Exception) {
                     report("${describe(dirName, chapter)} — could not save the picture Slack already had (${e.message})")
@@ -790,8 +788,7 @@ object ChapterImages {
     fun hasBackgroundWork(ctx: Context): Boolean {
         if (!slackReady(ctx)) return false
         val store = try { DownloadStore.of(ctx) } catch (e: Exception) { return false }
-        val waiting = try { store.waitingImageReqs() } catch (e: Exception) { emptyList() }
-        if (waiting.isNotEmpty()) return true
+        if (waitingReqs(ctx, store).isNotEmpty()) return true
         val folder = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
             .getString("tree", "") ?: ""
         if (folder.isEmpty()) return false
@@ -848,6 +845,9 @@ object ChapterImages {
                     (dueCh + blankCaptions(app, novel.folder, novel.slug, chapters)).distinct(),
                 )
             }
+            /* The Slack look above can take minutes, and a post costs a
+               picture: not for a novel marked as read meanwhile. */
+            if (novelRead(app, novel.slug)) continue
             if (autoTakeOne(
                     app, novel.folder, novel.dirName, novel.slug,
                     chapters, novel.every, novel.from, novel.last,
@@ -881,7 +881,6 @@ object ChapterImages {
         val gEvery = globalEvery(app)
         val gFrom = globalFrom(app)
         val floor = minStars(app)
-        val onlyUnread = unreadOnly(app)
         val current = openOrLastRead(app, recs.associate { it.slug to it.lastRead })
         val out = ArrayList<AutoTarget>()
         for (rec in recs) {
@@ -889,7 +888,7 @@ object ChapterImages {
             if (!autoApplies(
                     novelOn, globalOn,
                     NovelRating.effective(prefs, rec), floor,
-                    novelRead(prefs, rec.slug), onlyUnread,
+                    novelRead(prefs, rec.slug),
                     current = rec.slug == current,
                     readingOnly = readingOn,
                 )
@@ -1203,13 +1202,20 @@ object ChapterImages {
         }
     }
 
+    /* Pictures Slack still owes us. Those a novel marked as read no
+       longer wants are left out, not forgotten: marked unread again,
+       they still arrive. */
+    private fun waitingReqs(ctx: Context, store: DownloadStore): List<ChapterImageReq> = try {
+        store.waitingImageReqs().filter { ReadPictures.allowed(ctx, it.slug, it.chapter) }
+    } catch (e: Exception) { emptyList() }
+
     /* Waiting downloads first, novels last-read first, then the next
        auto post. Called from the loop so a backgrounded listen still
        finishes a png that landed after we left. */
     private fun resumeWaitingNow(ctx: Context) {
         importLegacyWaits(ctx)
         val store = DownloadStore.of(ctx)
-        val waiting = try { store.waitingImageReqs() } catch (e: Exception) { emptyList() }
+        val waiting = waitingReqs(ctx, store)
         if (waiting.isEmpty()) return
         val app = ctx.applicationContext
         val lastRead = HashMap<String, Long>()
@@ -1263,6 +1269,8 @@ object ChapterImages {
                 report("${w.chapter} — could not find this novel's folder")
                 continue
             }
+            /* marked as read since this pass began */
+            if (!ReadPictures.allowed(app, w.slug, w.chapter)) continue
             val (folder, dir) = found
             try {
                 poll(app, folder, dir, w.slug, w.chapter)

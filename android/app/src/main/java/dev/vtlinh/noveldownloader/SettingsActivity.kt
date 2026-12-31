@@ -214,7 +214,6 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
         bindCheck(R.id.autoImageCheck, ChapterImages.globalEnabled(this)) { saveAutoImage() }
-        bindCheck(R.id.autoImageUnreadCheck, ChapterImages.unreadOnly(this)) { saveAutoImage() }
         bindCheck(R.id.autoImageReadingCheck, ChapterImages.readingOnly(this)) {
             syncAutoImageMode()
             saveAutoImage()
@@ -234,10 +233,12 @@ class SettingsActivity : AppCompatActivity() {
                 "Wait minutes between pictures is how long the app waits " +
                 "after asking for one before asking for the next. " +
                 "At least N stars skips novels with fewer stars — your own rating, " +
-                "or the website's rating until you rate a novel yourself. " +
-                "Only unread novels skips ones you marked as read.\n\n" +
+                "or the website's rating until you rate a novel yourself.\n\n" +
                 "A novel with Auto-generate images on in its own settings " +
-                "is always included, even if you marked it as read or it has fewer stars.",
+                "is always included, even if it has fewer stars.\n\n" +
+                "Marking a novel as read removes its pictures from your phone and stops " +
+                "new ones. Its chapters and cover stay, and so do pictures that came " +
+                "inside a book you added.",
         )
     }
 
@@ -248,7 +249,6 @@ class SettingsActivity : AppCompatActivity() {
         val reading = findViewById<CheckBox>(R.id.autoImageReadingCheck).isChecked
         findViewById<CheckBox>(R.id.autoImageCheck).isEnabled = !reading
         findViewById<EditText>(R.id.autoImageMinStarsInput).isEnabled = !reading
-        findViewById<CheckBox>(R.id.autoImageUnreadCheck).isEnabled = !reading
     }
 
     private fun saveAutoImage() {
@@ -263,7 +263,6 @@ class SettingsActivity : AppCompatActivity() {
             minStars = number(
                 R.id.autoImageMinStarsInput, ChapterImages.AUTO_MIN_STARS_DEFAULT, 0..NovelRating.MAX,
             ),
-            unreadOnly = ticked(R.id.autoImageUnreadCheck),
             readingOnly = ticked(R.id.autoImageReadingCheck),
             gapMinutes = number(
                 R.id.autoImageGapInput, ChapterImages.AUTO_GAP_MINUTES_DEFAULT,
