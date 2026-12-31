@@ -16,7 +16,7 @@ object ReleaseNotes {
     data class Entry(val version: String?, val summary: String)
     data class Section(val version: String, val summaries: List<String>)
 
-    fun parse(tsv: String): List<Entry> {
+    internal fun parse(tsv: String): List<Entry> {
         val out = ArrayList<Entry>()
         for (raw in tsv.lineSequence()) {
             val line = raw.trimEnd()
@@ -33,9 +33,9 @@ object ReleaseNotes {
 
     /* Current version first, then the rest newest-first. Blank-version rows
        are this build — concatenated, in file order. */
-    fun sections(entries: List<Entry>, currentVersion: String): List<Section> {
+    fun sections(tsv: String, currentVersion: String): List<Section> {
         val grouped = linkedMapOf<String, MutableList<String>>()
-        for (e in entries) {
+        for (e in parse(tsv)) {
             grouped.getOrPut(e.version ?: currentVersion) { mutableListOf() }
                 .add(e.summary)
         }
@@ -50,37 +50,10 @@ object ReleaseNotes {
             .map { Section(it.key, it.value) }
     }
 
-    fun sections(tsv: String, currentVersion: String): List<Section> =
-        sections(parse(tsv), currentVersion)
-
     /* Notes for one version only — the update notification must not
        dump the whole history. Packaged rows already carry a version. */
-    fun summariesFor(entries: List<Entry>, version: String): List<String> {
-        if (version.isEmpty()) return emptyList()
-        return entries.mapNotNull { e ->
-            if (e.version == version) e.summary else null
-        }
-    }
-
-    fun summariesFor(tsv: String, version: String): List<String> =
-        summariesFor(parse(tsv), version)
-
-    fun renderVersion(summaries: List<String>): String =
-        summaries.joinToString("\n") { "• $it" }
-
     fun renderVersion(tsv: String, version: String): String =
-        renderVersion(summariesFor(tsv, version))
-
-    fun render(tsv: String, currentVersion: String): String =
-        sections(tsv, currentVersion).joinToString("\n\n") { sec ->
-            buildString {
-                append(sec.version)
-                for (s in sec.summaries) {
-                    append("\n• ")
-                    append(s)
-                }
-            }
-        }
+        parse(tsv).filter { it.version == version }.joinToString("\n") { "• ${it.summary}" }
 
     /* Missing trailing parts count as 0, so 1.1 sorts below 1.30.1. */
     internal fun versionCmp(a: String, b: String): Int {

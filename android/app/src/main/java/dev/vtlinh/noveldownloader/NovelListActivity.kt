@@ -2,6 +2,7 @@ package dev.vtlinh.noveldownloader
 
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -47,8 +48,6 @@ import kotlinx.coroutines.withContext
 class NovelListActivity : AppCompatActivity() {
 
     companion object {
-        const val EXTRA_SHARE_URL = "shareUrl"
-
         /* which Library tab is showing — kept so returning to this screen
            (and a rotate) lands on the same side */
         private const val PREF_READ_TAB = "libraryShowRead"
@@ -69,7 +68,7 @@ class NovelListActivity : AppCompatActivity() {
             }.apply()
         }
 
-    private var importing = false
+    @Volatile private var importing = false
 
     private val pickBook =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -97,9 +96,9 @@ class NovelListActivity : AppCompatActivity() {
         }
 
     /* ---- per-novel user marks (read / garbage) ---- */
-    private fun isRead(slug: String) = prefs.getBoolean("novelRead:$slug", false)
+    private fun isRead(slug: String) = ChapterImages.novelRead(prefs, slug)
     private fun setRead(slug: String, v: Boolean) =
-        prefs.edit().putBoolean("novelRead:$slug", v).apply()
+        prefs.edit().putBoolean(ChapterImages.readKey(slug), v).apply()
 
     /* one row of the list */
     private data class Row(
@@ -112,17 +111,14 @@ class NovelListActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_novels)
         folderKey = prefs.getString("tree", null)
-        if (folderKey == null) {
-            findViewById<TextView>(R.id.statusText).text = "Pick a download folder first."
-        }
         findViewById<Button>(R.id.addBtn).setOnClickListener { addBook() }
         findViewById<Button>(R.id.checkBtn).setOnClickListener { checkStatuses() }
         showingRead = savedInstanceState?.getBoolean(STATE_READ_TAB)
             ?: prefs.getBoolean(PREF_READ_TAB, false)
-        findViewById<android.view.View>(R.id.tabNovels).setOnClickListener {
+        findViewById<View>(R.id.tabNovels).setOnClickListener {
             showLibraryTab(false)
         }
-        findViewById<android.view.View>(R.id.tabRead).setOnClickListener {
+        findViewById<View>(R.id.tabRead).setOnClickListener {
             showLibraryTab(true)
         }
         paintLibraryTabs()
@@ -136,7 +132,7 @@ class NovelListActivity : AppCompatActivity() {
         /* navigation drawer */
         Nav.bindDrawer(this, Nav.Screen.LIBRARY)
 
-        /* share target (and trampoline from the old Home activity name) */
+        /* share target */
         if (savedInstanceState == null) handleIncomingShare(intent)
 
         /* Only while this screen is visible. The Library stays alive behind
@@ -194,27 +190,17 @@ class NovelListActivity : AppCompatActivity() {
     }
 
     private fun paintLibraryTabs() {
-        val novels = !showingRead
-        findViewById<android.view.View>(R.id.tabNovels).isSelected = novels
-        findViewById<android.view.View>(R.id.tabRead).isSelected = showingRead
-        findViewById<android.view.View>(R.id.tabNovelsIndicator).setBackgroundColor(
-            if (novels) getColor(R.color.accent) else android.graphics.Color.TRANSPARENT,
-        )
-        findViewById<android.view.View>(R.id.tabReadIndicator).setBackgroundColor(
-            if (showingRead) getColor(R.color.accent) else android.graphics.Color.TRANSPARENT,
-        )
-        val novelsLabel = findViewById<TextView>(R.id.tabNovelsLabel)
-        val readLabel = findViewById<TextView>(R.id.tabReadLabel)
-        novelsLabel.setTextColor(getColor(if (novels) R.color.accent else R.color.muted))
-        novelsLabel.setTypeface(
-            null,
-            if (novels) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL,
-        )
-        readLabel.setTextColor(getColor(if (showingRead) R.color.accent else R.color.muted))
-        readLabel.setTypeface(
-            null,
-            if (showingRead) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL,
-        )
+        fun paint(tab: Int, label: Int, indicator: Int, on: Boolean) {
+            val color = getColor(if (on) R.color.accent else R.color.muted)
+            findViewById<View>(tab).isSelected = on
+            findViewById<View>(indicator).setBackgroundColor(if (on) color else Color.TRANSPARENT)
+            findViewById<TextView>(label).apply {
+                setTextColor(color)
+                setTypeface(null, if (on) Typeface.BOLD else Typeface.NORMAL)
+            }
+        }
+        paint(R.id.tabNovels, R.id.tabNovelsLabel, R.id.tabNovelsIndicator, !showingRead)
+        paint(R.id.tabRead, R.id.tabReadLabel, R.id.tabReadIndicator, showingRead)
     }
 
     /* app opened from the launcher while a reading session was live →
@@ -272,30 +258,30 @@ class NovelListActivity : AppCompatActivity() {
     }
 
     private fun handleIncomingShare(intent: Intent?) {
-        val fromExtra = intent?.getStringExtra(EXTRA_SHARE_URL)
-        val fromSend = if (intent?.action == Intent.ACTION_SEND) {
-            val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
-            Regex("https?://\\S+").find(text)?.value
-        } else null
-        val typed = fromExtra ?: fromSend ?: return
-        startShareDownload(typed)
+        if (intent?.action != Intent.ACTION_SEND) return
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
+        startShareDownload(Regex("https?://\\S+").find(text)?.value ?: return)
     }
 
     /* Share / deep-link download: same gates as the browser (folder, garbage,
-       API key). Stays on Library; progress is in Logs. */
+       API key). Stays on Library; progress is in Logs.
+
+       Every answer goes through render: a share arrives just before onResume,
+       whose own render replaced anything written straight to the status line
+       before it could be read. */
     private fun startShareDownload(typed: String) {
         val site = Sites.forUrl(typed)
         if (site == null) {
-            findViewById<TextView>(R.id.statusText).text =
+            render(
                 "Enter a novel URL from " +
-                    Sites.offered(EnglishOnly.enabled(this)).flatMap { it.hosts }.joinToString(", ")
+                    Sites.offered(EnglishOnly.enabled(this)).flatMap { it.hosts }.joinToString(", "),
+            )
             return
         }
         val url = try {
             val (base, slug) = site.normalize(typed)
             if (base.isEmpty() || slug.isEmpty()) {
-                findViewById<TextView>(R.id.statusText).text =
-                    "That link doesn't name a novel — open the novel's own page and share that."
+                render("That link doesn't name a novel — open the novel's own page and share that.")
                 return
             }
             base
@@ -314,14 +300,11 @@ class NovelListActivity : AppCompatActivity() {
         }
         folderKey = tree
         val translate = prefs.getBoolean("translate", false) && !EnglishOnly.enabled(this)
-        val apiKey = (prefs.getString("apiKey", "") ?: "").trim()
-        if (translate && apiKey.isEmpty()) {
-            findViewById<TextView>(R.id.statusText).text =
-                "Set your Anthropic API key in Settings to translate."
+        if (translate && prefs.getString("apiKey", "").isNullOrBlank()) {
+            render("Set your Anthropic API key in Settings to translate.")
             return
         }
-        DownloadService.request(this, url, tree, translate, apiKey)
-        findViewById<TextView>(R.id.statusText).text = "Download started…"
+        render(startDownload(url))
     }
 
     /* re-render on every return so the RECENTLY READ section reflects the
@@ -333,14 +316,7 @@ class NovelListActivity : AppCompatActivity() {
            still listed the OLD folder's novels and, worse, handed the old tree
            to the service — so chapters downloaded into the folder the user had
            just stopped using. */
-        val tree = prefs.getString("tree", null)
-        if (tree != folderKey) {
-            folderKey = tree
-            if (tree == null) {
-                findViewById<TextView>(R.id.statusText).text = "Pick a download folder first."
-                return
-            }
-        }
+        folderKey = prefs.getString("tree", null)
         render()
     }
 
@@ -352,14 +328,9 @@ class NovelListActivity : AppCompatActivity() {
         return Extractor.sanitize(vn).lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
     }
 
-    /* Slug equality must survive punctuation drift: "Heaven's Path" is slug
-       "library-of-heavens-path" on the site but the sanitized folder name
-       slugifies to "library-of-heaven-s-path". Letters+digits only.
+    /* a novel known only by its chapters or its folder */
+    private fun bareRec(slug: String) = NovelRec(slug, "", slug, "", 0L, -1, false, 0, 0L, 0L)
 
-       One definition, shared with Ownership — which needs the same test to
-       decide whether a claimed folder is this novel's own, and had its own
-       exact-string comparison until the two dropping out of step was the bug
-       that sent a scan-adopted novel into a second folder. */
     /* set by rows(): how many entries each source contributed + any error,
        so an unexpectedly empty list can explain itself */
     @Volatile private var sourceInfo = ""
@@ -389,7 +360,7 @@ class NovelListActivity : AppCompatActivity() {
         /* chapter index knows novels the registry may not */
         try {
             for (slug in store.chapterSlugs(folder)) {
-                if (slug !in all) all[slug] = NovelRec(slug, "", slug, "", 0L, -1, false, 0, 0L, 0L)
+                if (slug !in all) all[slug] = bareRec(slug)
             }
         } catch (e: Exception) { err += " index:${e.message}" }
 
@@ -545,10 +516,7 @@ class NovelListActivity : AppCompatActivity() {
             val knownByNorm = HashMap<String, NovelRec>()
             for (r in recs) knownByNorm[Ownership.normKey(r.slug)] = r
             for (slug in store.chapterSlugs(folder)) {
-                knownByNorm.putIfAbsent(
-                    Ownership.normKey(slug),
-                    NovelRec(slug, "", slug, "", 0L, -1, false, 0, 0L, 0L),
-                )
+                knownByNorm.putIfAbsent(Ownership.normKey(slug), bareRec(slug))
             }
             for ((name, docId) in dirs) {
                 if (name.isEmpty() || Documents.isReservedDir(name)) continue
@@ -607,7 +575,6 @@ class NovelListActivity : AppCompatActivity() {
     private var pendingFinalStatus: String? = null
 
     private fun render(finalStatus: String? = null) {
-        if (importing && finalStatus == null) return
         if (finalStatus != null) pendingFinalStatus = finalStatus
         /* Cancelling cannot stop a listing halfway: rows() has no suspension
            point, so its one-time scan and duplicate merge always run to the
@@ -628,8 +595,7 @@ class NovelListActivity : AppCompatActivity() {
             status.text = "Pick a download folder first."
             return
         }
-        val stillGranted = Saf.hasGrant(contentResolver, folderKey ?: return)
-        if (!stillGranted) {
+        if (!Saf.hasGrant(contentResolver, folderKey ?: return)) {
             pendingFinalStatus = null
             clearList(list)
             status.text = "The download folder is no longer available — pick it again in Settings."
@@ -645,7 +611,8 @@ class NovelListActivity : AppCompatActivity() {
             }
             return
         }
-        status.text = "Loading…"
+        /* the status line belongs to a book being added until it is in */
+        if (!importing) status.text = "Loading…"
         val wantRead = showingRead
         renderJob = lifecycleScope.launch {
             previous?.join()
@@ -665,21 +632,24 @@ class NovelListActivity : AppCompatActivity() {
             if (showingRead != wantRead) return@launch
             val message = pendingFinalStatus
             pendingFinalStatus = null
+            fun say(ordinary: String) {
+                if (message != null || !importing) status.text = message ?: ordinary
+            }
             if (listing.all.isEmpty()) {
                 clearList(list)
                 /* explain WHICH source came up empty instead of a blank shrug.
                    A message from adding a book has to survive an empty list,
                    or the failure is replaced by "No novels found". */
-                status.text = message ?: "No novels found. ($sourceInfo)"
+                say("No novels found. ($sourceInfo)")
                 return@launch
             }
             fetchCovers(listing.all)
             if (listing.shownCount == 0) {
                 clearList(list)
-                status.text = message ?: if (showingRead) "No novels marked as read" else "No novels"
+                say(if (showingRead) "No novels marked as read" else "No novels")
                 return@launch
             }
-            status.text = message ?: "${listing.shownCount} novel(s)"
+            say("${listing.shownCount} novel(s)")
             paint(list, Painted(listing.recent, listing.others))
         }
     }
@@ -763,7 +733,11 @@ class NovelListActivity : AppCompatActivity() {
     /* Everything render needs, decided off the main thread: the rows, the
        tab's share of them, the RECENTLY READ split, and what each row shows. */
     private fun listing(wantRead: Boolean): Listing {
-        val rs = rows()
+        /* A book being added is on record before its chapters are saved. It
+           can't be opened or deleted yet, so it isn't listed yet. */
+        val rs = rows().filterNot {
+            importing && it.local == 0 && ImportedBook.addedFromPhone(it.rec.url)
+        }
         if (rs.isEmpty()) return Listing(rs, 0, emptyList(), emptyList())
         val shown = rs.filter { isRead(it.rec.slug) == wantRead }
         /* the 3 novels most recently read aloud get their own section on
@@ -828,7 +802,7 @@ class NovelListActivity : AppCompatActivity() {
         TextView(this).apply {
             text = label
             textSize = 11f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            typeface = Typeface.DEFAULT_BOLD
             setTextColor(getColor(R.color.muted))
             letterSpacing = 0.08f
             setPadding(0, dp(14), 0, dp(2))
@@ -940,11 +914,11 @@ class NovelListActivity : AppCompatActivity() {
             LibraryRow.Tag.READ ->
                 line.addView(tagPill("READ", getColor(R.color.muted), getColor(R.color.card)))
             LibraryRow.Tag.COMPLETE ->
-                line.addView(tagPill("COMPLETE", Color.parseColor("#3DDC84"), Color.parseColor("#1E3527")))
+                line.addView(tagPill("COMPLETE", getColor(R.color.complete_fg), getColor(R.color.complete_bg)))
             /* Caught up on an ongoing novel — same pill as COMPLETE, accent
                blue so it reads as "current" rather than "finished". */
             LibraryRow.Tag.UP_TO_DATE ->
-                line.addView(tagPill("UP TO DATE", Color.parseColor("#4F8CFF"), Color.parseColor("#1A2740")))
+                line.addView(tagPill("UP TO DATE", getColor(R.color.accent), getColor(R.color.accent_bg)))
             LibraryRow.Tag.DOWNLOADING, LibraryRow.Tag.QUEUED, LibraryRow.Tag.DOWNLOAD -> {
                 val busy = m.tag != LibraryRow.Tag.DOWNLOAD
                 line.addView(
@@ -978,7 +952,7 @@ class NovelListActivity : AppCompatActivity() {
             text = label
             textSize = 11f
             setTextColor(fg)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(10), dp(4), dp(10), dp(4))
             background = android.graphics.drawable.GradientDrawable().apply {
                 cornerRadius = dp(6).toFloat()
@@ -987,9 +961,7 @@ class NovelListActivity : AppCompatActivity() {
         }
 
     private fun chapterListIntent(row: Row, dirName: String): Intent =
-        Intent(this, ChapterListActivity::class.java)
-            .putExtra("dir", dirName).putExtra("title", row.display)
-            .putExtra("slug", row.rec.slug)
+        ChapterListActivity.intent(this, dirName, row.display, row.rec.slug)
 
     /* long-press menu: read / complete / garbage / delete */
     private fun showMarkSheet(row: Row) {
@@ -1004,7 +976,7 @@ class NovelListActivity : AppCompatActivity() {
         root.addView(
             TextView(this).apply {
                 text = row.display; textSize = 15f
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                typeface = Typeface.DEFAULT_BOLD
                 setTextColor(getColor(R.color.fg)); setPadding(0, dp(4), 0, dp(12))
                 isClickable = true; isFocusable = true
                 setOnClickListener {
@@ -1219,23 +1191,22 @@ class NovelListActivity : AppCompatActivity() {
        while another novel is downloading, so tapping several Download buttons
        just lines them up. */
     private fun startResume(url: String) {
-        val tree = folderKey ?: return
-        val wasRunning = DownloadService.runningFlow.value
         prefs.edit().putString("url", url).apply()
-        DownloadService.request(
-            this, url, tree,
-            translate = prefs.getBoolean("translate", false),
-            apiKey = prefs.getString("apiKey", "") ?: "",
-        )
-        val msg = if (wasRunning) "Queued for download." else "Download started…"
+        val msg = startDownload(url)
         findViewById<TextView>(R.id.statusText).text = msg
         DownloadService.appendLog(msg)
     }
 
-    /* Ask each site for its chapter count, finished flag, and author. A row
-       with no URL (legacy or folder-scanned) is probed at each site's
-       canonical slug URL first. A novel is complete when the site says
-       finished AND every chapter is on disk. */
+    /* what came of asking for a download, in words for the status line */
+    private fun startDownload(url: String): String {
+        val wasRunning = DownloadService.runningFlow.value
+        return when {
+            !NovelCheck.startDownload(this, url) -> "The download would not start — try again."
+            wasRunning -> "Queued for download."
+            else -> "Download started…"
+        }
+    }
+
     private fun addBook() {
         if (folderKey == null) {
             Toast.makeText(this, "Pick a download folder first — it's in Settings", Toast.LENGTH_LONG).show()
@@ -1323,6 +1294,10 @@ class NovelListActivity : AppCompatActivity() {
         } ?: uri.lastPathSegment ?: "book"
     }
 
+    /* Ask each site for its chapter count, finished flag, and author. A row
+       with no URL (folder-scanned) is probed at each site's canonical slug URL
+       first. A novel is complete when the site says finished AND every
+       chapter is on disk. */
     private fun checkStatuses() {
         val folder = folderKey ?: return
         val btn = findViewById<Button>(R.id.checkBtn)
