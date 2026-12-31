@@ -869,7 +869,12 @@ class DownloadEngine(
         for (n in listOf("$name.gz", name)) {
             val f = try { look(n) } catch (e: Exception) { null } ?: continue
             val text = try {
-                cr.openInputStream(f.uri)?.use { Zips.unpacked(it.readBytes()).toString(Charsets.UTF_8) }
+                /* by name: a damaged .gz must fail here and be passed over,
+                   not be compared as if it were the chapter */
+                cr.openInputStream(f.uri)?.use { ins ->
+                    if (n.endsWith(".gz")) java.util.zip.GZIPInputStream(ins).use { it.readBytes() }
+                    else ins.readBytes()
+                }?.toString(Charsets.UTF_8)
             } catch (e: Exception) { null } ?: continue
             /* an empty stub says nothing — try the other form before giving up */
             val head = text.lineSequence().firstOrNull()?.trim().orEmpty()

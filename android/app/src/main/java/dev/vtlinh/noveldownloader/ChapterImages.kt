@@ -1498,7 +1498,7 @@ object ChapterImages {
     fun showAlt(alt: String): Boolean = altText(alt).isNotEmpty()
 
     /* A png already on disk with no caption should still ask Slack.
-       Poll / adopt / resume fill chapter_image.alt and leave the file. */
+       Poll / adopt / resume fill the caption and leave the file. */
     fun needsAltRefresh(hasImage: Boolean, storedAlt: String): Boolean =
         hasImage && !showAlt(storedAlt)
 
