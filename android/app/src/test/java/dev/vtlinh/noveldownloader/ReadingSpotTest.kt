@@ -53,7 +53,7 @@ class ReadingSpotTest {
         assertEquals(
             listOf(
                 "ttsPos:", "ttsPosAt:", "ttsParaText:", "lastCh:", "lastChAt:",
-                "readPos:", "readParaText:", "sleepFrom:", "sleepTo:",
+                "sleepFrom:", "sleepTo:",
             ),
             ReadingSpot.PER_NOVEL,
         )
