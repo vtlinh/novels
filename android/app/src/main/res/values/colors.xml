@@ -17,10 +17,13 @@
     <color name="input_stroke">#333A42</color>
     <color name="log_bg">#0D1013</color>
     <color name="ic_launcher_background">#111418</color>
+    <!-- the COMPLETE pill in the Library -->
+    <color name="complete_fg">#3DDC84</color>
+    <color name="complete_bg">#1E3527</color>
     <!-- personal novel ranking stars (filled) -->
     <color name="star">#F5C518</color>
     <!-- chapters the sleep timer read after the last movement -->
     <color name="asleep">#FF9F1C</color>
-    <!-- accent at low opacity: current-chapter row, "ongoing" chip -->
+    <!-- accent at low opacity: current-chapter row, "ongoing" chip, UP TO DATE pill -->
     <color name="accent_bg">#1A2740</color>
 </resources>
