@@ -3,8 +3,11 @@ package dev.vtlinh.noveldownloader
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -224,8 +227,13 @@ class Translator(
        Not retried on a dropped connection. Creating a batch is not idempotent
        and the API offers no idempotency key, so a response lost after the
        server accepted it would be re-sent as a SECOND paid batch that nothing
-       ever polls. One orphan is bad; three is worse. */
+       ever polls. One orphan is bad; three is worse.
+
+       Not sent once the service is being shut down: that cancels the run
+       without a Stop, and nothing else between two bundles would notice
+       before the next one was paid for. */
     private suspend fun createBatch(requests: JSONArray, isStopped: () -> Boolean): String = try {
+        currentCoroutineContext().ensureActive()
         creating = true
         val body = JSONObject().put("requests", requests)
         JSONObject(call("POST", "/v1/messages/batches", body, isStopped, retryOnDrop = false)).getString("id")
@@ -529,6 +537,11 @@ class Translator(
                 }
             } catch (e: StoppedException) {
                 return@withContext null
+            } catch (e: CancellationException) {
+                /* The service is going away (Android's six hours are up),
+                   which is not the batch failing. Taken for a failure, it
+                   retired the record of a paid batch and sent another. */
+                throw e
             } catch (e: Exception) {
                 /* Offline, a rate limit, server trouble or a bad key says
                    nothing about the batch: the paid title is still on the
@@ -575,6 +588,8 @@ class Translator(
             english
         } catch (e: StoppedException) {
             null
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             log("Title translation error — ${e.message}")
             null
@@ -612,6 +627,8 @@ class Translator(
             recoverPendingBatches(tdir, folder, slug, glossary, isStopped)
         } catch (e: StoppedException) {
             log("Translation stopped."); return@withContext
+        } catch (e: CancellationException) {
+            throw e   // or the first bundle would still be sent, and paid for
         } catch (e: Exception) {
             log("Batch recovery error: ${e.message}")
         }
@@ -908,6 +925,8 @@ class Translator(
                 store.removePending(rec.batchId)
             } catch (e: StoppedException) {
                 throw e
+            } catch (e: CancellationException) {
+                throw e   // not one of the tries that give a batch up
             } catch (e: Exception) {
                 when (verdictOf(e)) {
                     Translations.RecoveryVerdict.DROP -> {

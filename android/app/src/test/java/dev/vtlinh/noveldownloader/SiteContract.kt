@@ -88,6 +88,17 @@ abstract class SiteContract {
         }
     }
 
+    /* `english` decides whether a download is translated, which is paid for:
+       wrong one way the novel is never translated, wrong the other the
+       reader pays to have English put into English. */
+    @Test
+    fun `it says which language its pages are in`() {
+        for (r in novels) {
+            val text = Jsoup.parse(page(r[1]), r[3]).text()
+            assertEquals("${r[1]}: language", if (site.english) "en" else "vi", Voices.detect(text))
+        }
+    }
+
     @Test
     fun `it claims its own urls and no others`() {
         for (r in novels.take(5)) assertTrue("${site.name} must match ${r[3]}", site.matches(r[3]))
