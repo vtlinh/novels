@@ -63,6 +63,10 @@ object Zips {
     fun isGzRef(s: String) = s.startsWith(GZREF)
     fun gzDocId(s: String) = s.removePrefix(GZREF)
 
+    /* a chapter's text, from either kind of ref; null when it cannot be read */
+    fun readRef(cr: ContentResolver, treeUri: Uri, ref: String): String? =
+        if (isGzRef(ref)) readGz(cr, treeUri, gzDocId(ref)) else Saf.readText(cr, treeUri, ref)
+
     fun readGz(cr: ContentResolver, treeUri: Uri, docId: String): String? =
         readGzBytes(cr, treeUri, docId)?.toString(Charsets.UTF_8)
 

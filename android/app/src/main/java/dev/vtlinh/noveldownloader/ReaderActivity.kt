@@ -108,7 +108,7 @@ class ReaderActivity : AppCompatActivity() {
            lastCh to the PREVIOUS one. Reopening then landed on a chapter the
            saved position doesn't belong to, and the restore found nothing. */
         fun resumeChapter(ctx: android.content.Context, slug: String): String? {
-            val p = ctx.getSharedPreferences("app", android.content.Context.MODE_PRIVATE)
+            val p = ctx.appPrefs
             val tts = ReadingSpot.parse(p.getString(ReadingSpot.TTS_POS + slug, null))
                 ?.first?.takeIf { it.isNotEmpty() }
             val last = p.getString(ReadingSpot.LAST_CH + slug, null)
@@ -124,10 +124,10 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+    private val prefs by lazy { appPrefs }
     /* What this reader was opened on. The folder is read once: the listing
        and every document id in it belong to that one. */
-    private val folder: String by lazy { prefs.getString("tree", null).orEmpty() }
+    private val folder: String by lazy { prefs.libraryFolder.orEmpty() }
     private val treeUri: Uri by lazy { Uri.parse(folder) }
     private val slug: String? get() = intent.getStringExtra("slug")
     private val dir: String? get() = intent.getStringExtra("dir")
@@ -2298,10 +2298,7 @@ class ReaderActivity : AppCompatActivity() {
         resumeAt?.let { saveTtsPos(it) }
             ?: run { if (currentChapterIdx >= 0 && !speaking) saveLastChapter(currentChapterIdx) }
         startActivity(
-            android.content.Intent(this, ChapterListActivity::class.java)
-                .putExtra("dir", dir)
-                .putExtra("title", intent.getStringExtra("title"))
-                .putExtra("slug", slug)
+            ChapterListActivity.intent(this, dir, intent.getStringExtra("title"), slug)
                 .apply { focusChapterName()?.let { putExtra("current", it) } }
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
         )
@@ -2324,10 +2321,7 @@ class ReaderActivity : AppCompatActivity() {
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
             )
         } else {
-            startActivity(
-                android.content.Intent(this, NovelListActivity::class.java)
-                    .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
-            )
+            Nav.openLibrary(this)
         }
         if (!speaking) finish()
     }
@@ -2712,8 +2706,6 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-
     /* switch language and reload at the SAME chapter and paragraph — the
        translation keeps one paragraph per line, so paragraphs map 1:1 */
     private fun toggleLanguage() {
@@ -2782,8 +2774,7 @@ class ReaderActivity : AppCompatActivity() {
 
     /* a chapter file's text, or null when it cannot be read */
     private fun readRef(ref: String): String? =
-        if (Zips.isGzRef(ref)) Zips.readGz(contentResolver, treeUri, Zips.gzDocId(ref))
-        else Saf.readText(contentResolver, treeUri, ref)
+        Zips.readRef(contentResolver, treeUri, ref)
 
     private fun savedHideForeign() =
         prefs.getBoolean(ForeignLetters.HIDE_KEY, ForeignLetters.HIDE_DEFAULT)
@@ -3186,7 +3177,6 @@ class ReaderActivity : AppCompatActivity() {
         scrollPlaceIntoView(place, fifth, smooth = false)
         list.postDelayed({ holdAt(place, fifth, attempt + 1) }, 60)
     }
-
 
     /* ---- border-driven chapter loading ----
        openAt loads LOAD_BATCH either side of the opened chapter; from there

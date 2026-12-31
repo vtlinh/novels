@@ -1413,10 +1413,7 @@ object ChapterImages {
         fun text(chapter: String): String? {
             val ch = names ?: return null
             val ref = ch.translated[chapter] ?: ch.source[chapter] ?: return null
-            return try {
-                if (Zips.isGzRef(ref)) Zips.readGz(ctx.contentResolver, treeUri, Zips.gzDocId(ref))
-                else Saf.readText(ctx.contentResolver, treeUri, ref)
-            } catch (e: Exception) { null }
+            return Zips.readRef(ctx.contentResolver, treeUri, ref)
         }
     }
 

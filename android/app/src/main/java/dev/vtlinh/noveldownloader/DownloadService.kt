@@ -357,7 +357,7 @@ class DownloadService : Service() {
                         .also { running = it }
                 }
                 if (next == null) break
-                val p = prefs(applicationContext)
+                val p = appPrefs
                 curUrl = next.optString("url")
                 curTranslate = next.optBoolean("translate")
                 curKey = p.getString("apiKey", "") ?: ""

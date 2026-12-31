@@ -222,10 +222,7 @@ class NovelSettingsPanel(
         val treeUri = Uri.parse(folder)
         for (name in ch?.ordered.orEmpty().take(5)) {
             val ref = ch?.source?.get(name) ?: continue
-            val text = try {
-                if (Zips.isGzRef(ref)) Zips.readGz(host.contentResolver, treeUri, Zips.gzDocId(ref))
-                else Saf.readText(host.contentResolver, treeUri, ref)
-            } catch (e: Exception) { null } ?: continue
+            val text = Zips.readRef(host.contentResolver, treeUri, ref) ?: continue
             Voices.detect(text)?.let { return it }
         }
         return null

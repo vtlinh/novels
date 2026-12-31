@@ -68,7 +68,7 @@ class ChapterListActivity : AppCompatActivity() {
         }
 
         /* this screen, for the novel in the folder `dir` */
-        fun intent(ctx: android.content.Context, dir: String, title: String, slug: String): Intent =
+        fun intent(ctx: android.content.Context, dir: String, title: String?, slug: String?): Intent =
             Intent(ctx, ChapterListActivity::class.java)
                 .putExtra("dir", dir).putExtra("title", title).putExtra("slug", slug)
 
