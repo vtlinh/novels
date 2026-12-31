@@ -1,6 +1,7 @@
 package dev.vtlinh.noveldownloader
 
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
@@ -192,99 +193,103 @@ object ImportedBook {
         }
     }
 
-    private fun sniff(bytes: ByteArray): Format? {
-        if (bytes.size >= 5 && String(bytes, 0, 5, ISO) == "%PDF-") return Format.PDF
-        if (bytes.size >= 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) {
-            return if (zipLooksEpub(bytes)) Format.EPUB else null
-        }
-        if (KindleFile.isKindle(bytes)) return Format.KINDLE
-        return null
+    private fun sniff(bytes: ByteArray): Format? = when {
+        BookBytes.hasAt(bytes, 0, "%PDF-") -> Format.PDF
+        KindleFile.isKindle(bytes) -> Format.KINDLE
+        BookBytes.hasAt(bytes, 0, "PK") && zipLooksEpub(bytes) -> Format.EPUB
+        else -> null
     }
 
     /* ---- EPUB ---- */
 
     private fun readEpub(bytes: ByteArray, fallback: String): Book {
-        val zip = readZip(bytes)
-        val container = zipFind(zip, "META-INF/container.xml")
-            ?: throw CannotRead(COULDNT)
-        val cdoc = Jsoup.parse(ByteArrayInputStream(container), null, "", Parser.xmlParser())
-        val opfPath = cdoc.select("rootfile").firstOrNull()?.attr("full-path")?.trim().orEmpty()
-            .ifEmpty { throw CannotRead(COULDNT) }
-        val opfBytes = zipFind(zip, opfPath) ?: throw CannotRead(COULDNT)
-        val opf = Jsoup.parse(ByteArrayInputStream(opfBytes), null, "", Parser.xmlParser())
-        val title = firstLocalText(opf, "title").ifEmpty { fallback }
-        val author = allLocalText(opf, "creator").joinToString(", ")
-        val description = firstLocalText(opf, "description")
-        val base = opfPath.substringBeforeLast('/', "")
-        val items = HashMap<String, ManifestItem>()
-        for (el in opf.select("item")) {
-            val id = el.attr("id")
-            if (id.isEmpty()) continue
-            items[id] = ManifestItem(
-                href = el.attr("href"),
-                media = el.attr("media-type").lowercase(),
-                props = el.attr("properties").lowercase(),
-            )
-        }
-        val toc = tocEntries(items, base, zip)
+        val epub = openEpub(bytes) ?: throw CannotRead(COULDNT)
+        val toc = tocEntries(epub)
+        val items = epub.items.associateBy { it.id }
         val docs = ArrayList<HtmlDoc>()
-        for (ref in opf.select("itemref")) {
+        for (ref in epub.opf.allElements.filter { it.named("itemref") }) {
             val item = items[ref.attr("idref")] ?: continue
-            if ("nav" in item.props.split(Regex("\\s+"))) continue
-            if (item.media.contains("ncx") || item.href.lowercase().endsWith(".ncx")) continue
-            if (!isHtmlMedia(item.media, item.href)) continue
-            val path = resolvePath(base, item.href)
-            val raw = zipFind(zip, path) ?: continue
-            val doc = Jsoup.parse(ByteArrayInputStream(raw), null, "")
-            doc.select("script, style, svg").remove()
-            val text = htmlToText(doc.body())
-            val fileBase = path.substringBeforeLast('/', "")
-            val take: (Element) -> Fig? = { figOf(it, fileBase, zip) }
-            val images = figsIn(doc.body(), take)
-            if (letters(text) == 0 && images.isEmpty()) continue
-            val heading = doc.body().selectFirst("h1, h2, h3")?.text()?.trim().orEmpty()
-                .ifEmpty {
-                    val file = path.substringAfterLast('/')
-                    if (images.isNotEmpty() && file.contains("cover", ignoreCase = true)) "Cover" else ""
-                }
-            docs.add(HtmlDoc(text, heading, doc.body(), images, take, toc[path.lowercase()].orEmpty()))
-        }
-        if (docs.isEmpty()) throw CannotRead(NO_TEXT)
-        val split = if (docs.size == 1) {
-            piecesFromHtml(docs[0].body, docs[0].take)
-        } else {
-            /* Each spine file is a chapter the book already divided. Drop
-               only a file that has neither text nor a picture. */
-            val kept = docs.filter { letters(it.text) > 0 || it.images.isNotEmpty() }
-                .ifEmpty { docs }
-            val byPage = spineIsPages(kept.map { it.text })
-            if (byPage) {
-                Split(kept.mapIndexed { i, d -> Chapter(headingOf(d.text) ?: "Page ${i + 1}", d.text, d.images) }, true)
-            } else {
-                /* With no table of contents the spine is all there is: each
-                   file stays a chapter, short ones too. */
-                val pieces = kept.flatMap { tocPieces(it) }
-                val chapters = if (toc.isEmpty()) pieces.map { it.chapter } else foldShort(joinUntitled(pieces))
-                Split(chapters, false)
+            if (item.isNav || item.isNcx || !item.isHtml) continue
+            val path = epub.pathOf(item.href)
+            val body = Jsoup.parse(ByteArrayInputStream(zipFind(epub.files, path) ?: continue), null, "").body()
+            dropUnread(body)
+            val take: (Element) -> Fig? = { figOf(it, folderOf(path), epub.files) }
+            val whole = passageOf(body, take)
+            if (whole.isEmpty) continue
+            val heading = firstHeading(body).ifEmpty {
+                val file = path.substringAfterLast('/')
+                if (whole.images.isNotEmpty() && file.contains("cover", ignoreCase = true)) "Cover" else ""
             }
+            docs.add(HtmlDoc(whole, heading, body, take, toc[path.lowercase()].orEmpty()))
+        }
+        /* Each spine file is a chapter the book already divided. */
+        val split = when {
+            docs.size == 1 -> piecesFromHtml(docs[0].body, docs[0].take)
+            spineIsPages(docs.map { it.whole.text }) -> pagesApart(docs.map { it.whole })
+            /* With no table of contents the spine is all there is: each
+               file stays a chapter, short ones too. */
+            toc.isEmpty() -> Split(docs.flatMap { tocPieces(it) }.map { chapter(it.title, it.body) }, false)
+            else -> Split(foldShort(joinUntitled(docs.flatMap { tocPieces(it) })), false)
         }
         if (split.chapters.isEmpty()) throw CannotRead(NO_TEXT)
         if (!readable(split.chapters.joinToString("\n") { it.text })) throw CannotRead(COULDNT)
         return Book(
-            cleanTitle(title), cleanAuthor(author), cleanDesc(description),
+            cleanTitle(epub.text("title")).ifEmpty { fallback },
+            cleanAuthor(epub.texts("creator").joinToString(", ")),
+            cleanDesc(epub.text("description")),
             Format.EPUB, split.chapters, split.byPage,
         )
     }
 
-    private class ManifestItem(val href: String, val media: String, val props: String)
     private class HtmlDoc(
-        val text: String,
+        val whole: Passage,
         val heading: String,
         val body: Element,
-        val images: List<Fig>,
         val take: (Element) -> Fig?,
         val toc: List<TocEntry>,
     )
+
+    /* An EPUB's package: what is in the book, and where. */
+    internal class Epub(val files: Map<String, ByteArray>, private val opfPath: String, val opf: Document) {
+
+        class Item(el: Element) {
+            val id: String = el.attr("id")
+            val href: String = el.attr("href")
+            val media = el.attr("media-type").lowercase()
+            private val props = el.attr("properties").lowercase().split(Regex("\\s+"))
+            val isNav = "nav" in props
+            val isCover = "cover-image" in props
+            val isNcx = media.contains("ncx") || href.lowercase().endsWith(".ncx")
+            val isHtml = media.contains("html") || media.contains("xml") || isHtmlName(href.lowercase())
+        }
+
+        val items = opf.allElements.filter { it.named("item") }.map { Item(it) }
+
+        /* Where in the zip a file the package names is. */
+        fun pathOf(href: String) = resolvePath(folderOf(opfPath), href)
+
+        /* The book details under this name, blank ones left out. */
+        fun texts(name: String): List<String> =
+            opf.allElements.filter { it.named(name) }.map { it.text().trim() }.filter { it.isNotEmpty() }
+
+        fun text(name: String) = texts(name).firstOrNull().orEmpty()
+    }
+
+    /* `want` narrows what is unpacked beyond the package itself, for a
+       caller that does not need the whole book. Null when this is not an
+       EPUB that can be opened. */
+    internal fun openEpub(bytes: ByteArray, want: (String) -> Boolean = { true }): Epub? {
+        val files = readZip(bytes) { it.endsWith(".opf", ignoreCase = true) || it.endsWith(CONTAINER, ignoreCase = true) || want(it) }
+        val opfPath = xml(zipFind(files, CONTAINER) ?: return null)
+            .allElements.firstOrNull { it.named("rootfile") }?.attr("full-path")?.trim().orEmpty()
+        return Epub(files, opfPath, xml(zipFind(files, opfPath) ?: return null))
+    }
+
+    private fun xml(bytes: ByteArray): Document =
+        Jsoup.parse(ByteArrayInputStream(bytes), null, "", Parser.xmlParser())
+
+    /* By name alone: files disagree on the prefix ("dc:title", "title"). */
+    internal fun Element.named(name: String) = tagName().substringAfter(':').equals(name, ignoreCase = true)
 
     /* One line of the book's own table of contents: the file it points
        at, the element id inside it (empty for the top of the file). */
@@ -292,51 +297,36 @@ object ImportedBook {
 
     /* The table of contents, by file, in reading order. An EPUB 3 nav
        document wins over the older toc.ncx when a book carries both. */
-    private fun tocEntries(
-        items: Map<String, ManifestItem>,
-        base: String,
-        zip: Map<String, ByteArray>,
-    ): Map<String, List<TocEntry>> {
-        val nav = items.values.firstOrNull { "nav" in it.props.split(Regex("\\s+")) }
-        val ncx = items.values.firstOrNull { it.media.contains("ncx") || it.href.lowercase().endsWith(".ncx") }
-        fun load(item: ManifestItem?): Pair<String, org.jsoup.nodes.Document>? {
-            val path = resolvePath(base, (item ?: return null).href)
-            val raw = zipFind(zip, path) ?: return null
-            return path to Jsoup.parse(ByteArrayInputStream(raw), null, "", Parser.xmlParser())
+    private fun tocEntries(epub: Epub): Map<String, List<TocEntry>> {
+        fun load(item: Epub.Item?): Pair<String, Document>? {
+            val path = epub.pathOf((item ?: return null).href)
+            return path to xml(zipFind(epub.files, path) ?: return null)
         }
-        fun local(el: Element, name: String) = el.tagName().substringAfter(':').equals(name, true)
         val links = ArrayList<Pair<String, String>>()
         /* only the nav marked as the table of contents: a page list or
            landmarks would cut the book at every printed page */
         var path = ""
-        load(nav)?.let { (p, doc) ->
-            doc.allElements.firstOrNull { local(it, "nav") && it.attr("epub:type").split(' ').contains("toc") }
+        load(epub.items.firstOrNull { it.isNav })?.let { (p, doc) ->
+            doc.allElements.firstOrNull { it.named("nav") && it.attr("epub:type").split(' ').contains("toc") }
                 ?.let { toc ->
                     path = p
                     for (a in toc.select("a[href]")) links.add(a.attr("href") to a.text().trim())
                 }
         }
-        if (links.isEmpty()) load(ncx)?.let { (p, doc) ->
+        if (links.isEmpty()) load(epub.items.firstOrNull { it.isNcx })?.let { (p, doc) ->
             path = p
-            for (point in doc.allElements.filter { local(it, "navPoint") }) {
-                val src = point.children().firstOrNull { local(it, "content") }?.attr("src").orEmpty()
-                val label = point.children().firstOrNull { local(it, "navLabel") }?.text()?.trim().orEmpty()
+            for (point in doc.allElements.filter { it.named("navPoint") }) {
+                val src = point.children().firstOrNull { it.named("content") }?.attr("src").orEmpty()
+                val label = point.children().firstOrNull { it.named("navLabel") }?.text()?.trim().orEmpty()
                 if (src.isNotEmpty()) links.add(src to label)
             }
         }
-        val dir = path.substringBeforeLast('/', "")
         val out = LinkedHashMap<String, MutableList<TocEntry>>()
         for ((href, title) in links) {
             if (title.isEmpty()) continue
-            val fragment = href.substringAfter('#', "").let {
-                try {
-                    java.net.URLDecoder.decode(it.replace("+", "%2B"), "UTF-8")
-                } catch (e: Exception) {
-                    it
-                }
-            }
             /* by lower-case path: files are found in the zip ignoring case */
-            out.getOrPut(resolvePath(dir, href).lowercase()) { ArrayList() }.add(TocEntry(fragment, title))
+            out.getOrPut(resolvePath(folderOf(path), href).lowercase()) { ArrayList() }
+                .add(TocEntry(unescaped(href.substringAfter('#', "")), title))
         }
         return out
     }
@@ -363,43 +353,23 @@ object ImportedBook {
             if (el == first) continue
             cuts[el] = e.title
         }
-        if (cuts.isEmpty()) return listOf(Piece(Chapter(topEntry?.title ?: d.heading, d.text, d.images), topEntry != null))
-        val out = ArrayList<Piece>()
         var title = topEntry?.title ?: d.heading
         var listed = topEntry != null
-        val buf = StringBuilder()
-        val images = ArrayList<Fig>()
+        if (cuts.isEmpty()) return listOf(Piece(title, d.whole, listed))
+        val out = ArrayList<Piece>()
+        val reading = Reading(d.take)
         fun flush() {
-            val text = cleanText(buf.toString())
-            if (letters(text) > 0 || images.isNotEmpty()) out.add(Piece(Chapter(title, text, images.toList()), listed))
-            buf.clear()
-            images.clear()
+            val p = reading.cut()
+            if (!p.isEmpty) out.add(Piece(title, p, listed))
         }
-        fun walk(node: Node) {
-            if (node is Element) {
-                cuts[node]?.let {
-                    flush()
-                    title = it
-                    listed = true
-                }
-                val name = node.normalName()
-                if (name == "img" || name == "image") {
-                    d.take(node)?.let { images.add(it) }
-                    return
-                }
-                if (name == "br") {
-                    newline(buf)
-                    return
-                }
-                val block = name in BLOCK
-                if (block) newline(buf)
-                for (c in node.childNodes()) walk(c)
-                if (block) newline(buf)
-            } else if (node is TextNode) {
-                appendText(buf, node.wholeText)
+        reading.read(d.body) { el ->
+            cuts[el]?.let {
+                flush()
+                title = it
+                listed = true
             }
+            true
         }
-        walk(d.body)
         flush()
         return out
     }
@@ -411,8 +381,8 @@ object ImportedBook {
         val out = ArrayList<Piece>()
         for (p in pieces) {
             val last = out.lastOrNull()
-            if (!p.listed && p.chapter.title.isEmpty() && last != null) {
-                out[out.lastIndex] = Piece(joined(last.chapter, p.chapter, last.chapter.title), last.listed)
+            if (!p.listed && p.title.isEmpty() && last != null) {
+                out[out.lastIndex] = Piece(last.title, joined(listOf(last.body, p.body)), last.listed)
             } else {
                 out.add(p)
             }
@@ -421,12 +391,13 @@ object ImportedBook {
     }
 
     /* A spine piece, and whether the table of contents names its start. */
-    private class Piece(val chapter: Chapter, val listed: Boolean)
+    private class Piece(val title: String, val body: Passage, val listed: Boolean)
 
-    private fun joined(a: Chapter, b: Chapter, title: String) = Chapter(
-        title,
-        listOf(a.text, b.text).filter { it.isNotEmpty() }.joinToString("\n"),
-        a.images + b.images,
+    private fun chapter(title: String, p: Passage) = Chapter(title, p.text, p.images)
+
+    private fun joined(parts: List<Passage>, between: String = "\n") = Passage(
+        parts.map { it.text }.filter { it.isNotEmpty() }.joinToString(between),
+        parts.flatMap { it.images },
     )
 
     /* A piece too short to read on its own — a title page split one line
@@ -438,23 +409,19 @@ object ImportedBook {
        purpose and stays its own chapter. */
     private fun foldShort(pieces: List<Piece>): List<Chapter> {
         val out = ArrayList<Chapter>()
-        var carry: Chapter? = null
+        var carry: Piece? = null
         for (p in pieces) {
-            val c = carry
-            val merged = if (c == null) p.chapter else joined(c, p.chapter, p.chapter.title.ifEmpty { c.title })
-            carry = null
-            val scrap = letters(merged.text) < if (p.listed) FOLD_LISTED_LETTERS else FOLD_LETTERS
-            if (scrap) carry = merged else out.add(merged)
+            val merged = carry?.let { Piece(p.title.ifEmpty { it.title }, joined(listOf(it.body, p.body)), p.listed) } ?: p
+            val scrap = letters(merged.body.text) < if (p.listed) FOLD_LISTED_LETTERS else FOLD_LETTERS
+            carry = merged.takeIf { scrap }
+            if (!scrap) out.add(chapter(merged.title, merged.body))
         }
-        carry?.let { out.add(it) }
+        carry?.let { out.add(chapter(it.title, it.body)) }
         return out
     }
 
-    private fun isHtmlMedia(media: String, href: String): Boolean {
-        if (media.contains("html") || media.contains("xml")) return true
-        val h = href.lowercase()
-        return h.endsWith(".html") || h.endsWith(".xhtml") || h.endsWith(".htm")
-    }
+    private fun isHtmlName(name: String) =
+        name.endsWith(".html") || name.endsWith(".xhtml") || name.endsWith(".htm")
 
     private fun spineIsPages(texts: List<String>): Boolean {
         if (texts.size < 2) return false
@@ -467,132 +434,111 @@ object ImportedBook {
 
     internal class Split(val chapters: List<Chapter>, val byPage: Boolean)
 
-    private fun piecesFromHtml(body: Element, take: (Element) -> Fig? = { null }): Split {
+    /* A stretch of a book: its text, and the pictures in it in order. */
+    private class Passage(val text: String, val images: List<Fig>) {
+        val isEmpty get() = letters(text) == 0 && images.isEmpty()
+    }
+
+    /* Turns HTML into passages: a block tag or a <br> starts a new line, and
+       a picture tag is the picture `take` finds for it. */
+    private class Reading(private val take: (Element) -> Fig?) {
+        private val buf = StringBuilder()
+        private val images = ArrayList<Fig>()
+
+        /* `at` is told of each element before it is read, so it can cut
+           there. Answering false leaves out what the element holds. */
+        fun read(node: Node, at: (Element) -> Boolean = { true }) {
+            if (node is TextNode) appendText(buf, node.wholeText)
+            if (node !is Element || !at(node)) return
+            if (isPicture(node)) {
+                take(node)?.let { images.add(it) }
+                return
+            }
+            val newLine = node.normalName().let { it == "br" || it in BLOCK }
+            if (newLine) newline(buf)
+            for (c in node.childNodes()) read(c, at)
+            if (newLine) newline(buf)
+        }
+
+        /* What was read since the last cut. */
+        fun cut(): Passage {
+            val p = Passage(cleanText(buf.toString()), images.toList())
+            buf.clear()
+            images.clear()
+            return p
+        }
+    }
+
+    private fun isPicture(el: Element) = el.normalName().let { it == "img" || it == "image" }
+
+    private fun passageOf(body: Element, take: (Element) -> Fig?): Passage =
+        Reading(take).apply { read(body) }.cut()
+
+    /* What is never the book's text. A drawing's own words go, but many
+       books wrap a full-page picture in one, and that picture stays. */
+    private fun dropUnread(body: Element) {
+        body.select("script, style").remove()
+        for (svg in body.select("svg")) {
+            for (picture in svg.select("image")) svg.before(picture)
+            svg.remove()
+        }
+    }
+
+    private fun firstHeading(body: Element) = body.selectFirst("h1, h2, h3")?.text()?.trim().orEmpty()
+
+    private fun pagesApart(pages: List<Passage>) = Split(
+        pages.mapIndexed { i, p -> chapter(headingOf(p.text) ?: "Page ${i + 1}", p) },
+        true,
+    )
+
+    private fun piecesFromHtml(body: Element, take: (Element) -> Fig?): Split {
         splitByTag(body, "h1", take)?.let { return Split(it, false) }
         splitByTag(body, "h2", take)?.let { return Split(it, false) }
         val pages = splitPages(body, take)
-        if (pages.size >= 2) {
-            return Split(
-                pages.mapIndexed { i, p ->
-                    Chapter(headingOf(p.text) ?: "Page ${i + 1}", p.text, p.images)
-                },
-                true,
-            )
-        }
-        val text = htmlToText(body)
-        val images = figsIn(body, take)
-        if (letters(text) == 0 && images.isEmpty()) return Split(emptyList(), false)
-        val heading = body.selectFirst("h1, h2, h3")?.text()?.trim().orEmpty()
-        return Split(listOf(Chapter(heading, text, images)), false)
+        if (pages.size >= 2) return pagesApart(pages)
+        val whole = passageOf(body, take)
+        if (whole.isEmpty) return Split(emptyList(), false)
+        return Split(listOf(chapter(firstHeading(body), whole)), false)
     }
 
     private fun splitByTag(body: Element, tag: String, take: (Element) -> Fig?): List<Chapter>? {
         if (body.select(tag).size < 2) return null
         val out = ArrayList<Chapter>()
         var title = ""
-        val buf = StringBuilder()
-        val images = ArrayList<Fig>()
+        val reading = Reading(take)
         fun flush() {
-            val text = cleanText(buf.toString())
-            val figs = images.toList()
-            if (letters(text) >= MIN_CHAPTER || figs.isNotEmpty()) out.add(Chapter(title, text, figs))
-            buf.clear()
-            images.clear()
+            val p = reading.cut()
+            if (letters(p.text) >= MIN_CHAPTER || p.images.isNotEmpty()) out.add(chapter(title, p))
         }
-        fun walk(node: Node) {
-            if (node is Element) {
-                val name = node.normalName()
-                if (name == "img" || name == "image") {
-                    take(node)?.let { images.add(it) }
-                    return
-                }
-                if (name == tag) {
-                    flush()
-                    title = node.text().trim()
-                }
-                if (name == "br") {
-                    newline(buf)
-                    return
-                }
-                val block = name in BLOCK
-                if (block) newline(buf)
-                for (c in node.childNodes()) walk(c)
-                if (block) newline(buf)
-            } else if (node is TextNode) {
-                appendText(buf, node.wholeText)
+        reading.read(body) { el ->
+            if (el.normalName() == tag) {
+                flush()
+                title = el.text().trim()
             }
+            true
         }
-        walk(body)
         flush()
         return out.takeIf { it.size >= 2 }
     }
 
-    private class PagePiece(val text: String, val images: List<Fig>)
-
-    private fun splitPages(body: Element, take: (Element) -> Fig?): List<PagePiece> {
+    private fun splitPages(body: Element, take: (Element) -> Fig?): List<Passage> {
         val paras = body.select("p")
         val styled = paras.count { hasBreakStyle(it) }
         val ignoreCss = paras.isNotEmpty() && styled * 5 >= paras.size * 4
-        val out = ArrayList<PagePiece>()
-        val buf = StringBuilder()
-        val images = ArrayList<Fig>()
+        val out = ArrayList<Passage>()
         var breaks = 0
+        val reading = Reading(take)
         fun flush() {
-            val text = cleanText(buf.toString())
-            if (letters(text) > 0 || images.isNotEmpty()) out.add(PagePiece(text, images.toList()))
-            buf.clear()
-            images.clear()
+            reading.cut().takeIf { !it.isEmpty }?.let { out.add(it) }
         }
-        fun walk(node: Node) {
-            if (node is Element) {
-                val name = node.normalName()
-                if (name == "img" || name == "image") {
-                    take(node)?.let { images.add(it) }
-                    return
-                }
-            }
-            if (node is Element && isPageBreak(node, ignoreCss)) {
-                breaks++
-                flush()
-                if (!markerOnly(node)) {
-                    for (c in node.childNodes()) walk(c)
-                }
-                return
-            }
-            if (node is Element) {
-                val name = node.normalName()
-                if (name == "br") {
-                    newline(buf)
-                    return
-                }
-                val block = name in BLOCK
-                if (block) newline(buf)
-                for (c in node.childNodes()) walk(c)
-                if (block) newline(buf)
-            } else if (node is TextNode) {
-                appendText(buf, node.wholeText)
-            }
+        reading.read(body) { el ->
+            if (isPicture(el) || !isPageBreak(el, ignoreCss)) return@read true
+            breaks++
+            flush()
+            !markerOnly(el)
         }
-        walk(body)
         flush()
         return if (breaks >= 2) out else emptyList()
-    }
-
-    /* Every picture in the document, in the order it is shown. */
-    private fun figsIn(body: Element, take: (Element) -> Fig?): List<Fig> {
-        val images = ArrayList<Fig>()
-        fun walk(node: Node) {
-            if (node is Element) {
-                val name = node.normalName()
-                if (name == "img" || name == "image") {
-                    take(node)?.let { images.add(it) }
-                    return
-                }
-                for (c in node.childNodes()) walk(c)
-            }
-        }
-        walk(body)
-        return images
     }
 
     private fun isPageBreak(el: Element, ignoreCss: Boolean): Boolean {
@@ -612,6 +558,7 @@ object ImportedBook {
     private fun markerOnly(el: Element): Boolean {
         val tag = el.tagName().lowercase()
         if (tag.contains("pagebreak")) return true
+        if (el.select("img, image").isNotEmpty()) return false
         val text = el.text().trim()
         return text.isEmpty() || (text.length <= 6 && text.all { it.isDigit() || it.isWhitespace() })
     }
@@ -647,57 +594,18 @@ object ImportedBook {
         return line.split(Regex("\\s+")).size in 1..12
     }
 
-    /* Pages of text, grouped into chapters when at least two pages open a
-       chapter. Otherwise each page stands alone. Pictures travel with the
-       page they were on, and with the chapter that page joins. */
-    internal fun fromPages(pages: List<String>): Split =
-        groupPages(pages.map { PdfPage(it, emptyList()) })
-
-    private class PdfPage(val text: String, val images: List<Fig>)
-
-    private fun groupPages(pages: List<PdfPage>): Split {
-        val usable = pages.map { PdfPage(cleanText(it.text), it.images) }
-            .mapIndexed { i, p -> i to p }
-            .filter { letters(it.second.text) > 0 || it.second.images.isNotEmpty() }
-        if (usable.isEmpty()) return Split(emptyList(), true)
-        val heads = usable.mapNotNull { (i, p) -> headingOf(p.text)?.let { i to it } }
-        if (heads.size < 2) {
-            return Split(
-                usable.mapIndexed { n, (_, page) ->
-                    Chapter("Page ${n + 1}", page.text, page.images)
-                },
-                true,
-            )
+    /* Pages grouped into chapters when at least two pages open a chapter.
+       Otherwise each page stands alone. Pictures travel with the page they
+       were on, and with the chapter that page joins. */
+    private fun groupPages(pages: List<Passage>): Split {
+        val heads = pages.map { headingOf(it.text) }
+        if (heads.count { it != null } < 2) return pagesApart(pages)
+        val chapters = ArrayList<Pair<String, MutableList<Passage>>>()
+        for ((page, head) in pages.zip(heads)) {
+            if (head != null || chapters.isEmpty()) chapters.add((head ?: "Opening") to ArrayList())
+            chapters.last().second.add(page)
         }
-        val headAt = heads.associate { it.first to it.second }
-        val out = ArrayList<Chapter>()
-        var title = ""
-        val buf = StringBuilder()
-        val images = ArrayList<Fig>()
-        fun flush() {
-            val text = cleanText(buf.toString())
-            val figs = images.toList()
-            if (letters(text) > 0 || figs.isNotEmpty()) out.add(Chapter(title, text, figs))
-            buf.clear()
-            images.clear()
-        }
-        for ((i, page) in usable) {
-            val head = headAt[i]
-            if (head != null) {
-                if (buf.isNotEmpty() || images.isNotEmpty()) flush()
-                title = head
-            }
-            if (letters(page.text) > 0) {
-                if (buf.isNotEmpty()) buf.append("\n\n")
-                buf.append(page.text)
-            }
-            images.addAll(page.images)
-        }
-        flush()
-        val chapters = out.mapIndexed { i, ch ->
-            if (ch.title.isBlank() && i == 0 && out.size > 1) ch.copy(title = "Opening") else ch
-        }
-        return Split(chapters, false)
+        return Split(chapters.map { (title, parts) -> chapter(title, joined(parts, "\n\n")) }, false)
     }
 
     /* ---- PDF ---- */
@@ -706,7 +614,7 @@ object ImportedBook {
         if (indexOf(bytes, "%PDF-") < 0) throw CannotRead(COULDNT)
         val byId = pdfObjects(bytes)
         if (pdfEncrypted(bytes, byId)) throw CannotRead(LOCKED)
-        val pages = pdfDocumentPages(bytes, byId)
+        val pages = pdfDocumentPages(bytes, byId).filterNot { it.isEmpty }
         if (pages.isEmpty()) throw CannotRead(NO_TEXT)
         val split = groupPages(pages)
         if (split.chapters.isEmpty()) throw CannotRead(NO_TEXT)
@@ -717,21 +625,20 @@ object ImportedBook {
     /* Pages in reading order when the file names them, pictures included.
        A file whose pages are not objects falls back to the content streams
        alone, which still has the text and simply has no pictures. */
-    private fun pdfDocumentPages(bytes: ByteArray, byId: Map<Int, PdfObj>): List<PdfPage> {
+    private fun pdfDocumentPages(bytes: ByteArray, byId: Map<Int, PdfObj>): List<Passage> {
         val structured = pdfStructured(byId)
         if (structured.any { letters(it.text) > 0 }) return structured
-        return pdfPages(bytes).map { PdfPage(it, emptyList()) }
+        return pdfPages(bytes).map { Passage(it, emptyList()) }
     }
 
     private class PdfObj(val id: Int, val dict: String, val stream: ByteArray?)
 
-    private fun pdfStructured(byId: Map<Int, PdfObj>): List<PdfPage> {
-        val out = ArrayList<PdfPage>()
+    private fun pdfStructured(byId: Map<Int, PdfObj>): List<Passage> {
+        val out = ArrayList<Passage>()
         for (page in orderedPages(byId)) {
             val text = pageContents(page, byId)
             val images = pageImages(page, byId)
-            if (letters(text) == 0 && images.isEmpty()) continue
-            out.add(PdfPage(text, images))
+            out.add(Passage(text, images))
         }
         return out
     }
@@ -1579,11 +1486,11 @@ object ImportedBook {
             break
         }
         if (html.isNullOrBlank()) throw CannotRead(KINDLE_UNSUPPORTED)
-        val doc = Jsoup.parse(html)
-        doc.select("script, style, svg").remove()
+        val body = Jsoup.parse(html).body()
+        dropUnread(body)
         /* both copies share the pictures the first one names */
         val pictures = file.pictures(first)
-        val split = piecesFromHtml(doc.body()) { kindleFig(it, pictures) }
+        val split = piecesFromHtml(body) { kindleFig(it, pictures) }
         if (split.chapters.isEmpty() || letters(split.chapters.joinToString("\n") { it.text }) < 20) {
             throw CannotRead(NO_TEXT)
         }
@@ -1600,27 +1507,6 @@ object ImportedBook {
         "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote",
         "tr", "section", "article", "pre", "figcaption",
     )
-
-    private fun htmlToText(body: Element): String {
-        val buf = StringBuilder()
-        fun walk(node: Node) {
-            if (node is Element) {
-                val name = node.normalName()
-                if (name == "br") {
-                    newline(buf)
-                    return
-                }
-                val block = name in BLOCK
-                if (block) newline(buf)
-                for (c in node.childNodes()) walk(c)
-                if (block) newline(buf)
-            } else if (node is TextNode) {
-                appendText(buf, node.wholeText)
-            }
-        }
-        walk(body)
-        return cleanText(buf.toString())
-    }
 
     private fun newline(buf: StringBuilder) {
         if (buf.isNotEmpty() && !buf.endsWith("\n")) buf.append('\n')
@@ -1657,33 +1543,30 @@ object ImportedBook {
         return symbols * 2 < n
     }
 
-    private fun cleanTitle(s: String) = s.replace('\u0000', ' ').replace(Regex("\\s+"), " ").trim().take(300)
+    private fun oneLine(s: String, max: Int) = s.replace('\u0000', ' ').replace(Regex("\\s+"), " ").trim().take(max)
+
+    private fun cleanTitle(s: String) = oneLine(s, 300)
+
     /* An author's name on one line, from a file or typed by the reader. */
-    fun cleanAuthor(s: String) = s.replace('\u0000', ' ').replace(Regex("\\s+"), " ").trim().take(200)
-    private fun cleanDesc(s: String) = s.replace('\u0000', ' ').replace(Regex("\\s+"), " ").trim().take(4000)
+    fun cleanAuthor(s: String) = oneLine(s, 200)
+
+    /* Many books write their description as HTML. */
+    private fun cleanDesc(s: String) = oneLine(if ('<' in s) Jsoup.parse(s).text() else s, 4000)
 
     /* ---- zip, paths, bytes ---- */
 
     private fun zipLooksEpub(bytes: ByteArray): Boolean = try {
-        var yes = false
         ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
-            var seen = 0
-            while (seen < 30) {
-                val e = zis.nextEntry ?: break
-                seen++
+            generateSequence { zis.nextEntry }.take(30).any { e ->
                 val name = e.name.replace('\\', '/').lowercase()
-                if (name == "mimetype" || name.endsWith("container.xml") || name.endsWith(".opf")) {
-                    yes = true
-                    break
-                }
+                name == "mimetype" || name.endsWith("container.xml") || name.endsWith(".opf")
             }
         }
-        yes
     } catch (e: Exception) {
         false
     }
 
-    private fun readZip(bytes: ByteArray): Map<String, ByteArray> {
+    internal fun readZip(bytes: ByteArray, want: (String) -> Boolean): Map<String, ByteArray> {
         val out = LinkedHashMap<String, ByteArray>()
         var total = 0
         ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
@@ -1693,24 +1576,22 @@ object ImportedBook {
                 val name = e.name.replace('\\', '/').trimStart('/')
                 val lower = name.lowercase()
                 val image = isImageName(lower)
-                val keep = image || lower.endsWith(".opf") || lower.endsWith(".html") ||
-                    lower.endsWith(".xhtml") || lower.endsWith(".htm") ||
-                    lower.endsWith(".xml") || lower.endsWith(".ncx") || lower == "mimetype"
-                if (!keep) continue
+                val text = isHtmlName(lower) || lower.endsWith(".opf") || lower.endsWith(".xml") || lower.endsWith(".ncx")
+                if (!(image || text) || !want(name)) continue
                 val data = BookBytes.readLimited(zis, if (image) BookBytes.MAX_PICTURE else MAX_TEXT_FILE)
-                if (data == null && !image) throw CannotRead(TOO_BIG)
-                if (data == null) continue
-                if (image && !BookBytes.isPictureAt(data, 0)) continue
-                if (image && total + data.size > MAX_BYTES) continue
+                if (image) {
+                    if (data == null || !BookBytes.isPictureAt(data, 0) || total + data.size > MAX_BYTES) continue
+                } else if (data == null || total + data.size > MAX_BYTES) {
+                    throw CannotRead(TOO_BIG)
+                }
                 total += data.size
-                if (!image && total > MAX_BYTES) throw CannotRead(TOO_BIG)
                 out[name] = data
             }
         }
         return out
     }
 
-    private fun isImageName(name: String): Boolean =
+    internal fun isImageName(name: String): Boolean =
         name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") ||
             name.endsWith(".gif") || name.endsWith(".webp")
 
@@ -1761,50 +1642,33 @@ object ImportedBook {
         return pictures.getOrNull(number - 1)?.let { Fig(it, el.attr("alt").trim()) }
     }
 
-    private fun zipFind(zip: Map<String, ByteArray>, path: String): ByteArray? {
+    internal fun zipFind(zip: Map<String, ByteArray>, path: String): ByteArray? {
         zip[path]?.let { return it }
         val want = path.trimStart('/').lowercase()
         return zip.entries.firstOrNull { it.key.lowercase() == want }?.value
     }
 
+    /* Percent escapes undone. A plus is itself here: it means a space only
+       in a web form. */
+    private fun unescaped(s: String): String = try {
+        java.net.URLDecoder.decode(s.replace("+", "%2B"), "UTF-8")
+    } catch (e: Exception) {
+        s
+    }
+
+    private fun folderOf(path: String) = path.substringBeforeLast('/', "")
+
+    /* The zip path of an address written in a file in folder `base`. */
     private fun resolvePath(base: String, href: String): String {
-        val raw = href.substringBefore('#').substringBefore('?')
-        val decoded = try {
-            java.net.URLDecoder.decode(raw, "UTF-8")
-        } catch (e: Exception) {
-            raw
-        }
         val parts = ArrayList<String>()
-        if (base.isNotEmpty()) parts.addAll(base.split('/').filter { it.isNotEmpty() && it != "." })
-        for (p in decoded.split('/')) {
+        for (p in "$base/${unescaped(href.substringBefore('#').substringBefore('?'))}".split('/')) {
             when (p) {
                 "", "." -> {}
-                ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
+                ".." -> parts.removeLastOrNull()
                 else -> parts.add(p)
             }
         }
         return parts.joinToString("/")
-    }
-
-    private fun firstLocalText(doc: org.jsoup.nodes.Document, local: String): String {
-        for (el in doc.allElements) {
-            if (el.tagName().substringAfter(':').equals(local, true)) {
-                val t = el.text().trim()
-                if (t.isNotEmpty()) return t
-            }
-        }
-        return ""
-    }
-
-    private fun allLocalText(doc: org.jsoup.nodes.Document, local: String): List<String> {
-        val out = ArrayList<String>()
-        for (el in doc.allElements) {
-            if (el.tagName().substringAfter(':').equals(local, true)) {
-                val t = el.text().trim()
-                if (t.isNotEmpty()) out.add(t)
-            }
-        }
-        return out
     }
 
     private fun isWs(b: Byte) : Boolean {
@@ -1902,6 +1766,7 @@ object ImportedBook {
 
     private val KINDLE_EMBED = Regex("kindle:embed:([0-9A-V]+)", RegexOption.IGNORE_CASE)
 
+    private const val CONTAINER = "META-INF/container.xml"
     private const val MAX_TEXT_FILE = 8 * 1024 * 1024
     private const val HEX_DIGITS = "0123456789abcdefABCDEF"
     private const val MIN_CHAPTER = 20

@@ -120,6 +120,47 @@ class ImportedBookTest {
         assertTrue(book.chapters[3].text.startsWith("Chapter 6\nSherlock Holmes Gives"))
     }
 
+    /* Illustrated novels often wrap a full-page picture in a drawing, and a
+       file name may hold a plus sign, which is a plus and not a space. */
+    @Test
+    fun `a wrapped picture and a file named with a plus are found`() {
+        val door = jpeg(50)
+        val book = ImportedBook.read(
+            "x.epub",
+            epub(
+                listOf(
+                    "c1.html" to html(
+                        "<h1>1</h1><p>$PROSE</p><svg xmlns:xlink=\"http://www.w3.org/1999/xlink\">" +
+                            "<title>Plate</title><image xlink:href=\"images/a+b.jpg\"/></svg>",
+                    ),
+                    "c+2.html" to html("<h1>2</h1><p>$PROSE</p>"),
+                ),
+                mapOf("images/a+b.jpg" to door),
+            ),
+        )
+        assertEquals(listOf("1", "2"), book.chapters.map { it.title })
+        assertTrue(book.chapters[0].images.single().bytes.contentEquals(door))
+        assertFalse(book.chapters[0].text.contains("Plate"))
+    }
+
+    @Test
+    fun `an epub description written as html is read as text`() {
+        val described = epub(
+            listOf("c1.html" to html("<h1>1</h1><p>$PROSE</p>")), emptyMap(),
+            details = "<dc:description>&lt;p&gt;Rain &amp;amp; wind.&lt;/p&gt;&lt;p&gt;And more.&lt;/p&gt;</dc:description>",
+        )
+        assertEquals("Rain & wind. And more.", ImportedBook.read("x.epub", described).description)
+    }
+
+    /* A picture alone on its page still belongs to the book. */
+    @Test
+    fun `a page that holds only a picture is kept`() {
+        val page = "<div style=\"page-break-before: always\">"
+        val text = "<p>$PROSE</p>$page<img recindex=\"1\"></div>$page<p>$PROSE</p></div>"
+        val book = ImportedBook.read("x.mobi", kindle(listOf(text.toByteArray()), listOf(jpeg(50))))
+        assertEquals(listOf(0, 1, 0), book.chapters.map { it.images.size })
+    }
+
     @Test
     fun `a pdf page keeps every picture on that page`() {
         val a = jpeg(48)
@@ -404,6 +445,7 @@ class ImportedBookTest {
         docs: List<Pair<String, ByteArray>>,
         images: Map<String, ByteArray>,
         ncx: String? = null,
+        details: String = "",
     ): ByteArray {
         val manifest = StringBuilder()
         if (ncx != null) manifest.append("""<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>""")
@@ -419,7 +461,7 @@ class ImportedBookTest {
         val opf = """
             <package><metadata>
             <dc:title>The Trilogy</dc:title>
-            <dc:creator>Ada Lovelace</dc:creator>
+            <dc:creator>Ada Lovelace</dc:creator>$details
             </metadata><manifest>$manifest</manifest><spine>$spine</spine></package>
         """.trimIndent()
         val container = """
