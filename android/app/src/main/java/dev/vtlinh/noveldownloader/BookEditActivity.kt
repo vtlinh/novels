@@ -66,7 +66,7 @@ class BookEditActivity : AppCompatActivity() {
         saveBtn.setOnClickListener { save() }
 
         slug = intent.getStringExtra(EXTRA_SLUG) ?: return finish()
-        folder = getSharedPreferences("app", MODE_PRIVATE).getString("tree", null) ?: return finish()
+        folder = appPrefs.libraryFolder ?: return finish()
         refreshButtons()
         /* The fields restore themselves after a rebuild, but only text that
            was really loaded may stand in for the stored record: saving an
@@ -197,8 +197,6 @@ class BookEditActivity : AppCompatActivity() {
             }
         }
     }
-
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     private fun showCover(bmp: Bitmap) {
         findViewById<ImageView>(R.id.coverImage).setImageBitmap(bmp)

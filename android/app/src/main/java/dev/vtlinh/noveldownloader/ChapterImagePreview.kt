@@ -92,8 +92,7 @@ object ChapterImagePreview {
         bmp: Bitmap,
         auto: Boolean,
     ) {
-        val density = activity.resources.displayMetrics.density
-        fun dp(n: Int) = (n * density).toInt()
+        fun dp(n: Int) = activity.dp(n)
         val handler = Handler(Looper.getMainLooper())
         var mode = startMode(auto)
         val dialog = Dialog(activity, android.R.style.Theme_Translucent_NoTitleBar)

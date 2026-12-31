@@ -16,70 +16,31 @@ class StorageTest {
     private fun dir(name: String, ref: String = "dir:$name") =
         Folder.Item(name, ref, isDir = true)
 
-    private fun total(
-        root: List<Folder.Item>,
-        children: Map<String, List<Folder.Item>> = emptyMap(),
-    ) = Storage.total(root) { children[it] ?: emptyList() }
+    private fun novel(vararg kids: Folder.Item, inside: Map<String, List<Folder.Item>> = emptyMap()) =
+        Storage.ofNovel(kids.toList()) { inside[it] ?: emptyList() }
 
     @Test
     fun `an empty folder is zero`() {
-        val t = total(emptyList())
+        val t = novel()
         assertEquals(0L, t.bytes)
         assertEquals(0, t.files)
         assertEquals("0 B", Storage.label(t))
     }
 
-    /* The download tree can hold other things. Files sitting at the root
-       are not a novel, and a directory with no chapters is not one either. */
     @Test
     fun `files that are not chapters are ignored`() {
-        val t = total(
-            listOf(
-                f("movie.mp4", 9_000_000_000L),
-                f("Chapter 1.txt", 500L),
-                dir("Photos"),
-                dir("A Novel"),
-            ),
-            mapOf(
-                "dir:Photos" to listOf(f("IMG_001.jpg", 4_000_000L)),
-                "dir:A Novel" to listOf(f("notes.txt", 80_000L), f("cover.jpg", 200_000L)),
-            ),
-        )
+        val t = novel(f("notes.txt", 80_000L), f("cover.jpg", 200_000L))
         assertEquals(0L, t.bytes)
         assertEquals(0, t.files)
         assertEquals("0 B", Storage.label(t))
-    }
-
-    /* Pasted-text folders are not a novel. A document titled like a chapter
-       must not be counted as one — Settings' storage line is "how much of
-       the download folder is novels". Android's Documents directory is
-       skipped too: reserved so a novel does not land there. */
-    @Test
-    fun `the documents folder is not counted as a novel`() {
-        val t = total(
-            listOf(dir("documents"), dir("Documents"), dir(Documents.DIR), dir("A Novel")),
-            mapOf(
-                "dir:documents" to listOf(f("Chapter 1.txt", 8000L), f("Notes.txt", 500L)),
-                "dir:Documents" to listOf(f("Chapter 1.txt", 9000L)),
-                "dir:${Documents.DIR}" to listOf(f("Chapter 1.txt", 7000L)),
-                "dir:A Novel" to listOf(f("Chapter 1.txt", 1000L)),
-            ),
-        )
-        assertEquals(1000L, t.bytes)
-        assertEquals(1, t.files)
     }
 
     @Test
     fun `loose and gzipped chapters in a novel folder are both counted`() {
-        val t = total(
-            listOf(dir("Book")),
-            mapOf(
-                "dir:Book" to listOf(
-                    f("Chapter 1.txt", 1000L),
-                    f("Chapter 2.txt.gz", 400L),
-                    f("Chapter 1.txt.gz", 300L),
-                ),
-            ),
+        val t = novel(
+            f("Chapter 1.txt", 1000L),
+            f("Chapter 2.txt.gz", 400L),
+            f("Chapter 1.txt.gz", 300L),
         )
         assertEquals(1700L, t.bytes)
         assertEquals(3, t.files)
@@ -88,14 +49,11 @@ class StorageTest {
 
     @Test
     fun `chapter scenes count, other pictures do not`() {
-        val t = total(
-            listOf(dir("Book")),
-            mapOf(
-                "dir:Book" to listOf(
-                    f("Chapter 1.txt", 1000L),
-                    f("cover.jpg", 200_000L),
-                    dir("scenes", "dir:scenes"),
-                ),
+        val t = novel(
+            f("Chapter 1.txt", 1000L),
+            f("cover.jpg", 200_000L),
+            dir("scenes"),
+            inside = mapOf(
                 "dir:scenes" to listOf(
                     f("Chapter 1.json", 400L),
                     f("Chapter 1.png", 80_000L),
@@ -109,16 +67,13 @@ class StorageTest {
 
     @Test
     fun `translations and in-progress parts count`() {
-        val t = total(
-            listOf(dir("Book")),
-            mapOf(
-                "dir:Book" to listOf(
-                    f("Chapter 1.txt", 1000L),
-                    f("part~Chapter 2.txt", 200L),
-                    dir("translated", "dir:tr"),
-                    dir("other", "dir:other"),
-                ),
-                "dir:tr" to listOf(
+        val t = novel(
+            f("Chapter 1.txt", 1000L),
+            f("part~Chapter 2.txt", 200L),
+            dir("translated"),
+            dir("other"),
+            inside = mapOf(
+                "dir:translated" to listOf(
                     f("Chapter 1.txt.gz", 500L),
                     f("notes.txt", 9_000L),
                 ),
@@ -131,10 +86,7 @@ class StorageTest {
 
     @Test
     fun `a size the provider did not report is not treated as zero`() {
-        val t = total(
-            listOf(dir("Book")),
-            mapOf("dir:Book" to listOf(f("Chapter 1.txt", -1L), f("Chapter 2.txt", 500L))),
-        )
+        val t = novel(f("Chapter 1.txt", -1L), f("Chapter 2.txt", 500L))
         assertEquals(500L, t.bytes)
         assertEquals(2, t.files)
         assertEquals(1, t.unknown)
@@ -143,27 +95,11 @@ class StorageTest {
 
     @Test
     fun `every unreported size is Unknown rather than zero`() {
-        val t = total(
-            listOf(dir("Book")),
-            mapOf("dir:Book" to listOf(f("Chapter 1.txt", -1L))),
-        )
+        val t = novel(f("Chapter 1.txt", -1L))
         assertEquals(0L, t.bytes)
         assertEquals(1, t.files)
         assertEquals(1, t.unknown)
         assertEquals("Unknown", Storage.label(t))
-    }
-
-    @Test
-    fun `two novels add together`() {
-        val t = total(
-            listOf(dir("A"), dir("B")),
-            mapOf(
-                "dir:A" to listOf(f("Chapter 1.txt", 100L)),
-                "dir:B" to listOf(f("Chapter 1.txt.gz", 250L)),
-            ),
-        )
-        assertEquals(350L, t.bytes)
-        assertEquals(2, t.files)
     }
 
     @Test

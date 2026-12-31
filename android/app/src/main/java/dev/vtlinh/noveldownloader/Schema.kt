@@ -109,19 +109,18 @@ object Schema {
             "started_at INTEGER DEFAULT 0, " +
             "looked INTEGER DEFAULT 0, " +
             "PRIMARY KEY(folder, slug, chapter, thread_ts))"
-    /* Chapter file → image file under scenes/. Set only when the png
-       is on disk, so the reader knows which chapters to draw.
-       `alt` is the Slack file's Image description (alt_txt from
-       files.info, or alt_text / a real title) — empty on older
-       rows and on a png adopted from disk with no Slack look. */
+    /* Nothing reads this or adds to it: chapter_picture holds all of it and
+       more. It stays because dropping it would take a migration, on the only
+       copy of the library, for no gain. */
     const val CHAPTER_IMAGE_TABLE =
         "CREATE TABLE IF NOT EXISTS chapter_image (" +
             "folder TEXT, slug TEXT, chapter TEXT, image TEXT DEFAULT '', " +
             "alt TEXT DEFAULT '', " +
             "PRIMARY KEY(folder, slug, chapter))"
-    /* Every picture on a chapter, in the order it was saved. `ord` 0 is
-       the picture the chapter row also points at. A chapter can have
-       more than one — a book added from a file often does. */
+    /* Every picture on a chapter, in the order it was saved, each an image
+       file on disk. `alt` is its description, empty when none is known.
+       `ord` 0 is the picture the chapter row also points at. A chapter can
+       have more than one — a book added from a file often does. */
     const val CHAPTER_PICTURE_TABLE =
         "CREATE TABLE IF NOT EXISTS chapter_picture (" +
             "folder TEXT, slug TEXT, chapter TEXT, ord INTEGER, " +

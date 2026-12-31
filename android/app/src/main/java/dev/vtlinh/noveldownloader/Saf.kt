@@ -10,7 +10,9 @@ import android.provider.DocumentsContract
    directory (DocumentFile's per-file metadata lookups are a query per file). */
 object Saf {
 
-    class Entry(val docId: String, val name: String, val isDir: Boolean, val size: Long = -1L)
+    class Entry(val docId: String, val name: String, val isDir: Boolean, val size: Long = -1L) {
+        fun toItem() = Folder.Item(name, docId, isDir, size)
+    }
 
     /* `includeSize` is for files. Asking a provider for COLUMN_SIZE of a
        DIRECTORY can make it recursively sum every child before the cursor
@@ -63,8 +65,8 @@ object Saf {
     /* Do we still hold the grant on the picked folder? A folder the user
        deleted, an SD card that came out, or a grant revoked in system
        settings otherwise presents as a healthy library. One lookup against a
-       list the system already keeps. Compared as the string stored in the
-       "tree" pref. A lookup that throws answers true: can't tell → don't cry
+       list the system already keeps. Compared as text, the form
+       libraryFolder keeps it in. A lookup that throws answers true: can't tell → don't cry
        wolf. */
     fun hasGrant(cr: ContentResolver, tree: String): Boolean = try {
         cr.persistedUriPermissions.any { it.isReadPermission && it.uri.toString() == tree }
@@ -77,7 +79,7 @@ object Saf {
             uri,
             Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
         )
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit().putString("tree", uri.toString()).apply()
+        ctx.appPrefs.libraryFolder = uri.toString()
     }
 
     /* One document, by id — not a children listing of its parent. */
@@ -142,6 +144,15 @@ object Saf {
     } catch (e: Exception) {
         null
     }
+
+    /* deleteDocument reports a refusal by RETURNING false; only a missing
+       file throws. Both read as "not deleted" here. */
+    fun delete(cr: ContentResolver, uri: Uri): Boolean = try {
+        DocumentsContract.deleteDocument(cr, uri)
+    } catch (e: Exception) { false }
+
+    fun delete(cr: ContentResolver, treeUri: Uri, docId: String): Boolean =
+        delete(cr, DocumentsContract.buildDocumentUriUsingTree(treeUri, docId))
 
     fun readText(cr: ContentResolver, treeUri: Uri, docId: String): String? =
         readBytes(cr, treeUri, docId)?.toString(Charsets.UTF_8)

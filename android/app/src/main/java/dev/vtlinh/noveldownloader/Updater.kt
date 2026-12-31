@@ -142,16 +142,16 @@ object Updater {
     /* remember the human-facing version name of what we just downloaded, so
        the Install prompts can name it rather than showing a build number */
     fun rememberPendingName(context: Context, versionName: String) {
-        prefs(context).edit().putString(PENDING_NAME_KEY, versionName).apply()
+        context.appPrefs.edit().putString(PENDING_NAME_KEY, versionName).apply()
     }
 
     /* version name of the downloaded-but-not-installed build, if any */
     fun pendingUpdateName(context: Context): String? {
-        val cached = prefs(context).getLong(CACHED_VERSION_KEY, -1L)
+        val cached = context.appPrefs.getLong(CACHED_VERSION_KEY, -1L)
         if (cached <= currentVersionCode(context)) return null
         val f = apkFile(context)
         if (!f.exists() || f.length() <= 0L) return null
-        return prefs(context).getString(PENDING_NAME_KEY, null) ?: cached.toString()
+        return context.appPrefs.getString(PENDING_NAME_KEY, null) ?: cached.toString()
     }
 
     private fun ensureUpdateChannel(nm: NotificationManager) {
@@ -251,19 +251,19 @@ object Updater {
 
     /* has this device already refused this exact build? */
     fun isRejected(context: Context, versionCode: Long): Boolean =
-        versionCode >= 0 && prefs(context).getLong(REJECTED_VERSION_KEY, -1L) == versionCode
+        versionCode >= 0 && context.appPrefs.getLong(REJECTED_VERSION_KEY, -1L) == versionCode
 
     /* An automatic install of the waiting build needed the user, or failed.
        Trying it again on every exit would only fail the same way, so it is
        left for a tap. The next build gets its own try. */
     fun giveUpAutoInstall(context: Context) {
-        prefs(context).edit()
-            .putLong(AUTO_GAVE_UP_KEY, prefs(context).getLong(CACHED_VERSION_KEY, -1L)).apply()
+        context.appPrefs.edit()
+            .putLong(AUTO_GAVE_UP_KEY, context.appPrefs.getLong(CACHED_VERSION_KEY, -1L)).apply()
     }
 
     fun autoInstallGaveUp(context: Context): Boolean {
-        val cached = prefs(context).getLong(CACHED_VERSION_KEY, -1L)
-        return cached >= 0 && prefs(context).getLong(AUTO_GAVE_UP_KEY, -1L) == cached
+        val cached = context.appPrefs.getLong(CACHED_VERSION_KEY, -1L)
+        return cached >= 0 && context.appPrefs.getLong(AUTO_GAVE_UP_KEY, -1L) == cached
     }
 
     /* Xiaomi's HyperOS stops every install that asks to skip the confirmation,
@@ -273,7 +273,7 @@ object Updater {
        version this app is built for, since both decide what the phone allows:
        a change to either gets a fresh try. */
     fun quietRefused(context: Context): Boolean =
-        prefs(context).getString(QUIET_REFUSED_KEY, null) == quietRules(context)
+        context.appPrefs.getString(QUIET_REFUSED_KEY, null) == quietRules(context)
 
     private fun quietRules(context: Context) =
         "${Build.FINGERPRINT} ${context.applicationInfo.targetSdkVersion}"
@@ -283,7 +283,7 @@ object Updater {
        a try: not when this install already did. */
     fun stoppedByPhone(context: Context, message: String?): Boolean {
         if (currentQuiet != false && isQuietRefusal(message) && !quietRefused(context)) {
-            prefs(context).edit().putString(QUIET_REFUSED_KEY, quietRules(context)).apply()
+            context.appPrefs.edit().putString(QUIET_REFUSED_KEY, quietRules(context)).apply()
             UpdateLog.add(context, "This phone won't install without a confirmation, so updates will wait for a tap.")
         }
         return currentQuiet == true
@@ -307,9 +307,9 @@ object Updater {
        again just as flatly, so drop them and stop offering it. A later
        versionCode is a different question and downloads normally. */
     fun rejectPendingUpdate(context: Context) {
-        val cached = prefs(context).getLong(CACHED_VERSION_KEY, -1L)
+        val cached = context.appPrefs.getLong(CACHED_VERSION_KEY, -1L)
         cleanupApk(context)
-        prefs(context).edit().putLong(REJECTED_VERSION_KEY, cached).apply()
+        context.appPrefs.edit().putLong(REJECTED_VERSION_KEY, cached).apply()
     }
 
     /* Install the APK autoCheck already fetched. One at a time: a tap can land
@@ -329,7 +329,7 @@ object Updater {
     ): String? = tryInstall(context, quiet, stillWanted)?.also { UpdateLog.add(context, it) }
 
     private fun tryInstall(context: Context, quiet: Boolean, stillWanted: () -> Boolean): String? {
-        val cached = prefs(context).getLong(CACHED_VERSION_KEY, -1L)
+        val cached = context.appPrefs.getLong(CACHED_VERSION_KEY, -1L)
         if (cached <= currentVersionCode(context)) return "There is no newer version waiting."
         val f = apkFile(context)
         if (!f.exists() || f.length() <= 0L) {
@@ -420,8 +420,6 @@ object Updater {
     private const val CACHED_VERSION_KEY = "cachedApkVersion"
 
     private fun apkFile(context: Context) = File(context.cacheDir, APK_NAME)
-    private fun prefs(context: Context) =
-        context.getSharedPreferences("app", Context.MODE_PRIVATE)
 
     /* Return a ready-to-install APK for `versionCode`, downloading it ONLY if
        we don't already have that exact version cached. Every install (and every
@@ -441,7 +439,7 @@ object Updater {
     private fun fetchApk(context: Context, versionCode: Long): File? {
         val f = apkFile(context)
         if (f.exists() && f.length() > 0 &&
-            prefs(context).getLong(CACHED_VERSION_KEY, -1L) == versionCode
+            context.appPrefs.getLong(CACHED_VERSION_KEY, -1L) == versionCode
         ) {
             return f   // already downloaded this version
         }
@@ -463,7 +461,7 @@ object Updater {
                 part.delete()
                 return null
             }
-            prefs(context).edit().putLong(CACHED_VERSION_KEY, versionCode).apply()
+            context.appPrefs.edit().putLong(CACHED_VERSION_KEY, versionCode).apply()
             f
         } catch (e: Exception) {
             /* a partial download is useless — drop it so we start clean */
@@ -475,7 +473,7 @@ object Updater {
     /* delete the cached APK and the markers that describe it */
     private fun dropApk(context: Context) {
         apkFile(context).delete()
-        prefs(context).edit().remove(CACHED_VERSION_KEY).remove(PENDING_NAME_KEY).apply()
+        context.appPrefs.edit().remove(CACHED_VERSION_KEY).remove(PENDING_NAME_KEY).apply()
     }
 
     /* The same, and drop the "ready to install" notification along with it —
@@ -489,7 +487,7 @@ object Updater {
        cached APK's version, the update went through (or is moot) — clean it up.
        Otherwise the cached APK is kept for a retry. */
     fun cleanupIfInstalled(context: Context) {
-        val cached = prefs(context).getLong(CACHED_VERSION_KEY, -1L)
+        val cached = context.appPrefs.getLong(CACHED_VERSION_KEY, -1L)
         if (cached >= 0 && cached <= currentVersionCode(context)) cleanupApk(context)
     }
 

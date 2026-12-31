@@ -74,6 +74,14 @@ object Zips {
         }
     } catch (e: Exception) { null }
 
+    /* What a chapter file holds, compressed or not. Told by the bytes, not
+       the name: a download writes chapters gzipped from the start when
+       compression is on, and a caller does not always hold the name. */
+    fun unpacked(bytes: ByteArray): ByteArray {
+        val gzipped = bytes.size > 1 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()
+        return if (gzipped) java.util.zip.GZIPInputStream(bytes.inputStream()).use { it.readBytes() } else bytes
+    }
+
     /* returns the new document's Uri, so a caller writing a chapter straight
        to disk can index it without listing the folder again */
     fun writeGzDoc(cr: ContentResolver, parentDocUri: Uri, name: String, text: String): Uri? {
@@ -154,12 +162,12 @@ object Zips {
                failed every write on a provider that normalises the name. */
             val got = docName(cr, renamed)
             if (got != null && isMinted(name, got)) {
-                try { DocumentsContract.deleteDocument(cr, renamed) } catch (e: Exception) {}
+                Saf.delete(cr, renamed)
                 throw java.io.IOException("$name is taken")
             }
             return renamed
         } catch (e: Exception) {
-            try { DocumentsContract.deleteDocument(cr, u) } catch (e2: Exception) {}
+            Saf.delete(cr, u)
             throw e
         }
     }
@@ -198,13 +206,6 @@ object Zips {
 
     private fun docUri(treeUri: Uri, docId: String) =
         DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-
-    /* deleteDocument reports a refusal by RETURNING false — only a missing
-       file throws. Both mean "still there", and every caller here is about to
-       create a file under that name, so both have to stop it. */
-    private fun deleteDoc(cr: ContentResolver, uri: Uri): Boolean = try {
-        DocumentsContract.deleteDocument(cr, uri)
-    } catch (e: Exception) { false }
 
     /* Compress a novel ONE CHAPTER AT A TIME: each loose "Chapter N.txt"
        (main and translated/) becomes "Chapter N.txt.gz" and the original is
@@ -247,7 +248,7 @@ object Zips {
                    and nothing re-fetched it: the index counts a ~20-byte
                    gzip as present. */
                 if (bytes.isEmpty()) {
-                    if (existing != null) deleteDoc(cr, docUri(treeUri, f.docId))
+                    if (existing != null) Saf.delete(cr, treeUri, f.docId)
                     continue
                 }
                 val valid = existing != null &&
@@ -258,11 +259,11 @@ object Zips {
                        and mint "Chapter 5.txt (1).gz" — a name no pattern in
                        the app matches — and then the loose original, the only
                        readable copy, was deleted on the strength of it. */
-                    if (existing != null && !deleteDoc(cr, docUri(treeUri, existing.docId))) continue
+                    if (existing != null && !Saf.delete(cr, treeUri, existing.docId)) continue
                     if (!writeGzBytes(cr, parentUri, target, bytes)) continue
                 }
                 /* compressed copy verified — the loose original can go */
-                if (!deleteDoc(cr, docUri(treeUri, f.docId))) continue
+                if (!Saf.delete(cr, treeUri, f.docId)) continue
                 changed = true
             }
             changed
@@ -309,7 +310,7 @@ object Zips {
                     /* a refused delete is reported, not thrown — going ahead
                        would create a second file under a minted name and then
                        drop the .gz that is still the only good copy */
-                    if (loose != null && !deleteDoc(cr, docUri(treeUri, loose.docId))) continue
+                    if (loose != null && !Saf.delete(cr, treeUri, loose.docId)) continue
                     /* Under a name nothing adopts, then renamed into place, so
                        a kill mid-write leaves no stub for the next compress
                        pass to promote over the good .gz. */
@@ -317,7 +318,7 @@ object Zips {
                         writeUnder(cr, parentUri, partName(target), target, "text/plain") { it.write(bytes) }
                     } catch (e: Exception) { continue }
                 }
-                if (!deleteDoc(cr, docUri(treeUri, f.docId))) continue
+                if (!Saf.delete(cr, treeUri, f.docId)) continue
                 changed = true
             }
             changed
@@ -342,13 +343,13 @@ object Zips {
         fun folder(docId: String): List<Saf.Entry> {
             val (parts, kids) = Saf.children(cr, treeUri, docId)
                 .partition { !it.isDir && isPartName(it.name, ours) }
-            for (p in parts) if (deleteDoc(cr, docUri(treeUri, p.docId))) changed = true
+            for (p in parts) if (Saf.delete(cr, treeUri, p.docId)) changed = true
             if (convert(kids, docUri(treeUri, docId))) changed = true
             return kids
         }
         val kids = folder(d.docId)
         if (includeTranslated) {
-            kids.firstOrNull { it.isDir && it.name == "translated" }?.let { folder(it.docId) }
+            kids.firstOrNull { it.isDir && it.name == Translations.DIR }?.let { folder(it.docId) }
         }
         return changed
     }
