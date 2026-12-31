@@ -237,6 +237,17 @@ class ReaderTextTest {
         )
     }
 
+    /* THE DEFECT. The picture under a heading counted as a paragraph, and
+       reading from it starts at the text below: going back from there landed
+       where it started, every time. */
+    @Test
+    fun `skipping backward steps over a picture`() {
+        val body = "Chapter 5\n\uFFFC\nFirst one.\nSecond one."
+        val first = ReaderPlace(0, body.indexOf("First"))
+        assertEquals(ReaderPlace(0, 0), ReaderText.skipParagraph(listOf(body), first, forward = false))
+        assertEquals(first, ReaderText.skipParagraph(listOf(body), ReaderPlace(0, 0), forward = true))
+    }
+
     @Test
     fun `skipping backward mid-paragraph goes to that paragraph's first sentence`() {
         val mid = ch50.indexOf("continues")

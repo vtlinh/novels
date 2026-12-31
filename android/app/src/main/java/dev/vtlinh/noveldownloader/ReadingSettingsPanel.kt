@@ -24,13 +24,14 @@ class ReadingSettingsPanel(
         val toggleLanguage: () -> Unit,
         /* null hides the picture card (a document has none) */
         val bindImage: ((TextView, LinearLayout) -> Unit)?,
-        val sleepChanged: () -> Unit,
-        val shakeChanged: () -> Unit,
     )
 
     companion object {
         const val FONT_KEY = "readerFontSize"
         const val FONT_DEFAULT = 16f
+        const val SLEEP_KEY = "sleepMinutes"
+        fun savedFont(prefs: android.content.SharedPreferences): Float =
+            prefs.getFloat(FONT_KEY, FONT_DEFAULT)
         fun stepFont(current: Float, delta: Float): Float = (current + delta).coerceIn(12f, 50f)
     }
 
@@ -43,7 +44,7 @@ class ReadingSettingsPanel(
 
     private var saveSleep: () -> Unit = {}
     private var saveShake: () -> Unit = {}
-    private var stopShakeTest: () -> Unit = {}
+    private var stopShakeTest: (() -> Unit)? = null
 
     private fun dp(v: Int): Int = (v * host.resources.displayMetrics.density).toInt()
     private fun color(id: Int) = host.getColor(id)
@@ -52,10 +53,17 @@ class ReadingSettingsPanel(
 
     /* Persist the timer + shake settings and stop the shake tester. */
     fun close() {
+        val before = sleepSettings()
         saveSleep()
         saveShake()
-        stopShakeTest()
+        stopShakeTest?.invoke()
+        /* restarts a running countdown, so only for a real change */
+        if (sleepSettings() != before) ReaderActivity.sleepSettingsChanged()
     }
+
+    private fun sleepSettings() = Triple(
+        prefs.getInt(SLEEP_KEY, 0), prefs.getBoolean(Shake.ENABLED_KEY, false), Shake.level(prefs),
+    )
 
     private fun card(): LinearLayout {
         val c = LinearLayout(host).apply {
@@ -86,6 +94,43 @@ class ReadingSettingsPanel(
             setPadding(0, dp(6), 0, 0)
         },
     )
+
+    /* label, −, the value, +. `step` gets -1 or +1 and stores the change. */
+    private fun stepperRow(c: LinearLayout, label: String, value: () -> String, step: (Int) -> Unit) {
+        val row = LinearLayout(host).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        row.addView(
+            TextView(host).apply {
+                text = label; textSize = 15f; setTextColor(color(R.color.fg))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            },
+        )
+        val shown = TextView(host).apply {
+            text = value(); textSize = 15f; setTextColor(color(R.color.fg))
+            minWidth = dp(44); gravity = android.view.Gravity.CENTER
+        }
+        fun button(t: String, by: Int) = TextView(host).apply {
+            text = t; textSize = 22f; setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(color(R.color.accent)); setPadding(dp(16), dp(2), dp(16), dp(2))
+            isClickable = true; isFocusable = true
+            setOnClickListener { step(by); shown.text = value() }
+        }
+        row.addView(button("−", -1))
+        row.addView(shown)
+        row.addView(button("+", +1))
+        c.addView(row)
+    }
+
+    private fun checkbox(c: LinearLayout, label: String, checked: Boolean) =
+        android.widget.CheckBox(host).apply {
+            text = label
+            textSize = 14f; setTextColor(color(R.color.fg))
+            setPadding(dp(6), dp(10), 0, 0)
+            isChecked = checked
+        }.also { c.addView(it) }
 
     private fun build() {
         val ctx = host
@@ -118,22 +163,7 @@ class ReadingSettingsPanel(
                 },
             )
         }
-        fun fontNow(): Float = reader?.fontSp?.invoke() ?: prefs.getFloat(FONT_KEY, FONT_DEFAULT)
-        val fontRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            setPadding(0, dp(10), 0, 0)
-        }
-        fontRow.addView(
-            TextView(ctx).apply {
-                text = "Font size"; textSize = 15f; setTextColor(color(R.color.fg))
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            },
-        )
-        val fontVal = TextView(ctx).apply {
-            text = fontNow().toInt().toString(); textSize = 15f; setTextColor(color(R.color.fg))
-            minWidth = dp(36); gravity = android.view.Gravity.CENTER
-        }
+        fun fontNow(): Float = reader?.fontSp?.invoke() ?: savedFont(prefs)
         /* one-line preview of the current size (ellipsized, never wrapped) */
         val fontSample = TextView(ctx).apply {
             text = "The quick brown fox jumps over the lazy dog"
@@ -143,61 +173,24 @@ class ReadingSettingsPanel(
             ellipsize = android.text.TextUtils.TruncateAt.END
             setPadding(0, dp(10), 0, 0)
         }
-        fun fontBtn(t: String, d: Float) = TextView(ctx).apply {
-            text = t; textSize = 22f; setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(color(R.color.accent)); setPadding(dp(16), dp(2), dp(16), dp(2))
-            isClickable = true; isFocusable = true
-            setOnClickListener {
-                if (reader != null) {
-                    reader.adjustFont(d)
-                } else {
-                    prefs.edit().putFloat(FONT_KEY, stepFont(fontNow(), d)).apply()
-                }
-                fontVal.text = fontNow().toInt().toString()
-                fontSample.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontNow())
+        stepperRow(disp, "Font size", { fontNow().toInt().toString() }) { by ->
+            if (reader != null) {
+                reader.adjustFont(by.toFloat())
+            } else {
+                prefs.edit().putFloat(FONT_KEY, stepFont(fontNow(), by.toFloat())).apply()
             }
+            fontSample.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontNow())
         }
-        fontRow.addView(fontBtn("−", -1f))
-        fontRow.addView(fontVal)
-        fontRow.addView(fontBtn("+", +1f))
-        disp.addView(fontRow)
         disp.addView(fontSample)
 
         /* ── Pause duration ── */
         val pauses = card()
         cardTitle(pauses, "Pause duration")
         fun pauseRow(label: String, key: String) {
-            val row = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                setPadding(0, dp(10), 0, 0)
+            fun now() = prefs.getFloat(key, 0f)
+            stepperRow(pauses, label, { TtsPause.format(now()) }) { by ->
+                prefs.edit().putFloat(key, TtsPause.step(now(), by * TtsPause.STEP)).apply()
             }
-            row.addView(
-                TextView(ctx).apply {
-                    text = label; textSize = 15f; setTextColor(color(R.color.fg))
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                },
-            )
-            val valTv = TextView(ctx).apply {
-                text = TtsPause.format(prefs.getFloat(key, 0f))
-                textSize = 15f; setTextColor(color(R.color.fg))
-                minWidth = dp(44); gravity = android.view.Gravity.CENTER
-            }
-            fun nudge(delta: Float) {
-                val next = TtsPause.step(prefs.getFloat(key, 0f), delta)
-                prefs.edit().putFloat(key, next).apply()
-                valTv.text = TtsPause.format(next)
-            }
-            fun pauseBtn(t: String, d: Float) = TextView(ctx).apply {
-                text = t; textSize = 22f; setTypeface(null, android.graphics.Typeface.BOLD)
-                setTextColor(color(R.color.accent)); setPadding(dp(16), dp(2), dp(16), dp(2))
-                isClickable = true; isFocusable = true
-                setOnClickListener { nudge(d) }
-            }
-            row.addView(pauseBtn("−", -TtsPause.STEP))
-            row.addView(valTv)
-            row.addView(pauseBtn("+", +TtsPause.STEP))
-            pauses.addView(row)
         }
         pauseRow("Between sentences", TtsPause.SENTENCE_KEY)
         pauseRow("Between paragraphs", TtsPause.PARAGRAPH_KEY)
@@ -207,16 +200,12 @@ class ReadingSettingsPanel(
         /* ── All-caps sentences ── */
         val caps = card()
         cardTitle(caps, "All-caps sentences")
-        val capsCheck = android.widget.CheckBox(ctx).apply {
-            text = "Read them as lowercase"
-            textSize = 14f; setTextColor(color(R.color.fg))
-            setPadding(dp(6), dp(10), 0, 0)
-            isChecked = prefs.getBoolean(SpeechText.FOLD_ALL_CAPS_KEY, SpeechText.FOLD_ALL_CAPS_DEFAULT)
-            setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean(SpeechText.FOLD_ALL_CAPS_KEY, checked).apply()
-            }
+        checkbox(
+            caps, "Read them as lowercase",
+            prefs.getBoolean(SpeechText.FOLD_ALL_CAPS_KEY, SpeechText.FOLD_ALL_CAPS_DEFAULT),
+        ).setOnCheckedChangeListener { _, checked ->
+            prefs.edit().putBoolean(SpeechText.FOLD_ALL_CAPS_KEY, checked).apply()
         }
-        caps.addView(capsCheck)
         hint(caps, "A sentence written in full capitals is spoken as ordinary text, and speech-edit replacements see the lowercase form. The page on screen does not change.")
 
         /* ── Sleep timer ── */
@@ -229,7 +218,7 @@ class ReadingSettingsPanel(
             hint = "0 = off"
             setTextColor(color(R.color.fg)); setHintTextColor(color(R.color.muted))
             textSize = 14f
-            val cur = prefs.getInt("sleepMinutes", 0)
+            val cur = prefs.getInt(SLEEP_KEY, 0)
             if (cur > 0) setText(cur.toString())
         }
         sleep.addView(
@@ -242,21 +231,17 @@ class ReadingSettingsPanel(
         hint(sleep, "Stop reading after this many minutes. The timer restarts each time you press play. Blank or 0 turns it off. When it stops reading, an orange dot marks each chapter read since you last moved, on the novel's page and in the list you open while reading.")
         saveSleep = {
             val mins = sleepInput.text.toString().toIntOrNull() ?: 0
-            prefs.edit().putInt("sleepMinutes", mins.coerceAtLeast(0)).apply()
-            reader?.sleepChanged?.invoke()
+            prefs.edit().putInt(SLEEP_KEY, mins.coerceAtLeast(0)).apply()
         }
 
         /* ── Shake to reset ── */
         val shake = card()
         cardTitle(shake, "Shake to reset")
-        val shakeCheck = android.widget.CheckBox(ctx).apply {
-            text = "Reset the sleep timer when I shake the phone"
-            textSize = 14f; setTextColor(color(R.color.fg))
-            setPadding(dp(6), dp(10), 0, 0)
-            isChecked = prefs.getBoolean("shakeEnabled", false)
-        }
-        shake.addView(shakeCheck)
-        val startLevel = prefs.getInt("shakeLevel", 5).coerceIn(1, 10)
+        val shakeCheck = checkbox(
+            shake, "Reset the sleep timer when I shake the phone",
+            prefs.getBoolean(Shake.ENABLED_KEY, false),
+        )
+        val startLevel = Shake.level(prefs)
         val shakeLabel = TextView(ctx).apply {
             text = "Shake threshold: $startLevel"; textSize = 13f
             setTextColor(color(R.color.muted)); setPadding(0, dp(12), 0, dp(4))
@@ -277,7 +262,7 @@ class ReadingSettingsPanel(
         shakeBar.setOnSeekBarChangeListener(
             object : android.widget.SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: android.widget.SeekBar, p: Int, u: Boolean) {
-                    shakeLabel.text = "Shake threshold: ${p.coerceAtLeast(1)}"
+                    shakeLabel.text = "Shake threshold: $p"
                 }
                 override fun onStartTrackingTouch(sb: android.widget.SeekBar) {}
                 override fun onStopTrackingTouch(sb: android.widget.SeekBar) {}
@@ -293,39 +278,20 @@ class ReadingSettingsPanel(
             visibility = android.view.View.INVISIBLE   // reserve space, no jump
         }
         shake.addView(shakeStatus)
-        val sm = host.getSystemService(android.content.Context.SENSOR_SERVICE) as? android.hardware.SensorManager
-        val accel = sm?.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER)
-        if (sm != null && accel != null) {
-            var shownAt = 0L
-            val listener = object : android.hardware.SensorEventListener {
-                override fun onSensorChanged(e: android.hardware.SensorEvent) {
-                    val g = Math.sqrt(
-                        (e.values[0] * e.values[0] + e.values[1] * e.values[1] +
-                            e.values[2] * e.values[2]).toDouble(),
-                    ) - android.hardware.SensorManager.GRAVITY_EARTH
-                    val thr = shakeBar.progress.coerceAtLeast(1) / 5f
-                    if (Math.abs(g) > thr) {
-                        val now = System.currentTimeMillis()
-                        if (now - shownAt < 2500) return
-                        shownAt = now
-                        shakeStatus.visibility = android.view.View.VISIBLE
-                        shakeStatus.postDelayed(
-                            { shakeStatus.visibility = android.view.View.INVISIBLE }, 2000,
-                        )
-                    }
-                }
-                override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) {}
+        var shownAt = 0L
+        stopShakeTest = Shake.watch(host, { shakeBar.progress }) {
+            val now = System.currentTimeMillis()
+            if (now - shownAt >= 2500) {
+                shownAt = now
+                shakeStatus.visibility = android.view.View.VISIBLE
+                shakeStatus.postDelayed({ shakeStatus.visibility = android.view.View.INVISIBLE }, 2000)
             }
-            sm.registerListener(listener, accel, android.hardware.SensorManager.SENSOR_DELAY_GAME)
-            stopShakeTest = { sm.unregisterListener(listener) }
         }
         saveShake = {
             prefs.edit()
-                .putBoolean("shakeEnabled", shakeCheck.isChecked)
-                .putInt("shakeLevel", shakeBar.progress.coerceIn(1, 10))
+                .putBoolean(Shake.ENABLED_KEY, shakeCheck.isChecked)
+                .putInt(Shake.LEVEL_KEY, shakeBar.progress)
                 .apply()
-            /* re-arm with the new config if currently reading */
-            reader?.shakeChanged?.invoke()
         }
     }
 }

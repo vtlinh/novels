@@ -82,6 +82,18 @@ class SpeechEditsActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument(),
     ) { uri -> uri?.let { confirmImport(it) } }
 
+    private fun optionBox(label: String, top: Int, bottom: Int) = CheckBox(this).apply {
+        text = label; textSize = 14f; setTextColor(getColor(R.color.fg))
+        setPadding(dp(6), dp(top), 0, dp(bottom))
+    }
+
+    private fun EditText.onEdited(then: (String) -> Unit) =
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) = then(s?.toString().orEmpty())
+        })
+
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private fun doExport(uri: Uri) {
@@ -260,14 +272,10 @@ class SpeechEditsActivity : AppCompatActivity() {
             contentDescription = "Clear search"
             setOnClickListener { searchField.setText("") }
         }
-        searchField.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: Editable?) {
-                searchQuery = s?.toString().orEmpty()
-                refresh()
-            }
-        })
+        searchField.onEdited {
+            searchQuery = it
+            refresh()
+        }
         searchRow.addView(searchField)
         searchRow.addView(searchClear)
         root.addView(searchRow)
@@ -444,23 +452,12 @@ class SpeechEditsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         /* titles are gone from the UI — a rule IS its pattern/replacement */
-        val line1 = edit.pattern
-        val line2 = edit.replace
-        texts.addView(
-            TextView(this).apply {
-                text = line1; textSize = 15f
-                setTextColor(if (edit.enabled) getColor(R.color.fg) else getColor(R.color.muted))
-                if (!edit.enabled) paintFlags = paintFlags or android.graphics.Paint.STRIKE_THRU_TEXT_FLAG
-            },
-        )
-        if (line2.isNotEmpty()) {
-            texts.addView(
-                TextView(this).apply {
-                    text = line2; textSize = 13f; setTextColor(getColor(R.color.muted))
-                    if (!edit.enabled) paintFlags = paintFlags or android.graphics.Paint.STRIKE_THRU_TEXT_FLAG
-                },
-            )
+        fun line(t: String, size: Float, color: Int) = TextView(this).apply {
+            text = t; textSize = size; setTextColor(getColor(color))
+            if (!edit.enabled) paintFlags = paintFlags or android.graphics.Paint.STRIKE_THRU_TEXT_FLAG
         }
+        texts.addView(line(edit.pattern, 15f, if (edit.enabled) R.color.fg else R.color.muted))
+        if (edit.replace.isNotEmpty()) texts.addView(line(edit.replace, 13f, R.color.muted))
         if (edit.id in ovrIds) {
             texts.addView(
                 TextView(this).apply {
@@ -640,11 +637,8 @@ class SpeechEditsActivity : AppCompatActivity() {
             },
         )
 
-        val onlyNovel = CheckBox(this).apply {
-            text = "Only for this novel"; textSize = 14f; setTextColor(getColor(R.color.fg))
-            setPadding(dp(6), dp(12), 0, 0)
-            isChecked = novelVersion != null || existing?.novel != null
-        }
+        val onlyNovel = optionBox("Only for this novel", top = 12, bottom = 0)
+        onlyNovel.isChecked = novelVersion != null || existing?.novel != null
 
         val start = novelVersion ?: existing
         form.addView(label("Type"))
@@ -656,11 +650,8 @@ class SpeechEditsActivity : AppCompatActivity() {
         typeSpinner.setSelection(start?.type ?: 2)
         form.addView(typeSpinner)
 
-        val wholeWord = CheckBox(this).apply {
-            text = "Match whole words only"; textSize = 14f; setTextColor(getColor(R.color.fg))
-            setPadding(dp(6), dp(12), 0, dp(4))
-            isChecked = start?.wholeWord ?: false
-        }
+        val wholeWord = optionBox("Match whole words only", top = 12, bottom = 4)
+        wholeWord.isChecked = start?.wholeWord ?: false
         form.addView(wholeWord)
 
         form.addView(label("Pattern"))
@@ -672,10 +663,7 @@ class SpeechEditsActivity : AppCompatActivity() {
         form.addView(replaceField)
 
         /* default rules keep their built-in order */
-        val atTop = CheckBox(this).apply {
-            text = "Put at the top"; textSize = 14f; setTextColor(getColor(R.color.fg))
-            setPadding(dp(6), dp(12), 0, 0)
-        }
+        val atTop = optionBox("Put at the top", top = 12, bottom = 0)
         if (!forDefault) form.addView(atTop)
         if (novelSlug != null) form.addView(onlyNovel)
 
@@ -700,11 +688,7 @@ class SpeechEditsActivity : AppCompatActivity() {
         val SAMPLE = "There is a tinge of annoyance on Azure Dragon's face."
         val ttsPara = getSharedPreferences("app", MODE_PRIVATE)
             .getString("lastTtsPara", null)?.takeIf { it.isNotBlank() }
-        val applyAll = CheckBox(this).apply {
-            text = "Apply all active edits"
-            textSize = 14f; setTextColor(getColor(R.color.fg))
-            setPadding(dp(6), 0, 0, dp(4))
-        }
+        val applyAll = optionBox("Apply all active edits", top = 0, bottom = 4)
         form.addView(applyAll)
         val testInput = field(ttsPara ?: SAMPLE, "text to test against")
         form.addView(testInput)
@@ -762,25 +746,12 @@ class SpeechEditsActivity : AppCompatActivity() {
             val rules = if (applyAll.isChecked) allActiveRules(compiled) else listOf(compiled)
             val fold = getSharedPreferences("app", MODE_PRIVATE)
                 .getBoolean(SpeechText.FOLD_ALL_CAPS_KEY, SpeechText.FOLD_ALL_CAPS_DEFAULT)
-            val done = SpeechEdits.within(300L) {
-                try {
-                    SpeechText.apply(rules, input, fold)
-                } catch (e: Exception) {
-                    "Invalid pattern"
-                }
-            }
+            val done = SpeechEdits.within(300L) { SpeechText.apply(rules, input, fold) }
             if (done == null) testResult.setTextColor(getColor(R.color.err))
             testResult.text = done ?: "This pattern is too slow to run"
         }
         applyAll.setOnCheckedChangeListener { _, _ -> updateTest() }
-        val watcher = object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: Editable?) { updateTest() }
-        }
-        patternField.addTextChangedListener(watcher)
-        replaceField.addTextChangedListener(watcher)
-        testInput.addTextChangedListener(watcher)
+        for (f in listOf(patternField, replaceField, testInput)) f.onEdited { updateTest() }
         wholeWord.setOnCheckedChangeListener { _, _ -> updateTest() }
         atTop.setOnCheckedChangeListener { _, _ -> updateTest() }
         typeSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {

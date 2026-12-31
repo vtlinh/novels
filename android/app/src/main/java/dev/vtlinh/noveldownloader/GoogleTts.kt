@@ -20,6 +20,13 @@ object GoogleTts {
         try { v.isNetworkConnectionRequired } catch (e: Exception) { false } ||
             Voices.isNetworkName(v.name.orEmpty())
 
+    /* The voices that render on the phone, the only ones the reader offers. */
+    fun offlineVoices(tts: TextToSpeech?): Sequence<Voice> = try {
+        tts?.voices.orEmpty().asSequence().filter { !isNetwork(it) }
+    } catch (e: Exception) {
+        emptySequence()
+    }
+
     /* Asking for every language we speak is what makes the engine start
        downloading voice data it has not yet loaded — the same kick opening
        the system TTS settings gives, without opening that screen. */

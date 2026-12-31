@@ -34,6 +34,7 @@ object SiteStamps {
 
     private val TLDS = listOf("com", "net", "org")
     private val TLD = TLDS.joinToString("|", "(?:", ")")
+    private val TLD_OR_UNKNOWN = TLDS.joinToString("|", "(?:", ")") { orUnknown(it) }
 
     /* Sentences seen around a name, spelled without their spaces. */
     private const val BEFORE = "(?:searchthe)?"
@@ -43,19 +44,20 @@ object SiteStamps {
     private class Shape(name: String) {
         val letters = name.replace(" ", "")
         private val solid = orUnknown(letters)
-        private val tld = TLDS.joinToString("|", "(?:", ")") { orUnknown(it) }
         val wordBreak = name.indexOf(' ')
 
         /* longest first; a shorter reading is tried when a longer one ends
            in the middle of a word */
-        val forms = listOf("$BEFORE($solid)($tld)$AFTER", "$BEFORE($solid)($tld)", "($solid)")
+        val forms = listOf(
+            "$BEFORE($solid)($TLD_OR_UNKNOWN)$AFTER", "$BEFORE($solid)($TLD_OR_UNKNOWN)", "($solid)",
+        )
             .map { Regex(it) }
     }
 
     /* each letter as itself, or as a letter not recognised */
     private fun orUnknown(word: String) = word.map { "[$it$UNKNOWN]" }.joinToString("")
 
-    private val TLD_HERE_RE = Regex(TLDS.joinToString("|") { orUnknown(it) })
+    private val TLD_HERE_RE = Regex(TLD_OR_UNKNOWN)
 
     private val SHAPES = NAMES.map { Shape(it) }
 

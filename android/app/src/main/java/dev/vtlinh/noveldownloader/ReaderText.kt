@@ -14,7 +14,7 @@ object ReaderText {
     /* Start of the paragraph containing `off`. */
     fun paraStartOf(body: CharSequence, off: Int): Int {
         val o = off.coerceIn(0, body.length)
-        return lastIndexOf(body, '\n', (o - 1).coerceAtLeast(0)) + 1
+        return body.lastIndexOf('\n', o - 1) + 1
     }
 
     /* End of the paragraph starting at or before `from`: the next newline at
@@ -50,15 +50,11 @@ object ReaderText {
        intact). A period that is an abbreviation does not split — "Mt. Tai"
        was highlighted through "Mt." and "Tai" was spoken on its own, and
        the same cut falls on Mr., Dr., Mrs. and the rest of that class.
-       Leading newlines, spaces, the old ⁂ mark and the picture placeholder
-       are skipped so a tap on one of those still starts on real words. */
+       What isBreak names is skipped, so a tap on one of those still starts
+       on real words. */
     fun nextSentence(body: CharSequence, from: Int): Pair<Int, Int>? {
         var i = from.coerceAtLeast(0)
-        while (i < body.length &&
-            (body[i] == '\n' || body[i] == ' ' || body[i] == '\u2042' || body[i] == '\uFFFC')
-        ) {
-            i++
-        }
+        while (i < body.length && isBreak(body[i])) i++
         if (i >= body.length) return null
         var j = i
         while (j < body.length) {
@@ -149,7 +145,6 @@ object ReaderText {
         "m", "g", "s", "d", "l", "h",
         "km", "cm", "mm", "kg", "lb", "oz", "ft", "hr", "mg", "ml", "am", "pm",
     )
-    private val ORDINAL = setOf("st", "nd", "rd", "th")
 
     /* The word after a single capital ("J. Snell", "W. A. Pearl", "U.S.
        Army", "e.g. Westminster") is part of the same sentence. The word
@@ -175,16 +170,16 @@ object ReaderText {
         "chapter", "part", "book", "volume", "section",
     )
 
-    private fun followedByLowercase(body: CharSequence, after: Int): Boolean {
-        var i = after
-        while (i < body.length && body[i] == ' ') i++
-        return i < body.length && body[i].isLowerCase()
-    }
+    private fun followedByLowercase(body: CharSequence, after: Int): Boolean =
+        afterSpaces(body, after)?.isLowerCase() == true
 
-    private fun followedByDigit(body: CharSequence, after: Int): Boolean {
-        var i = after
+    private fun followedByDigit(body: CharSequence, after: Int): Boolean =
+        afterSpaces(body, after)?.isDigit() == true
+
+    private fun afterSpaces(body: CharSequence, from: Int): Char? {
+        var i = from
         while (i < body.length && body[i] == ' ') i++
-        return i < body.length && body[i].isDigit()
+        return body.getOrNull(i)
     }
 
     /* Letters immediately before the period, when they are a word of
@@ -204,7 +199,7 @@ object ReaderText {
         val start = i + 1
         if (start >= period || start == 0 || !body[start - 1].isDigit()) return false
         val suffix = body.subSequence(start, period).toString().lowercase()
-        return suffix in UNIT && suffix !in ORDINAL
+        return suffix in UNIT
     }
 
     private fun isMonthAbbrev(body: CharSequence, word: String, after: Int): Boolean =
@@ -258,17 +253,14 @@ object ReaderText {
     }
 
     /* Character offset of paragraph `para`, counted from the start of
-       this chapter. `limit` (when >= 0) is the exclusive end — an index
-       that outruns the chapter must land at its last line, never in a
-       later one. */
-    fun offsetOfPara(body: CharSequence, para: Int, limit: Int = -1): Int {
-        val end = if (limit < 0) body.length else limit.coerceIn(0, body.length)
+       this chapter. A count that outruns it lands at its last line. */
+    fun offsetOfPara(body: CharSequence, para: Int): Int {
         var off = 0
         var n = 0
         while (true) {
             val lineEnd = paraEndOf(body, off)
             val counts = !isBlanked(body, off, lineEnd)
-            if (counts && n >= para || lineEnd + 1 >= end) return off
+            if (counts && n >= para || lineEnd + 1 >= body.length) return off
             if (counts) n++
             off = lineEnd + 1
         }
@@ -283,17 +275,14 @@ object ReaderText {
         anchorText: String?,
         numbered: CharSequence = body,
     ): Int {
-        val end = body.length
-        val byIndex = if (para > 0) offsetOfPara(numbered, para, end) else 0
+        val byIndex = if (para > 0) offsetOfPara(numbered, para) else 0
         val anchor = anchorText?.takeIf { it.isNotBlank() } ?: return byIndex
-        if (byIndex in 0 until end && startsWith(body, anchor, byIndex)) {
-            return byIndex
-        }
+        if (body.startsWith(anchor, byIndex)) return byIndex
         var best = -1
-        var i = indexOf(body, anchor, 0)
-        while (i >= 0 && i < end) {
+        var i = body.indexOf(anchor)
+        while (i >= 0) {
             if (best < 0 || Math.abs(i - byIndex) < Math.abs(best - byIndex)) best = i
-            i = indexOf(body, anchor, i + 1)
+            i = body.indexOf(anchor, i + 1)
         }
         return if (best >= 0) best else byIndex
     }
@@ -350,7 +339,7 @@ object ReaderText {
         if (from.row !in bodies.indices) return null
         if (forward) {
             val body = bodies[from.row]
-            var i = indexOf(body, '\n', from.off)
+            var i = body.indexOf('\n', from.off)
             if (i >= 0) {
                 while (i < body.length && isBreak(body[i])) i++
                 if (i < body.length) return ReaderPlace(from.row, i)
@@ -393,47 +382,13 @@ object ReaderText {
         return ReaderPlace(neighbour, 0)
     }
 
-    private fun isBreak(c: Char) = c == '\n' || c == ' ' || c == '⁂'
+    /* Between two pieces of text, not part of either: line ends, spaces, a
+       ⁂ scene break and a picture. */
+    private fun isBreak(c: Char) = c == '\n' || c == ' ' || c == '⁂' || c == '\uFFFC'
 
-    private fun firstContent(body: CharSequence): Int? {
-        var i = 0
-        while (i < body.length && isBreak(body[i])) i++
-        return if (i < body.length) i else null
-    }
+    private fun firstContent(body: CharSequence): Int? =
+        body.indexOfFirst { !isBreak(it) }.takeIf { it >= 0 }
 
-    private fun lastParagraph(body: CharSequence): Int? {
-        if (body.isEmpty()) return null
-        var k = body.length - 1
-        while (k >= 0 && isBreak(body[k])) k--
-        if (k < 0) return null
-        return paraStartOf(body, k)
-    }
-
-    private fun indexOf(body: CharSequence, c: Char, from: Int): Int {
-        for (i in from.coerceAtLeast(0) until body.length) if (body[i] == c) return i
-        return -1
-    }
-
-    private fun lastIndexOf(body: CharSequence, c: Char, from: Int): Int {
-        val start = from.coerceAtMost(body.length - 1)
-        for (i in start downTo 0) if (body[i] == c) return i
-        return -1
-    }
-
-    private fun indexOf(body: CharSequence, needle: String, from: Int): Int {
-        if (needle.isEmpty()) return from.coerceIn(0, body.length)
-        val last = body.length - needle.length
-        var i = from.coerceAtLeast(0)
-        while (i <= last) {
-            if (startsWith(body, needle, i)) return i
-            i++
-        }
-        return -1
-    }
-
-    private fun startsWith(body: CharSequence, needle: String, at: Int): Boolean {
-        if (at < 0 || at + needle.length > body.length) return false
-        for (i in needle.indices) if (body[at + i] != needle[i]) return false
-        return true
-    }
+    private fun lastParagraph(body: CharSequence): Int? =
+        body.indexOfLast { !isBreak(it) }.takeIf { it >= 0 }?.let { paraStartOf(body, it) }
 }
