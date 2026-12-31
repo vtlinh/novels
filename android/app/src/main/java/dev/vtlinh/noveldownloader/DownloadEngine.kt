@@ -225,7 +225,9 @@ class DownloadEngine(
     private fun liveRate(): String {
         if (fetchStart == 0L) return ""
         val now = System.currentTimeMillis()
-        while (rateStamps.isNotEmpty() && rateStamps.peekFirst() < now - 7000) rateStamps.pollFirst()
+        /* in one step: many chapters finish at once, and one trimming the list
+           empty between another's test and read stopped the whole download */
+        rateStamps.removeIf { it < now - 7000 }
         val windowSecs = minOf(7000L, now - fetchStart) / 1000.0
         if (windowSecs < 1) return ""
         return " · %.1f/s".format(rateStamps.size / windowSecs)
@@ -395,11 +397,7 @@ class DownloadEngine(
                        order the reader sorts by. Move the squatter aside under
                        a name that says what it is; the dedupe pass that runs
                        next accounts for it. */
-                    val stem = e.value.removeSuffix(".txt")
-                    var aside = "$stem (unlisted).txt"
-                    var n = 2
-                    while (occupied(aside) && n < 100) { aside = "$stem (unlisted $n).txt"; n++ }
-                    move(e.value, aside)
+                    move(e.value, Renumber.asideName(e.value, ::occupied))
                     if (occupied(e.value)) {          // the provider refused — leave this one
                         walk.remove()
                         progress = true
@@ -441,11 +439,7 @@ class DownloadEngine(
         for ((key, want) in pending.entries.toList()) {
             if (!key.startsWith(PARK)) continue
             if (!occupied(want) && move(key, want)) { renamed++; continue }
-            val stem = want.removeSuffix(".txt")
-            var aside = "$stem (unlisted).txt"
-            var n = 2
-            while (occupied(aside) && n < 100) { aside = "$stem (unlisted $n).txt"; n++ }
-            if (move(key, aside)) evicted++
+            if (move(key, Renumber.asideName(want, ::occupied))) evicted++
         }
         /* A file matched by guesswork has now proved where it went, so give it
            its page and it never has to be guessed at again. */
@@ -453,10 +447,9 @@ class DownloadEngine(
             claimedUrl[orig]?.let { store.linkUrl(folderKey, slug, finalName, it) }
         }
         remapSavedSpot(slug, applied)
-        if (applied.isNotEmpty()) bumpRenameEpoch(slug)
         /* ...and a pass whose ONLY effect was moving translations still
            changed the listing, so the cache of it has to go. */
-        else if (movedTranslationOnly) {
+        if (applied.isEmpty() && movedTranslationOnly) {
             try { store.clearChapterList(folderKey, slug) } catch (e: Exception) {}
         }
         if (renamed > 0) log("renamed $renamed chapter file(s) into the site's order")
@@ -493,9 +486,10 @@ class DownloadEngine(
     }
 
     /* The saved reading spot and read-aloud spot both name their chapter by
-       filename, so a rename has to carry them across. Fed only the moves the
-       rename pass really made, once it has finished — the marks are a
-       pointer, not a file, and nothing reads them mid-pass.
+       filename, so a rename has to carry them across, and so does removing a
+       duplicate the reader was in. Fed only the moves a pass really made,
+       once it has finished — the marks are a pointer, not a file, and
+       nothing reads them mid-pass.
 
        Every SPELLING of the slug, not just the engine's. The reader keys
        these prefs by whatever slug its screen was opened with, and a novel
@@ -508,35 +502,14 @@ class DownloadEngine(
        the wrong chapter, silently. Sweep the prefs for every key that
        normalizes to this novel. */
     private fun remapSavedSpot(slug: String, moves: Map<String, String>) {
+        if (moves.isEmpty()) return
         try {
             val p = context.getSharedPreferences("app", Context.MODE_PRIVATE)
-            val key = Ownership.normKey(slug)
-            val slugs = p.all.keys.mapNotNullTo(HashSet()) { k ->
-                val s = when {
-                    k.startsWith(ReadingSpot.LAST_CH) -> k.removePrefix(ReadingSpot.LAST_CH)
-                    k.startsWith(ReadingSpot.TTS_POS) -> k.removePrefix(ReadingSpot.TTS_POS)
-                    else -> null
-                }
-                s?.takeIf { Ownership.normKey(it) == key }
-            }
             val e = p.edit()
-            var any = false
-            for (s in slugs) {
-                p.getString(ReadingSpot.LAST_CH + s, null)?.let { cur ->
-                    moves[cur]?.let { e.putString(ReadingSpot.LAST_CH + s, it); any = true }
-                }
-                /* Not ReadingSpot.parse: the paragraph half is carried over
-                   as stored, unparsed, so a rename never rewrites it. */
-                p.getString(ReadingSpot.TTS_POS + s, null)?.let { cur ->
-                    val name = cur.substringBefore('|')
-                    moves[name]?.let {
-                        e.putString(ReadingSpot.TTS_POS + s, it + "|" + cur.substringAfter('|', ""))
-                        any = true
-                    }
-                }
-            }
-            if (any) e.apply()
+            for ((k, v) in Renumber.movedSpots(p.all, slug, moves)) e.putString(k, v)
+            e.apply()
         } catch (ex: Exception) {}
+        bumpRenameEpoch(slug)
     }
 
     /* Chapter files nothing in the listing points at — left behind when an
@@ -567,7 +540,6 @@ class DownloadEngine(
     ): Int {
         val cr = context.contentResolver
         val dirId = try { DocumentsContract.getDocumentId(dir.uri) } catch (e: Exception) { return 0 }
-        val re = ChapterName.RE
 
         class OnDisk(val name: String, val base: String, val docId: String, val size: Long)
         val chapterFiles = ArrayList<OnDisk>()
@@ -581,17 +553,12 @@ class DownloadEngine(
             if (e.isDir) { if (e.name == "translated") translatedId = e.docId; continue }
             if (Zips.isPartName(e.name)) { halfWritten.add(e.docId); continue }
             val base = e.name.removeSuffix(".gz")
-            if (re.matches(base)) chapterFiles.add(OnDisk(e.name, base, e.docId, e.size))
+            if (ChapterName.RE.matches(base)) chapterFiles.add(OnDisk(e.name, base, e.docId, e.size))
         }
-        var sweptParts = false
-        for (docId in halfWritten) {
-            val ok = try {
-                DocumentsContract.deleteDocument(
-                    cr, DocumentsContract.buildDocumentUriUsingTree(treeUri, docId),
-                )
-            } catch (e: Exception) { false }
-            if (ok) sweptParts = true
-        }
+        fun delete(docId: String): Boolean = try {
+            DocumentsContract.deleteDocument(cr, DocumentsContract.buildDocumentUriUsingTree(treeUri, docId))
+        } catch (e: Exception) { false }
+        val sweptParts = halfWritten.count { delete(it) } > 0
         /* .part files count toward Used. extras may be empty, so the
            removeChapter forget below never runs. */
         if (sweptParts) try { store.forgetDiskBytes(folderKey, slug) } catch (e: Exception) {}
@@ -608,12 +575,12 @@ class DownloadEngine(
            Sizes still narrow the field: only the heading differs, so a twin
            is within a few dozen bytes. */
         val known = store.fingerprints(folderKey, slug)
+        fun textOf(f: OnDisk): String? =
+            if (f.name.endsWith(".gz")) Zips.readGz(cr, treeUri, f.docId)
+            else Saf.readText(cr, treeUri, f.docId)
         fun bodyHash(f: OnDisk): String? {
             known[f.base]?.let { if (it.first == f.size) return it.second }
-            val text = (
-                if (f.name.endsWith(".gz")) Zips.readGz(cr, treeUri, f.docId)
-                else Saf.readText(cr, treeUri, f.docId)
-                ) ?: return null
+            val text = textOf(f) ?: return null
             val body = text.substringAfter('\n', "").ifEmpty { text }
             val h = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(body.toByteArray(Charsets.UTF_8))
@@ -641,10 +608,8 @@ class DownloadEngine(
         }
 
         /* the first line of a chapter file, for the heading-title fallback */
-        fun firstLine(f: OnDisk): String? = (
-            if (f.name.endsWith(".gz")) Zips.readGz(cr, treeUri, f.docId)
-            else Saf.readText(cr, treeUri, f.docId)
-            )?.lineSequence()?.firstOrNull()?.trim()?.ifEmpty { null }
+        fun firstLine(f: OnDisk): String? =
+            textOf(f)?.lineSequence()?.firstOrNull()?.trim()?.ifEmpty { null }
 
         /* Each kept chapter's heading TITLE, built once and only if a
            translated leftover actually needs it: this is the fallback
@@ -655,7 +620,7 @@ class DownloadEngine(
            on the runs that are migrating a legacy library. */
         val keptTitles: Map<String, String> by lazy {
             val out = HashMap<String, String>()
-            for (k in chapterFiles.filter { it.base in assigned }) {
+            for (k in keptSorted) {
                 val t = firstLine(k)?.let { Extractor.parseHeading(it).second }?.ifEmpty { null }
                 if (t != null) out[k.base] = t
             }
@@ -691,11 +656,7 @@ class DownloadEngine(
                     }
                     is Translations.Move.Delete -> {
                         val f = here.firstOrNull { it.name == m.name } ?: continue
-                        try {
-                            DocumentsContract.deleteDocument(
-                                cr, DocumentsContract.buildDocumentUriUsingTree(treeUri, f.docId),
-                            )
-                        } catch (e: Exception) {}
+                        delete(f.docId)
                     }
                 }
             }
@@ -704,17 +665,18 @@ class DownloadEngine(
             return ok
         }
 
+        /* duplicate -> the chapter that has its text now, for the saved
+           reading spot: a reader partway through a copy the rename moved
+           aside would otherwise lose their place when the copy goes. */
+        val replacedBy = HashMap<String, String>()
+
         /* `keeper` is the chapter whose text this file duplicates, when there
            is one. Without it there is nothing to hand a translation to and it
            goes with its source — right for a chapter the site has dropped. */
         fun remove(x: OnDisk, keeper: String? = null): Boolean {
             if (keeper != null && !handOver(x, keeper)) return false
-            val ok = try {
-                DocumentsContract.deleteDocument(
-                    cr, DocumentsContract.buildDocumentUriUsingTree(treeUri, x.docId),
-                )
-            } catch (e: Exception) { false }
-            if (!ok) return false
+            if (!delete(x.docId)) return false
+            if (keeper != null) replacedBy[x.base] = keeper
             translatedId?.let { tid ->
                 for (t in Saf.children(cr, treeUri, tid)) {
                     /* by BASE name: the source and its translation compress
@@ -727,11 +689,7 @@ class DownloadEngine(
                        Anything handOver moved is already gone from this name,
                        so this only reaches what it left behind. */
                     if (!t.isDir && t.name.removeSuffix(".gz") == x.base) {
-                        try {
-                            DocumentsContract.deleteDocument(
-                                cr, DocumentsContract.buildDocumentUriUsingTree(treeUri, t.docId),
-                            )
-                        } catch (e: Exception) {}
+                        delete(t.docId)
                     }
                 }
             }
@@ -883,6 +841,7 @@ class DownloadEngine(
                 log("  translation of ${x.name} handed to $keeper (same chapter title)")
             }
         }
+        remapSavedSpot(slug, replacedBy)
         if (removed > 0) log("removed $removed duplicate chapter file(s) — same text as a chapter we kept")
         if (dropped > 0) log("removed $dropped chapter file(s) the site no longer lists")
         if (suspect > 0) log("$suspect file(s) the list didn't mention were kept — the list looks wrong, not the files")
@@ -1350,7 +1309,6 @@ class DownloadEngine(
         treeUri: Uri,
         translate: Boolean,
         apiKey: String,
-        forceTranslate: Boolean = false,
     ) = withContext(Dispatchers.IO) {
         val site = Sites.forUrl(novelUrl)
         if (site == null) {
@@ -1522,6 +1480,12 @@ class DownloadEngine(
             saveResumePoint(store, folderKey, site, base, slug, walk)
         }
 
+        fun recordedDir() = try { store.dirNameFor(folderKey, slug) } catch (e: Exception) { null }
+        fun myChapters() = try { store.chapterCount(folderKey, slug) } catch (e: Exception) { 0 }
+        /* On failure, assume there ARE others: that is the cautious answer,
+           the one that steps aside rather than moves in. */
+        fun knowsOthers() = try { store.hasOtherChapters(folderKey, slug) } catch (e: Exception) { true }
+
         /* When translating, render the English folder name up front (Sonnet,
            Batches API) so a NEW novel's chapters save straight into an
            "English (Vietnamese)" folder. A novel that already has a folder
@@ -1536,9 +1500,7 @@ class DownloadEngine(
            with the translate preference left on spent an API call on an
            English title and could then RENAME the whole folder to the
            round-tripped result, which the user never asked for. */
-        if (mayTranslate() && apiKey.isNotBlank() && !stopRequested &&
-            (!sourceEnglish || forceTranslate)
-        ) {
+        if (mayTranslate() && apiKey.isNotBlank() && !stopRequested && !sourceEnglish) {
             status("Translating title…")
             val t = translator ?: Translator(context, apiKey, log, status).also { translator = it }
             val english = try {
@@ -1550,17 +1512,16 @@ class DownloadEngine(
                    novel that already has a directory keeps it; only one with
                    no directory yet is given the English name, and creating a
                    folder touches nothing that exists. */
-                val recorded = try { store.dirNameFor(folderKey, slug) } catch (e: Exception) { null }
                 folderName = Ownership.translatedFolder(
                     english = english,
                     vietName = vietName,
-                    recordedDir = recorded,
+                    recordedDir = recordedDir(),
                     vietIsOurs = Ownership.ours(
                         slug, vietName,
                         try { store.slugOwningName(folderKey, vietName) } catch (e: Exception) { null },
                         null,
-                        try { store.chapterCount(folderKey, slug) } catch (e: Exception) { 0 },
-                        try { store.hasOtherChapters(folderKey, slug) } catch (e: Exception) { true },
+                        myChapters(),
+                        knowsOthers(),
                     ),
                     onDisk = { root.findFile(it)?.isDirectory == true },
                 )
@@ -1581,19 +1542,15 @@ class DownloadEngine(
            folder they are in, so it let a novel that had been pushed onto a
            suffixed name walk straight back into the folder it was pushed out
            of — and then rename and write over that novel's chapters. */
-        val recordedDir = try { store.dirNameFor(folderKey, slug) } catch (e: Exception) { null }
-        val myChapters = try { store.chapterCount(folderKey, slug) } catch (e: Exception) { 0 }
-        /* On failure, assume there ARE others: that is the cautious answer,
-           the one that steps aside rather than moves in. */
-        val knowsOthers = try { store.hasOtherChapters(folderKey, slug) } catch (e: Exception) { true }
+        val recordedDir = recordedDir()
         val choice = Ownership.choose(
             slug = slug,
             wanted = folderName,
             alt = Extractor.sanitize("$folderName ($slug)").ifEmpty { slug },
             owner = owner,
             recordedDir = recordedDir,
-            myChapters = myChapters,
-            indexKnowsOthers = knowsOthers,
+            myChapters = myChapters(),
+            indexKnowsOthers = knowsOthers(),
             recordedDirOnDisk = { root.findFile(recordedDir ?: "")?.isDirectory == true },
             wantedOccupied = {
                 val existingDir = root.findFile(folderName)?.takeIf { it.isDirectory }
@@ -2097,7 +2054,7 @@ class DownloadEngine(
         val collectOnly = EnglishOnly.enabled(context) && try {
             store.pendingFor(folderKey, slug, System.currentTimeMillis()).any { it.wantTitle == null }
         } catch (e: Exception) { false }
-        if (mayTranslate() && sourceEnglish && !forceTranslate) {
+        if (mayTranslate() && sourceEnglish) {
             log("Source is already in English — skipping translation.")
         } else if ((mayTranslate() || collectOnly) && apiKey.isNotBlank() && !stopRequested) {
             try {
@@ -2154,6 +2111,7 @@ class DownloadEngine(
         replace: Boolean = false,
         look: ((String) -> DocumentFile?)? = null,
     ): String {
+        fun find(n: String) = try { look?.invoke(n) ?: dir.findFile(n) } catch (e: Exception) { null }
         /* SAF does not overwrite: creating a name that already exists yields
            "Chapter 5 (1).txt", which matches no pattern the app knows — the
            reader can't see it and the surplus sweep would delete the copy we
@@ -2167,7 +2125,7 @@ class DownloadEngine(
            the reader, and deleted by the next sweep as surplus. Stop
            instead; the chapter stays as it was and the next run retries. */
         fun clear(n: String) {
-            val f = try { look?.invoke(n) ?: dir.findFile(n) } catch (e: Exception) { null } ?: return
+            val f = find(n) ?: return
             val ok = try { f.delete() } catch (e: Exception) { false }
             if (ok) return
             /* delete() also returns false for a file that was already gone
@@ -2201,7 +2159,7 @@ class DownloadEngine(
                that would delete a perfectly good chapter — the very thing this
                narrowing exists to prevent. */
             val squatterEmpty = !replace && listOf(name, "$name.gz").any { n ->
-                val f = try { look?.invoke(n) ?: dir.findFile(n) } catch (e: Exception) { null }
+                val f = find(n)
                 if (f == null || !f.isFile) return@any false
                 val bytes = try {
                     context.contentResolver.openInputStream(f.uri)?.use { it.readBytes() }
