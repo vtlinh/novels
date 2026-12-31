@@ -74,6 +74,17 @@ class SchemaTest {
         }
     }
 
+    /* A chapter's pictures follow it when it is renamed and go when it is
+       removed, table by table. One left off that list shows a removed
+       chapter's picture on whichever chapter is saved under its name next. */
+    @Test
+    fun `every table keyed by chapter is moved and removed with it`() {
+        assertEquals(
+            fresh().filterValues { "chapter" in it }.keys,
+            DownloadStore.PICTURE_TABLES.toSet(),
+        )
+    }
+
     /* Refused, never rebuilt: rebuilding would drop the paid-for glossary. */
     @Test
     fun `a database older than the oldest supported one is refused`() {

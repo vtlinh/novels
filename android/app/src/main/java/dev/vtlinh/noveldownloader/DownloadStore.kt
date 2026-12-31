@@ -21,7 +21,18 @@ data class PendingBatch(
     val tries: Int,
     val wantTitle: String?,   // non-null on a title-translation batch (custom_id "title")
     val urls: List<String> = emptyList(),
-)
+) {
+    val size: Int get() = maxOf(files.size, urls.size)
+
+    /* The filename the i-th chapter lives under today, given the index's page
+       -> filename map. Null when it can no longer be placed: a recorded page
+       that is gone must not fall back to the submitted name, where another
+       chapter may sit by now. The name answers only for records with no page. */
+    fun nameNow(i: Int, nowNamed: Map<String, String>): String? {
+        val url = urls.getOrNull(i)?.takeIf { it.isNotEmpty() }
+        return if (url != null) nowNamed[url] else files.getOrNull(i)
+    }
+}
 
 /* App-private SQLite index of downloaded chapters, keyed by (folder, slug).
    It's a fast cache, NOT the source of truth — the folder on disk is. Each
@@ -113,7 +124,7 @@ class DownloadStore private constructor(context: Context) :
 
         /* What a chapter has besides its own row, keyed by (folder, slug,
            chapter) — so it has to move and go when the chapter does. */
-        private val PICTURE_TABLES = listOf("chapter_image_req", "chapter_image", "chapter_picture")
+        internal val PICTURE_TABLES = listOf("chapter_image_req", "chapter_image", "chapter_picture")
 
         /* One helper for the whole process. Every caller used to build its
            own — dozens of sites, several per call inside hot helpers — and
