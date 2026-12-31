@@ -10,8 +10,9 @@ import java.text.Normalizer
    a lock notice), single-newline output, heading dedup, and quoting the raw
    content when extraction comes up empty. */
 object Extractor {
-    /* Three of these used to be bare everyday phrases — "mở khóa" (unlock),
-       "vui lòng" (please), "please report" — and a line of PROSE containing
+    /* Five of these used to be bare everyday phrases — "mở khóa" (unlock),
+       "vui lòng" (please), "please report", and later found "quảng cáo"
+       (advertisement) and "mời bạn" (please, do) — and a line of PROSE containing
        one was deleted from the saved file: measured over the 150 captured
        chapter pages, four real sentences died this way ("mở khóa màn hình"
        unlocking a phone, a bulletin-board post saying "please report to the
@@ -19,13 +20,13 @@ object Extractor {
        only copy, so the loss is permanent and invisible — and the paid
        translation is bought for the mutilated text. Each is now anchored to
        the furniture shape it was actually catching: unlock-a-CHAPTER, the
-       please-DO-something imperative, and Royal Road's "please report it"
+       please-DO-something imperative, turn-off-the-ADVERTS, and Royal Road's "please report it"
        watermark. The 46 furniture lines in the same corpus all still match
        (they carry find-any-errors / report-chapter besides). */
     private val AD_RE = Regex(
-        "(CLICK\\s*ADS|quảng cáo|mở\\s*khóa\\s*(chương|chapter|vip)|truyenfull|đọc truyện online" +
+        "(CLICK\\s*ADS|(tắt|chặn|ẩn|click|bấm)\\s+(vào\\s+)?quảng cáo|mở\\s*khóa\\s*(chương|chapter|vip)|truyenfull|đọc truyện online" +
             "|ủng hộ dịch giả|vui lòng\\s+(đọc|báo|tắt|bật|đăng|truy cập|click|bấm|chọn|ủng hộ|chờ)" +
-            "|Mời bạn|novelfull|find any errors|broken links|non-standard content|report chapter|please report it)",
+            "|Mời bạn\\s+(đọc|đón đọc|truy cập|ghé|theo dõi|đăng|ủng hộ|click)|novelfull|find any errors|broken links|non-standard content|report chapter|please report it)",
         RegexOption.IGNORE_CASE,
     )
     private val JUNK_CLASS_RE = Regex("(^|[^a-z])(ads?|banner|notice|lock(ed)?|unlock)([^a-z]|$)", RegexOption.IGNORE_CASE)
@@ -169,6 +170,9 @@ object Extractor {
             .replace('\u2028', '\n').replace('\u2029', '\n')
     }
 
+    internal fun isFurniture(line: String, length: Int = line.length): Boolean =
+        KEYWORD_LINE_RE.containsMatchIn(line) || (length < 200 && AD_RE.containsMatchIn(line))
+
     /* returns (cleaned text, raw text before filtering) */
     private fun extractContent(doc: Document, site: Site): Pair<String, String> {
         /* WHICH element holds the prose is the site's question. This was one
@@ -208,8 +212,7 @@ object Extractor {
                is the whole line's: a long one is prose, and stays. */
             .filter {
                 val bare = SiteStamps.strip(it)
-                it.isNotEmpty() && !KEYWORD_LINE_RE.containsMatchIn(bare) &&
-                    !(it.length < 200 && AD_RE.containsMatchIn(bare))
+                it.isNotEmpty() && !isFurniture(bare, it.length)
             }
             .joinToString("\n")
         return Pair(text, raw)

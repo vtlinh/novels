@@ -266,4 +266,36 @@ class RenumberTest {
             ),
         )
     }
+
+    /* The site gave the reader's chapter a new address: the rename moves the
+       old file aside, the download brings the chapter back under its listed
+       name, and the old copy goes as a duplicate. */
+    @Test
+    fun `the reading place follows a chapter through being moved aside and replaced`() {
+        val listed = "Chapter 12.txt"
+        val aside = Renumber.asideName(listed) { false }
+        val start = mapOf<String, Any?>(
+            "lastCh:library-of-heaven-s-path" to listed,
+            "ttsPos:library-of-heavens-path" to "$listed|7",
+            "lastCh:another-novel" to listed,
+            "lastChAt:library-of-heavens-path" to 5L,
+        )
+        val slug = "library-of-heavens-path"
+        val moved = start + Renumber.movedSpots(start, slug, mapOf(listed to aside))
+        assertEquals("$aside|7", moved["ttsPos:$slug"])
+        assertEquals(start, moved + Renumber.movedSpots(moved, slug, mapOf(aside to listed)))
+        assertEquals(listed, moved["lastCh:another-novel"])
+    }
+
+    @Test
+    fun `a spot in a chapter that did not move is left alone`() {
+        val prefs = mapOf("lastCh:a" to "Chapter 3.txt", "ttsPos:a" to "Chapter 3.txt")
+        assertEquals(emptyMap<String, String>(), Renumber.movedSpots(prefs, "a", mapOf("Chapter 4.txt" to "Chapter 5.txt")))
+    }
+
+    @Test
+    fun `a file moved aside never takes a name in use`() {
+        val taken = setOf("Chapter 5 (unlisted).txt", "Chapter 5 (unlisted 2).txt")
+        assertEquals("Chapter 5 (unlisted 3).txt", Renumber.asideName("Chapter 5.txt", taken::contains))
+    }
 }

@@ -21,6 +21,10 @@ object ChapterName {
        NOT accept a ".part" name — a half-written file must stay invisible. */
     val RE = Regex("Chapter (\\d+)(?:-(\\d+))?.*\\.txt")
 
+    /* The name of the chapter at listing position `pos`, counted from 0: a
+       chapter's position in the site's list is its number on disk. */
+    fun at(pos: Int) = "Chapter ${pos + 1}.txt"
+
     fun isStored(name: String) = RE.matches(name.removeSuffix(".gz"))
 
     /* two filenames are the same chapter when their Chapter numbers
@@ -263,7 +267,7 @@ object Listing {
 
     fun answer(html: String?, status: Int): Answer = when {
         html != null -> Answer.PRESENT
-        status == 404 || status == 410 -> Answer.MISSING
+        SiteHttp.isGone(status) -> Answer.MISSING
         else -> Answer.NO_ANSWER
     }
 
@@ -515,6 +519,31 @@ object Renumber {
         val claimedUrl: Map<String, String>,
         val linkNow: List<Pair<String, String>>,
     )
+
+    /* A free name for a file standing where a listed chapter belongs, saying
+       what it is. `taken` also covers the file's translation. */
+    fun asideName(name: String, taken: (String) -> Boolean): String {
+        val stem = name.removeSuffix(".txt")
+        return (1..99).asSequence()
+            .map { if (it == 1) "$stem (unlisted).txt" else "$stem (unlisted $it).txt" }
+            .firstOrNull { !taken(it) } ?: "$stem (unlisted 99).txt"
+    }
+
+    /* The saved reading and read-aloud spots of one novel that `moves` (old
+       filename -> new) touches, with the value each should have now. `prefs`
+       is every stored preference: see remapSavedSpot for why every spelling
+       of the slug counts. The paragraph half is carried over as stored. */
+    fun movedSpots(prefs: Map<String, *>, slug: String, moves: Map<String, String>): Map<String, String> {
+        val key = Ownership.normKey(slug)
+        val out = HashMap<String, String>()
+        for ((k, v) in prefs) {
+            val prefix = listOf(ReadingSpot.LAST_CH, ReadingSpot.TTS_POS).firstOrNull { k.startsWith(it) }
+            if (prefix == null || v !is String || Ownership.normKey(k.removePrefix(prefix)) != key) continue
+            val name = v.substringBefore('|')
+            moves[name]?.let { out[k] = it + v.removePrefix(name) }
+        }
+        return out
+    }
 
     /* Work out what has to move.
 

@@ -85,7 +85,7 @@ object Novelfull : Site {
     override fun isCompleted(doc: Document) =
         doc.select("a[href*=/status/]").any { it.text().trim().equals("Completed", true) }
 
-/* h3.title FIRST, unlike every other site here. novelfull.com has no
+    /* h3.title FIRST, unlike every other site here. novelfull.com has no
        og:title at all, so the shared chain happened to land on h3.title and
        give a clean name — but .net does have one, and it is wrapped in site
        furniture ("Read <title> novel online free - NovelFull"). Taking og
@@ -93,17 +93,14 @@ object Novelfull : Site {
        from .net, permanently, since the recorded directory is never
        recomputed. Measured on both hosts before choosing. */
     override fun title(doc: Document) =
-        doc.selectFirst("h3.title")?.text()?.trim()?.ifEmpty { null }
-            ?: doc.selectFirst("h1")?.text()?.trim()?.ifEmpty { null }
+        SiteHelp.textOf(doc, "h3.title") ?: SiteHelp.textOf(doc, "h1")
             ?: SiteHelp.metaTitle(doc)
 
     /* Every author link, not just the first — Library of Heaven's Path lists
        both "Heng Sao Tian Ya" and "横扫天涯", and the info screen shows both. */
     override fun author(doc: Document) =
         SiteHelp.infoField(doc, "Author")
-            ?: doc.select("a[href*=/author/]")
-                .map { it.text().trim() }.filter { it.isNotEmpty() }
-                .distinct().joinToString(", ").ifEmpty { null }
+            ?: SiteHelp.joined(doc.select("a[href*=/author/]"))
 
     override fun alternativeNames(doc: Document) =
         SiteHelp.infoField(doc, "Alternative names", "Alternative name")

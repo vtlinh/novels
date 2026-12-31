@@ -80,21 +80,16 @@ object Freewebnovel : Site {
        the text rather than a class — the neighbouring read-novel.com prints
        both states in one class, which is a trap worth not walking into twice. */
     override fun isCompleted(doc: Document) =
-        doc.select(".item").any { item ->
-            item.selectFirst("span.glyphicon-time") != null &&
-                item.selectFirst(".right")?.text()?.trim()
-                    ?.startsWith("Completed", true) == true
-        }
+        statusLabel(doc)?.startsWith("Completed", true) == true
 
     /* og:title is the bare novel name on all 100 captured pages — no site
        furniture, unlike novelfull.net's — and the h1 agrees with it. */
     override fun title(doc: Document) =
-        doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()?.ifEmpty { null }
-            ?: doc.selectFirst("h1")?.text()?.trim()?.ifEmpty { null }
+        SiteHelp.ogTitle(doc) ?: SiteHelp.textOf(doc, "h1")
 
     override fun author(doc: Document) =
-        doc.selectFirst("a[href*=/author/]")?.text()?.trim()?.ifEmpty { null }
-            ?: doc.selectFirst(".item span.s1 a")?.text()?.trim()?.ifEmpty { null }
+        SiteHelp.textOf(doc, "a[href*=/author/]")
+            ?: SiteHelp.textOf(doc, ".item span.s1 a")
             ?: itemRight(doc, "glyphicon-user")
 
     /* Genres sit in the .item whose icon is the list. */
@@ -123,7 +118,7 @@ object Freewebnovel : Site {
     /* The text in the .right of the .item whose icon class contains `icon`. */
     private fun itemRight(doc: Document, icon: String): String? =
         doc.select(".item").firstOrNull { it.selectFirst("span.$icon") != null }
-            ?.selectFirst(".right")?.text()?.trim()?.ifEmpty { null }
+            ?.let { SiteHelp.textOf(it, ".right") }
 
     override fun chapterContent(doc: Document) =
         SiteHelp.firstOf(doc, listOf("#article", ".txt"))
