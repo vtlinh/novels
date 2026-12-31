@@ -1385,7 +1385,7 @@ object ImportedBook {
         if (raw.size >= 2 && raw[0] == 0xFE.toByte() && raw[1] == 0xFF.toByte()) {
             return String(raw, 2, raw.size - 2, Charsets.UTF_16BE)
         }
-        return String(raw, WIN)
+        return String(raw, BookBytes.WINDOWS_1252)
     }
 
     private fun readNumber(data: ByteArray, start: Int): Pair<Double, Int> {
@@ -1711,7 +1711,6 @@ object ImportedBook {
     }
 
     private val ISO: Charset = Charsets.ISO_8859_1
-    private val WIN: Charset = Charset.forName("windows-1252")
 
     private val CHAPTER_LABEL = Regex(
         "(?i)^(chapter|chương|chuong|phần|phan|hồi|hoi|part|book|volume|vol\\.?)\\s+(.+)$",

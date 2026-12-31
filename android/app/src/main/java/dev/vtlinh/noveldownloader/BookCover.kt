@@ -350,10 +350,9 @@ object BookCover {
        then the smaller copy kept for a list. */
     private fun kindleCover(bytes: ByteArray): ByteArray? {
         val file = KindleFile.open(bytes) ?: return null
-        val header = file.header(0)?.takeIf { it.firstPicture >= 0 } ?: return null
-        return sequenceOf(maxOf(header.cover, 0), header.thumbnail).filter { it >= 0 }
-            .mapNotNull { file.record(header.firstPicture + it) }
-            .mapNotNull { BookBytes.pictureIn(it) }
+        val header = file.header(0) ?: return null
+        return sequenceOf(maxOf(header.cover, 0), header.thumbnail)
+            .mapNotNull { file.picture(header, it) }
             .firstOrNull { isCoverImage(it) }
     }
 

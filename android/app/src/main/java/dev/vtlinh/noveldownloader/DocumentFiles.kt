@@ -68,16 +68,16 @@ object DocumentFiles {
         val dir = dirEntry(cr, treeUri, create = true) ?: return null
         return try {
             val current = replacing?.let { Documents.stemOf(it) }
-            val taken = items(cr, treeUri, dir.docId).map { it.title }.toSet()
-            val stem = Documents.stemFor(title, current, taken)
+            val stored = items(cr, treeUri, dir.docId)
+            val stem = Documents.stemFor(title, current, stored.map { it.title }.toSet())
             val name = Documents.plainName(stem)
             val parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, dir.docId)
-            val compress = Compression.enabled(ctx)
+            val save = { to: String -> writeText(cr, parent, to, text, Compression.enabled(ctx)) }
             /* the same file even when only the case of the title changed */
             if (replacing != null && stem.equals(current, ignoreCase = true)) {
-                return overwrite(cr, treeUri, dir, parent, replacing, name, text, compress)
+                return overwrite(cr, treeUri, dir.docId, stored, replacing, name, save)
             }
-            writeText(cr, parent, name, text, compress)
+            save(name)
             if (replacing != null) deleteNamed(cr, treeUri, dir.docId, replacing)
             name
         } catch (e: Exception) {
@@ -147,12 +147,11 @@ object DocumentFiles {
     /* Saves `text` as `name`, or as "`name`.gz" when `compress` is on and the
        compressed file can be written. Half a file never carries the name;
        see Zips.writeUnder. Throws IOException when neither can be written. */
-    internal fun writeText(cr: ContentResolver, parent: Uri, name: String, text: String, compress: Boolean) {
-        if (compress && Zips.writeGzDoc(cr, parent, "$name.gz", text) != null) return
-        Zips.writeUnder(cr, parent, Zips.partName(name), name, "text/plain") {
-            it.write(text.toByteArray(Charsets.UTF_8))
-        }
-    }
+    internal fun writeText(cr: ContentResolver, parent: Uri, name: String, text: String, compress: Boolean): Uri =
+        (if (compress) Zips.writeGzDoc(cr, parent, "$name.gz", text) else null)
+            ?: Zips.writeUnder(cr, parent, Zips.partName(name), name, "text/plain") {
+                it.write(text.toByteArray(Charsets.UTF_8))
+            }
 
     /* Saves over `old`, under `name`: the same name, or the same but for its
        case. The new text is written to a sidecar first. Deleting the original
@@ -162,26 +161,31 @@ object DocumentFiles {
     private fun overwrite(
         cr: ContentResolver,
         treeUri: Uri,
-        dir: Saf.Entry,
-        parent: Uri,
+        dirId: String,
+        stored: List<Documents.Item>,
         old: String,
         name: String,
-        text: String,
-        compress: Boolean,
+        save: (String) -> Uri,
     ): String {
-        fun names() = Saf.children(cr, treeUri, dir.docId, includeSize = false)
-        val sidecar = Documents.savingPlainName(name, names().map { it.name }.toSet())
-        writeText(cr, parent, sidecar, text, compress)
-        if (!deleteNamed(cr, treeUri, dir.docId, old)) {
-            deleteNamed(cr, treeUri, dir.docId, sidecar)
-            throw java.io.IOException("could not replace $old")
+        val sidecar = Documents.savingPlainName(name, stored.map { it.plainName }.toSet())
+        val written = save(sidecar)
+        if (!deleteNamed(cr, treeUri, dirId, old)) {
+            /* One of the document's two files would not go. If it is the one
+               that was being read, nothing has changed and the save failed.
+               If it is an older copy left beside it, the sidecar is now the
+               only place the text is right. */
+            val before = stored.firstOrNull { it.plainName == old }
+            if (before != null && Saf.exists(cr, treeUri, Zips.gzDocId(before.ref))) {
+                deleteNamed(cr, treeUri, dirId, sidecar)
+                throw java.io.IOException("could not replace $old")
+            }
+            return sidecar
         }
         /* The original is gone; until the rename takes, the sidecar is the
            document. */
-        val renamed = try {
-            names().firstOrNull { it.name == sidecar || it.name == "$sidecar.gz" }
-                ?.let { Saf.rename(cr, treeUri, it.docId, name + it.name.removePrefix(sidecar)) }
-        } catch (e: Exception) { null }
+        val landed = Zips.docName(cr, written) ?: return sidecar
+        val ending = if (landed.endsWith(".gz")) ".gz" else ""
+        val renamed = Saf.rename(cr, treeUri, DocumentsContract.getDocumentId(written), name + ending)
         return if (renamed != null) name else sidecar
     }
 }

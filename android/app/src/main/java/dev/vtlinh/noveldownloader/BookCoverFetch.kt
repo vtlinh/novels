@@ -129,7 +129,7 @@ object BookCoverFetch {
             dest.parentFile?.mkdirs()
             val tmp = File(dest.parentFile, dest.name + ".part")
             tmp.writeBytes(bytes)
-            tmp.renameTo(dest)
+            tmp.renameTo(dest).also { if (!it) tmp.delete() }
         } catch (e: java.io.IOException) {
             false
         }

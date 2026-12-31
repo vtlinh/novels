@@ -2,6 +2,7 @@ package dev.vtlinh.noveldownloader
 
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.nio.charset.Charset
 
 /* Reading raw bytes, shared by everything that opens a book file or a
    picture. Numbers are big-endian, as Kindle files and PNGs store them. */
@@ -9,6 +10,9 @@ internal object BookBytes {
 
     /* The largest picture kept from a book or fetched for its cover. */
     const val MAX_PICTURE = 6 * 1024 * 1024
+
+    /* What PDF and older Kindle files write their text in. */
+    val WINDOWS_1252: Charset = Charset.forName("windows-1252")
 
     /* A stream read whole, or null once it passes `max` bytes. */
     fun readLimited(input: InputStream, max: Int): ByteArray? {

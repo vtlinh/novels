@@ -4,7 +4,6 @@ import dev.vtlinh.noveldownloader.BookBytes.hasAt
 import dev.vtlinh.noveldownloader.BookBytes.u16
 import dev.vtlinh.noveldownloader.BookBytes.u32
 import java.io.ByteArrayOutputStream
-import java.nio.charset.Charset
 
 /* A Kindle book (.mobi, .azw, .azw3): a Palm database of numbered records.
    Record 0 describes the book, the text follows it, and the pictures come
@@ -121,9 +120,14 @@ internal class KindleFile private constructor(private val bytes: ByteArray, priv
        picture by number, its fonts included. */
     fun pictures(header: Header): List<ByteArray?> {
         if (header.firstPicture < 0) return emptyList()
-        return (header.firstPicture until size).map { i ->
-            record(i)?.let { BookBytes.pictureIn(it) }?.takeIf { it.size <= BookBytes.MAX_PICTURE }
-        }
+        return (0 until size - header.firstPicture).map { picture(header, it) }
+    }
+
+    /* The picture `index` places after the first, or null. */
+    fun picture(header: Header, index: Int): ByteArray? {
+        if (header.firstPicture < 0 || index < 0) return null
+        return record(header.firstPicture + index)?.let { BookBytes.pictureIn(it) }
+            ?.takeIf { it.size <= BookBytes.MAX_PICTURE }
     }
 
     companion object {
@@ -202,7 +206,7 @@ internal class KindleFile private constructor(private val bytes: ByteArray, priv
         }
 
         private fun decode(data: ByteArray, encoding: Int): String {
-            val cs = if (encoding == 1252) Charset.forName("windows-1252") else Charsets.UTF_8
+            val cs = if (encoding == 1252) BookBytes.WINDOWS_1252 else Charsets.UTF_8
             return String(data, cs).replace("\u0000", "").trim()
         }
     }
