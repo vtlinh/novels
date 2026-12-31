@@ -79,7 +79,8 @@ object ReadPictures {
        rather than guessed from its title. Only then may a picture be
        found by name (its folder was renamed, so the stored id is old) or
        be taken as gone: a guessed folder can be another novel's, and its
-       files have the same names. */
+       files have the same names. Nor is a picture gone because the folder
+       lists nothing at all: storage out of reach can look like that. */
     fun removals(
         pictures: List<ChapterImage>,
         asked: Set<String>,
@@ -88,12 +89,14 @@ object ReadPictures {
     ): List<Removal> {
         val (stay, go) = pictures.partition { it.chapter in asked }
         val stayIds = stay.map { it.image }.toSet()
-        val free = files.filter { !it.isDir && it.docId !in stayIds && it.name !in stayIds }
+        val stayNames = stay.map { it.image.substringAfterLast('/') }.toSet()
+        val free = files.filter { !it.isDir && it.docId !in stayIds && it.name !in stayNames }
+        val goneIfMissing = ownFolder && files.isNotEmpty()
         return go.mapNotNull { picture ->
             val name = picture.image.substringAfterLast('/')
             val file = free.firstOrNull { it.docId == picture.image }
                 ?: free.firstOrNull { ownFolder && it.name == name }
-            if (file == null && !ownFolder) null else Removal(picture.image, file?.docId)
+            if (file == null && !goneIfMissing) null else Removal(picture.image, file?.docId)
         }
     }
 

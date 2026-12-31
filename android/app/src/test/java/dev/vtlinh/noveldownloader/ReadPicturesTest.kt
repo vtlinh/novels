@@ -70,6 +70,29 @@ class ReadPicturesTest {
     }
 
     @Test
+    fun `an asked picture on an old record is not taken by its name`() {
+        val files = listOf(file("p:New", "Chapter 2.png"))
+        val pictures = listOf(
+            picture(1, "p:Older/scenes/Chapter 2.png"),
+            picture(2, "p:Old/scenes/Chapter 2.png"),
+        )
+        assertEquals(
+            listOf(Removal(pictures[0].image, null)),
+            ReadPictures.removals(pictures, setOf("Chapter 2.txt"), files, ownFolder = true),
+        )
+    }
+
+    @Test
+    fun `an empty listing forgets nothing`() {
+        assertEquals(
+            emptyList<Removal>(),
+            ReadPictures.removals(
+                listOf(picture(1, "p:N/scenes/Chapter 1.png")), emptySet(), emptyList(), ownFolder = true,
+            ),
+        )
+    }
+
+    @Test
     fun `a renamed folder's pictures are still found`() {
         val files = listOf(file("p:New", "Chapter 1.png"))
         val old = "p:Old/scenes/Chapter 1.png"
