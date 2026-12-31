@@ -71,6 +71,9 @@ object SiteStamps {
     private val LONE_TLD_RE = Regex(TLD)
     private val ONE_DOT_RE = Regex("\\s*\\.[^.\\s]+\\s*")
 
+    /* The same with the story going on after it: ".cоm “Meat? Meat?…”" */
+    private val LOOSE_TLD_RE = Regex("(?<!\\S)\\.[^.\\s\"“”]+")
+
     private val TOKEN_RE = Regex("\\S+")
 
     /* What Unicode does not itself reduce to the letter it looks like. */
@@ -238,7 +241,8 @@ object SiteStamps {
         /* the surest first: a later one must not take a piece of an earlier */
         var found = SiteAds.inLine(line).plusApart(stamps(plain))
         if (barred != null) found = found.plusApart(stamps(barred)).plusApart(misspelled(barred))
-        return found.plusApart(misspelled(plain)).plusApart(unlisted(line)).map { withFullStop(line, it) }
+        return found.plusApart(misspelled(plain)).plusApart(unlisted(line)).plusApart(looseTlds(line))
+            .map { withFullStop(line, it) }
     }
 
     private fun IntRange.overlaps(o: IntRange) = first <= o.last && o.first <= last
@@ -282,6 +286,15 @@ object SiteStamps {
         }
         return found
     }
+
+    /* Only disguised ones: "the .com boom" is ordinary writing. */
+    private fun looseTlds(line: String): List<IntRange> =
+        LOOSE_TLD_RE.findAll(line).mapNotNull { token ->
+            val word = Plain(token.value)
+            val size = word.text.length
+            if (!LONE_TLD_RE.matches(word.text) || word.disguises(0, size) == 0) return@mapNotNull null
+            token.range.first until token.range.first + word.end(size - 1)
+        }.toList()
 
     private fun isStamp(p: Plain, m: MatchResult, wordBreak: Int): Boolean {
         val name = m.groups[1]!!.range

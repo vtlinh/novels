@@ -3,7 +3,8 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
-	Tidied up inside: the same work is now done in one place instead of several. Nothing should look different
+	A disguised ".com" left over from a website's name is dimmed whole and not read aloud
+1.53.25	Tidied up inside: the same work is now done in one place instead of several. Nothing should look different
 1.53.24	Books added from a file use the cover inside the file, keep pictures that used to go missing, and show the right picture in Kindle books. More PDFs can be read, and very long pasted documents no longer close the app
 1.53.23	Reading aloud: the notification names the chapter being read, ❮ no longer sticks below a picture, and a sleep timer or font size set from the novel page works right away.
 1.53.22	Marking a novel as read now removes its chapter pictures and stops new ones. Chapters, covers and pictures that came inside a book stay
