@@ -15,15 +15,12 @@ object ReadingSpot {
     const val TTS_PARA_TEXT = "ttsParaText:"
     const val LAST_CH = "lastCh:"
     const val LAST_CH_AT = "lastChAt:"
-    const val READ_POS = "readPos:"
-    const val READ_PARA_TEXT = "readParaText:"
     const val SLEEP_FROM = "sleepFrom:"
     const val SLEEP_TO = "sleepTo:"
 
     val PER_NOVEL: List<String> = listOf(
         TTS_POS, TTS_POS_AT, TTS_PARA_TEXT,
         LAST_CH, LAST_CH_AT,
-        READ_POS, READ_PARA_TEXT,
         SLEEP_FROM, SLEEP_TO,
     )
 

@@ -7,7 +7,6 @@ import android.util.TypedValue
 import android.widget.ArrayAdapter
 import android.widget.ImageView
 import android.widget.ListView
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.GravityCompat
@@ -90,6 +89,16 @@ class ReaderActivity : AppCompatActivity() {
            owns an engine — two binds at once is how a play went silent. */
         fun isOpen(): Boolean = active != null
 
+        /* The sleep timer or the shake was set, on any screen: whichever
+           reader is reading aloud goes by it from now on. */
+        fun sleepSettingsChanged() {
+            active?.takeIf { it.speaking }?.run {
+                scheduleSleepTimer()
+                stopShakeDetection()
+                startShakeDetection()
+            }
+        }
+
         /* Which chapter to reopen for this novel: the one TTS stopped in when
            there is one, else the last chapter the reader showed.
 
@@ -116,10 +125,15 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+    /* What this reader was opened on. The folder is read once: the listing
+       and every document id in it belong to that one. */
+    private val folder: String by lazy { prefs.getString("tree", null).orEmpty() }
+    private val treeUri: Uri by lazy { Uri.parse(folder) }
+    private val slug: String? get() = intent.getStringExtra("slug")
+    private val dir: String? get() = intent.getStringExtra("dir")
     private val store by lazy { DownloadStore.of(this) }
 
     private var chapters: ChapterListActivity.Companion.Chapters? = null
-    private var treeUri: Uri? = null
     private var firstIdx = 0   // first loaded chapter
     private var nextIdx = 0    // next chapter to append
 
@@ -201,14 +215,18 @@ class ReaderActivity : AppCompatActivity() {
        same two-line bias updateHeader uses, so a heading at the top of the
        screen is not rounded back to the previous chapter. */
     private fun currentPosition(): Pair<Int, Int>? {
-        val view = viewportPlace()
-        val listen = resumeAt
-        val place = if (listen != null) listen else view ?: return null
+        val place = ttsAnchor() ?: return null
         val lc = loadedChapters.getOrNull(place.row) ?: return null
         return Pair(lc.idx, lc.paragraphAt(place.off))
     }
 
     private fun asDocument() = intent.getBooleanExtra(Documents.EXTRA_DOCUMENT, false)
+
+    /* What to call this chapter: in the title bar, the notification and on the
+       lock screen. A document has no chapter heading, and the first line of
+       pasted text is not its title: it goes by the name the user gave it. */
+    private fun headingFor(lc: LoadedChapter): String =
+        if (asDocument()) intent.getStringExtra("title") ?: Documents.UNTITLED else lc.title
 
     /* Which chapter is at the top of the viewport right now. The probe
        point sits slightly BELOW the top edge, so a chapter whose heading is
@@ -217,13 +235,7 @@ class ReaderActivity : AppCompatActivity() {
     private fun updateHeader() {
         val place = viewportPlace() ?: return
         val cur = loadedChapters.getOrNull(place.row) ?: return
-        /* A document has no chapter heading — the first line of pasted text
-           is not its title. Keep the name the user gave it. */
-        val heading = if (asDocument()) {
-            intent.getStringExtra("title") ?: Documents.UNTITLED
-        } else {
-            cur.title
-        }
+        val heading = headingFor(cur)
         /* every scroll frame lands here; setting the same text again still
            costs the title a relayout */
         if (titleBar.text.toString() != heading) titleBar.text = heading
@@ -239,48 +251,31 @@ class ReaderActivity : AppCompatActivity() {
             if (!speaking) saveLastChapter(cur.idx)
             bindPictureButton()
         }
-        /* keep the reading notification on the current chapter */
-        if (speaking && heading.isNotEmpty() && heading != lastNotifHeading) {
-            lastNotifHeading = heading
-            TtsService.start(this, heading, true, mediaSession?.sessionToken, intent.getStringExtra("slug"))
-        }
         /* Scroll position is deliberately NOT tracked: the only position worth
            returning to is where TTS stopped (saveTtsPos). Scrolling around a
            chapter no longer leaves a mark that could compete with it. */
     }
 
-    /* the text of the paragraph containing `off`, capped — long enough to
-       identify the paragraph, short enough to keep in prefs */
-    private fun anchorOf(place: ReaderPlace): String {
-        val body = loadedChapters.getOrNull(place.row)?.body ?: return ""
-        val s = ReaderText.paraStartOf(body, place.off)
-        return body.subSequence(s, ReaderText.paraEndOf(body, s)).toString().take(160)
+    /* The read-aloud spot saved for this novel: the chapter it is in, the
+       paragraph, and that paragraph's text to check the number against. */
+    private class SavedSpot(val chapter: String, val para: Int, val anchor: String?)
+
+    private fun savedSpot(): SavedSpot? {
+        val slug = slug ?: return null
+        val (chapter, para) = ReadingSpot.parse(prefs.getString(ReadingSpot.TTS_POS + slug, null))
+            ?: return null
+        return SavedSpot(chapter, para, prefs.getString(ReadingSpot.TTS_PARA_TEXT + slug, null))
     }
 
-    /* Where to land when (re)opening chapter idx from a restart or a chapter
-       pick: the spot TTS stopped at, if it stopped in THIS chapter. Any other
-       chapter opens at the top — nothing else is tracked. */
-    private fun restoreTargetFor(idx: Int): Pair<Int, String?> {
-        val slug = intent.getStringExtra("slug")
+    /* Go to chapter idx from a restart or a chapter pick, landing on the spot
+       TTS stopped at if it stopped in THIS chapter. Any other chapter opens at
+       the top: nothing else is tracked. Matched as the same chapter rather
+       than the same file name, since a title may have been added since. */
+    private fun goToSaved(idx: Int, play: Boolean = false) {
         val name = chapters?.ordered?.getOrNull(idx)
-        if (slug != null && name != null) {
-            ReadingSpot.parse(prefs.getString(ReadingSpot.TTS_POS + slug, null))?.let { (savedName, savedPara) ->
-                /* Match on the chapter NUMBER, not the raw filename: the same
-                   chapter can be stored as "Chapter 412.txt" or with a title
-                   suffix, and an exact-string check silently yields "no saved
-                   spot" — which looks identical to landing at the top. */
-                if (sameChapter(savedName, name)) {
-                    return Pair(
-                        savedPara,
-                        prefs.getString(ReadingSpot.TTS_PARA_TEXT + slug, null),
-                    )
-                }
-            }
-        }
-        return Pair(0, null)
+        val spot = savedSpot()?.takeIf { name != null && ChapterName.same(it.chapter, name) }
+        goTo(idx, spot?.para ?: 0, spot?.anchor, play = play)
     }
-
-    private fun sameChapter(a: String, b: String): Boolean = ChapterName.same(a, b)
 
     private fun takePlayRequest(): Boolean {
         val play = intent.getBooleanExtra(EXTRA_PLAY, false)
@@ -304,9 +299,11 @@ class ReaderActivity : AppCompatActivity() {
     private val SHIFT_SEARCH = 8
     private var spotLost = false
 
-    private fun spotWritable(): Boolean =
-        !spotLost &&
-            DownloadEngine.renameEpochOf(intent.getStringExtra("slug") ?: "") == chaptersEpoch
+    /* a rename has moved the chapters since the listing here was read */
+    private fun listingMoved(): Boolean =
+        DownloadEngine.renameEpochOf(slug.orEmpty()) != chaptersEpoch
+
+    private fun spotWritable(): Boolean = !spotLost && !listingMoved()
 
     /* Re-read the listing when a rename has moved it under us, and take the
        new epoch with it. Without this the guard above was a one-way latch:
@@ -324,16 +321,14 @@ class ReaderActivity : AppCompatActivity() {
        coroutine that is nothing but a crash on the ordinary act of opening a
        novel. */
     private suspend fun listChapters(
-        folderKey: String,
-        tree: Uri,
         dir: String,
         slug: String?,
     ): ChapterListActivity.Companion.Chapters? = withContext(Dispatchers.IO) {
         val order = slug?.let {
-            try { store.getChapterOrder(folderKey, it) } catch (e: Exception) { null }
+            try { store.getChapterOrder(folder, it) } catch (e: Exception) { null }
         } ?: emptyMap()
         try {
-            ChapterListActivity.chapterNames(this@ReaderActivity, tree, dir, order, slug)
+            ChapterListActivity.chapterNames(this@ReaderActivity, treeUri, dir, order, slug)
         } catch (e: Exception) { null }
     }
 
@@ -348,7 +343,7 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun resyncIfRenamed() {
-        val slug = intent.getStringExtra("slug") ?: return
+        val slug = slug ?: return
         val now = DownloadEngine.renameEpochOf(slug)
         if (now == chaptersEpoch) return
         /* One at a time. onResume was the only caller and could hardly
@@ -357,10 +352,8 @@ class ReaderActivity : AppCompatActivity() {
         if (resyncing) return
         resyncing = true
         val job = lifecycleScope.launch {
-            val dir = intent.getStringExtra("dir") ?: return@launch
-            val tree = treeUri ?: return@launch
-            val folderKey = prefs.getString("tree", null) ?: return@launch
-            val fresh = listChapters(folderKey, tree, dir, slug)
+            val dir = dir ?: return@launch
+            val fresh = listChapters(dir, slug)
             if (fresh == null || fresh.ordered.isEmpty()) return@launch
             /* The text on screen, the drawer position and the chapter we are
                about to name a saved spot after are all POSITIONS in the old
@@ -405,10 +398,7 @@ class ReaderActivity : AppCompatActivity() {
                 order.add(0)
                 for (d in 1..SHIFT_SEARCH) { order.add(d); order.add(-d) }
                 for (d in order) {
-                    val ok = probes.all { lc ->
-                        val i = lc.idx + d
-                        i >= 0 && i < fresh.ordered.size && lc.heading in headingsIn(fresh, i)
-                    }
+                    val ok = probes.all { lc -> lc.heading in headingsIn(fresh, lc.idx + d) }
                     if (ok) { shift = d; break }
                 }
             }
@@ -464,7 +454,7 @@ class ReaderActivity : AppCompatActivity() {
        so saveTtsPos rewrites the preferences file once, not twice. */
     private fun saveLastChapter(idx: Int, editor: android.content.SharedPreferences.Editor? = null) {
         if (!spotWritable()) return
-        intent.getStringExtra("slug")?.let { slug ->
+        slug?.let { slug ->
             chapters?.ordered?.getOrNull(idx)?.let { name ->
                 val e = editor ?: prefs.edit()
                 e.putString(ReadingSpot.LAST_CH + slug, name)
@@ -498,6 +488,8 @@ class ReaderActivity : AppCompatActivity() {
     private val ownsTts get() = active === this
     private var speakAt = ReaderPlace(0, 0)   // where the NEXT sentence starts
     private var resumeAt: ReaderPlace? = null // sentence being/last spoken
+    private val cursor get() = resumeAt ?: speakAt
+    private fun spokenChapter(): LoadedChapter? = loadedChapters.getOrNull(cursor.row)
     private var pendingSpeakContinue = false
     private var pendingSpeakAfterOpen = false
     /* true while playSilentUtterance is the current utterance: its onDone
@@ -525,8 +517,8 @@ class ReaderActivity : AppCompatActivity() {
     private val sleepHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val sleepRunnable = Runnable {
         if (!speaking) return@Runnable
-        val slug = intent.getStringExtra("slug")
-        val stoppedIn = chapterNameAt(resumeAt ?: speakAt)
+        val slug = slug
+        val stoppedIn = chapterNameAt(cursor)
         if (!asDocument() && slug != null && stoppedIn != null) {
             SleepCrumbs.save(prefs, slug, sleepArmedIn ?: stoppedIn, stoppedIn)
         }
@@ -539,8 +531,7 @@ class ReaderActivity : AppCompatActivity() {
     private var sleepArmedIn: String? = null
     /* rows of chapters.ordered the sleep timer read through, for the drawer */
     private var drawerSleepRows: IntRange? = null
-    private var sensorManager: android.hardware.SensorManager? = null
-    private var shakeListener: android.hardware.SensorEventListener? = null
+    private var stopShakeWatch: (() -> Unit)? = null
 
     private fun chapterNameAt(place: ReaderPlace): String? {
         val idx = loadedChapters.getOrNull(place.row)?.idx ?: return null
@@ -549,10 +540,10 @@ class ReaderActivity : AppCompatActivity() {
 
     /* (re)arm the sleep timer for the configured minutes; 0 = off. Called on
        every play and whenever a shake resets it, with the spot being spoken. */
-    private fun scheduleSleepTimer(at: ReaderPlace? = resumeAt) {
+    private fun scheduleSleepTimer(at: ReaderPlace = cursor) {
         sleepHandler.removeCallbacks(sleepRunnable)
-        sleepArmedIn = chapterNameAt(at ?: speakAt)
-        val mins = prefs.getInt("sleepMinutes", 0)
+        sleepArmedIn = chapterNameAt(at)
+        val mins = prefs.getInt(ReadingSettingsPanel.SLEEP_KEY, 0)
         if (mins > 0) sleepHandler.postDelayed(sleepRunnable, mins * 60_000L)
     }
 
@@ -564,31 +555,14 @@ class ReaderActivity : AppCompatActivity() {
        timer and flashes "shaking" for 2s. Only active while reading and
        when the option is on. */
     private fun startShakeDetection() {
-        if (shakeListener != null) return
-        if (!prefs.getBoolean("shakeEnabled", false)) return
-        val sm = getSystemService(SENSOR_SERVICE) as? android.hardware.SensorManager ?: return
-        val accel = sm.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER) ?: return
-        /* stored as a 1–10 level; the physical accel threshold is level / 5
-           (so level 5 ≈ the old raw threshold of 1) */
-        val threshold = prefs.getInt("shakeLevel", 5).coerceIn(1, 10) / 5f
-        val listener = object : android.hardware.SensorEventListener {
-            override fun onSensorChanged(e: android.hardware.SensorEvent) {
-                val g = Math.sqrt(
-                    (e.values[0] * e.values[0] + e.values[1] * e.values[1] +
-                        e.values[2] * e.values[2]).toDouble(),
-                ) - android.hardware.SensorManager.GRAVITY_EARTH
-                if (Math.abs(g) > threshold) onShake()
-            }
-            override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) {}
-        }
-        sm.registerListener(listener, accel, android.hardware.SensorManager.SENSOR_DELAY_GAME)
-        sensorManager = sm
-        shakeListener = listener
+        if (stopShakeWatch != null || !prefs.getBoolean(Shake.ENABLED_KEY, false)) return
+        val level = Shake.level(prefs)
+        stopShakeWatch = Shake.watch(this, { level }) { onShake() }
     }
 
     private fun stopShakeDetection() {
-        shakeListener?.let { sensorManager?.unregisterListener(it) }
-        shakeListener = null
+        stopShakeWatch?.invoke()
+        stopShakeWatch = null
     }
 
     /* Re-arm only while a sentence is being read. The stop turns shake
@@ -605,7 +579,7 @@ class ReaderActivity : AppCompatActivity() {
        saves, so read the saved chapters again whenever the drawer is shown. */
     private fun syncDrawerSleep() {
         val ordered = chapters?.ordered
-        val slug = if (asDocument()) null else intent.getStringExtra("slug")
+        val slug = if (asDocument()) null else slug
         val crumbs = if (ordered == null || slug == null) null else SleepCrumbs.load(prefs, slug)
         val rows = if (ordered == null || crumbs == null) null
             else SleepCrumbs.range(ordered, crumbs.first, crumbs.second)
@@ -623,11 +597,10 @@ class ReaderActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         live.add(this)
         setContentView(R.layout.activity_reader)
-        val dirName = intent.getStringExtra("dir") ?: return finish()
+        val dirName = dir ?: return finish()
         val novelTitle = intent.getStringExtra("title") ?: dirName
         val start = intent.getStringExtra("start") ?: return finish()
-        val folder = prefs.getString("tree", null) ?: return finish()
-        treeUri = Uri.parse(folder)
+        if (folder.isEmpty()) return finish()
         claimTtsIfFree()
         /* Before the chapter list comes back, so a picture pass during
            open follows this novel rather than the one left open before —
@@ -635,7 +608,7 @@ class ReaderActivity : AppCompatActivity() {
         if (ownsTts) rememberReading()
 
         english = EnglishOnly.enabled(this) || prefs.getString("readerLang", "en") == "en"
-        fontSp = prefs.getFloat(ReadingSettingsPanel.FONT_KEY, ReadingSettingsPanel.FONT_DEFAULT)
+        fontSp = ReadingSettingsPanel.savedFont(prefs)
 
         titleBar = findViewById(R.id.readerTitle)
         list = findViewById(R.id.readerList)
@@ -681,7 +654,7 @@ class ReaderActivity : AppCompatActivity() {
 
         /* load the cover for the media notification. Opening alone does not
            mark the novel recently read — starting read-aloud does. */
-        if (!asDocument()) intent.getStringExtra("slug")?.let { slug ->
+        if (!asDocument()) slug?.let { slug ->
             lifecycleScope.launch(Dispatchers.IO) {
                 val cf = DownloadEngine.coverFile(this@ReaderActivity, slug)
                 if (cf.exists()) {
@@ -701,18 +674,16 @@ class ReaderActivity : AppCompatActivity() {
             /* taken BEFORE the read: a rename landing during it leaves us with
                a list that is already behind, and the mismatch is what tells
                the save path to keep its hands off the corrected spot */
-            chaptersEpoch = DownloadEngine.renameEpochOf(intent.getStringExtra("slug") ?: "")
-            /* A missing tree grant is a listing that failed, not a crash —
-               the same null the listing's own failure gives. */
+            chaptersEpoch = DownloadEngine.renameEpochOf(slug.orEmpty())
             chapters = if (asDocument()) {
                 withContext(Dispatchers.IO) {
                     try {
                         val file = intent.getStringExtra(Documents.EXTRA_FILE) ?: start
-                        DocumentFiles.chapters(this@ReaderActivity, treeUri!!, file)
+                        DocumentFiles.chapters(this@ReaderActivity, treeUri, file)
                     } catch (e: Exception) { null }
                 }
             } else {
-                treeUri?.let { listChapters(folder, it, dirName, intent.getStringExtra("slug")) }
+                listChapters(dirName, slug)
             }
             val ch = chapters
             if (ch == null || ch.ordered.isEmpty()) {
@@ -726,7 +697,7 @@ class ReaderActivity : AppCompatActivity() {
                 return@launch
             }
             if (!asDocument()) {
-                intent.getStringExtra("slug")?.let { slug ->
+                slug?.let { slug ->
                     ChapterImages.autoSweep(
                         this@ReaderActivity, folder, dirName, slug,
                         ch.ordered,
@@ -775,8 +746,8 @@ class ReaderActivity : AppCompatActivity() {
                     pic.setOnClickListener {
                         if (name == null) return@setOnClickListener
                         drawer.closeDrawer(GravityCompat.END)
-                        val slug = intent.getStringExtra("slug") ?: return@setOnClickListener
-                        openChapterPictureList(folder, dirName, slug, name)
+                        val slug = slug ?: return@setOnClickListener
+                        openChapterPictureList(dirName, slug, name)
                     }
                     /* Same as the novel page: a pictured row still
                        opens from a tap on the name. */
@@ -787,8 +758,7 @@ class ReaderActivity : AppCompatActivity() {
                         /* staggered: waits out any in-flight load, then scrolls within
                            the buffer if the chapter is loaded, else rebuilds. Picking
                            the chapter TTS stopped at recovers that exact spot. */
-                        val t = restoreTargetFor(position)
-                        goTo(position, t.first, t.second)
+                        goToSaved(position)
                     }
                     return v
                 }
@@ -801,8 +771,7 @@ class ReaderActivity : AppCompatActivity() {
                saved THAT as the new place, so the real one was unrecoverable.
                Try the chapter number first, and if it truly isn't here, land
                at the top without overwriting what we couldn't honour. */
-            var startIdx = ch.ordered.indexOf(start)
-            if (startIdx < 0) startIdx = ch.ordered.indexOfFirst { sameChapter(start, it) }
+            var startIdx = ChapterListFocus.indexIn(ch.ordered, start)
             if (startIdx < 0) {
                 startIdx = 0
                 if (!asDocument()) {
@@ -820,8 +789,7 @@ class ReaderActivity : AppCompatActivity() {
                saved counts then. */
             val play = takePlayRequest() && !spotLost &&
                 (savedInstanceState == null || savedInstanceState.getBoolean(STATE_PLAY))
-            val t = restoreTargetFor(startIdx)
-            goTo(startIdx, t.first, t.second, play = play)
+            goToSaved(startIdx, play)
         }
 
         /* Chapter loading is border-driven: openAt builds the initial window,
@@ -857,7 +825,7 @@ class ReaderActivity : AppCompatActivity() {
            or voices never arrived */
         findViewById<android.widget.ProgressBar>(R.id.ttsSpinner).setOnClickListener {
             if (!ttsConnecting && !TtsPlay.canSpeak(ttsReady, hasOfferableVoices())) {
-                voiceRestoreTicks = 0
+                voiceWait.restart()
                 rebindTts()
                 updatePlayBtn()
             }
@@ -868,36 +836,15 @@ class ReaderActivity : AppCompatActivity() {
            system's "audio becoming noisy" broadcast — stop reading right there
            instead of continuing out loud on the phone speaker. pauseTts keeps
            the position + notification, so play resumes where it stopped. */
-        noisyReceiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(c: android.content.Context?, i: android.content.Intent?) {
-                if (i?.action == android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-                    runOnUiThread { if (speaking) pauseTts() }
-                }
-            }
+        noisyReceiver = onBroadcast(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+            if (speaking) pauseTts()
         }
-        androidx.core.content.ContextCompat.registerReceiver(
-            this, noisyReceiver,
-            android.content.IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY),
-            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
 
         /* Media volume turned all the way down (or muted) means stop. Reading
            on unheard would only carry the listening spot past what was heard. */
-        volumeReceiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(c: android.content.Context?, i: android.content.Intent?) {
-                runOnUiThread { if (speaking && mediaVolumeOff()) pauseTts() }
-            }
+        volumeReceiver = onBroadcast(VOLUME_CHANGED_ACTION, STREAM_MUTE_CHANGED_ACTION) {
+            if (speaking && mediaVolumeOff()) pauseTts()
         }
-        androidx.core.content.ContextCompat.registerReceiver(
-            this, volumeReceiver,
-            android.content.IntentFilter().apply {
-                addAction(VOLUME_CHANGED_ACTION)
-                addAction(STREAM_MUTE_CHANGED_ACTION)
-            },
-            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-
-        updateMediaSessionState()
 
         findViewById<android.widget.ImageView>(R.id.backBtn).setOnClickListener {
             if (ChapterImages.backFromPictures(PictureGallery.closeIfOpen())) return@setOnClickListener
@@ -927,10 +874,25 @@ class ReaderActivity : AppCompatActivity() {
         findViewById<android.widget.ImageView>(R.id.speechEditsBtn).setOnClickListener {
             startActivity(
                 android.content.Intent(this, SpeechEditsActivity::class.java)
-                    .putExtra(SpeechEditsActivity.EXTRA_SLUG, intent.getStringExtra("slug")),
+                    .putExtra(SpeechEditsActivity.EXTRA_SLUG, slug),
             )
         }
         if (asDocument()) bindDocumentChrome(drawer)
+    }
+
+    private fun onBroadcast(
+        vararg actions: String,
+        then: () -> Unit,
+    ): android.content.BroadcastReceiver {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context?, i: android.content.Intent?) = then()
+        }
+        androidx.core.content.ContextCompat.registerReceiver(
+            this, receiver,
+            android.content.IntentFilter().apply { actions.forEach { addAction(it) } },
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        return receiver
     }
 
     /* ---- who owns TTS ---- */
@@ -960,19 +922,11 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun releaseTts() {
         if (!ownsTts) return
-        speaking = false
+        silenceSpeech()
         holdsTts = false
-        pendingPlayUntil = 0L
-        awaitingSilence = false
-        speechGen++
-        cancelSleepTimer()
-        stopShakeDetection()
         ttsHandler.removeCallbacks(voicePoll)
         ttsRetry?.let { ttsHandler.removeCallbacks(it) }
-        try { tts?.stop(); tts?.shutdown() } catch (e: Exception) {}
-        tts = null
-        ttsReady = false
-        silence.stop()
+        dropEngine()
         abandonAudioFocus()
         try { mediaSession?.release() } catch (e: Exception) {}
         mediaSession = null
@@ -988,16 +942,9 @@ class ReaderActivity : AppCompatActivity() {
         /* The notification's Pause/Play action broadcasts back to us. It is
            the only sender, and a button labelled with whichever state the
            reader is not in can only mean toggle. */
-        ttsToggleReceiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(c: android.content.Context?, i: android.content.Intent?) {
-                runOnUiThread { applyMediaAction(MediaKeys.Want.TOGGLE) }
-            }
+        ttsToggleReceiver = onBroadcast(TtsService.ACTION_TOGGLE) {
+            applyMediaAction(MediaKeys.Want.TOGGLE)
         }
-        androidx.core.content.ContextCompat.registerReceiver(
-            this, ttsToggleReceiver,
-            android.content.IntentFilter(TtsService.ACTION_TOGGLE),
-            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
 
         /* Bluetooth headset / media-button play & pause control the TTS.
 
@@ -1027,29 +974,19 @@ class ReaderActivity : AppCompatActivity() {
                         ?: return super.onMediaButtonEvent(mediaButtonEvent)
                     val want = MediaKeys.want(ev.keyCode, ev.action, ev.repeatCount)
                         ?: return super.onMediaButtonEvent(mediaButtonEvent)
-                    runOnUiThread { applyMediaAction(want) }
+                    applyMediaAction(want)
                     return true
                 }
                 /* Bluetooth also sends these as transport commands with no key
                    event behind them (AVRCP play/pause), so they still have to
                    work on their own — through the same decision. */
-                override fun onPlay() {
-                    runOnUiThread { applyMediaAction(MediaKeys.Want.PLAY) }
-                }
-                override fun onPause() {
-                    runOnUiThread { applyMediaAction(MediaKeys.Want.PAUSE) }
-                }
-                override fun onStop() {
-                    runOnUiThread { applyMediaAction(MediaKeys.Want.PAUSE) }
-                }
+                override fun onPlay() = applyMediaAction(MediaKeys.Want.PLAY)
+                override fun onPause() = applyMediaAction(MediaKeys.Want.PAUSE)
+                override fun onStop() = applyMediaAction(MediaKeys.Want.PAUSE)
                 /* AVRCP's skip commands (a headset's double/triple tap often
                    arrives as these rather than as key events) */
-                override fun onSkipToNext() {
-                    runOnUiThread { applyMediaAction(MediaKeys.Want.NEXT) }
-                }
-                override fun onSkipToPrevious() {
-                    runOnUiThread { applyMediaAction(MediaKeys.Want.PREV) }
-                }
+                override fun onSkipToNext() = applyMediaAction(MediaKeys.Want.NEXT)
+                override fun onSkipToPrevious() = applyMediaAction(MediaKeys.Want.PREV)
             })
             isActive = true
         }
@@ -1111,12 +1048,11 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun deleteDocument() {
-        val tree = prefs.getString("tree", null) ?: return
         val file = intent.getStringExtra(Documents.EXTRA_FILE) ?: return
-        val slug = intent.getStringExtra("slug")
+        val slug = slug
         lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) {
-                try { DocumentFiles.delete(this@ReaderActivity, Uri.parse(tree), file) } catch (e: Exception) { false }
+                try { DocumentFiles.delete(this@ReaderActivity, treeUri, file) } catch (e: Exception) { false }
             }
             if (!ok) {
                 android.widget.Toast.makeText(
@@ -1150,7 +1086,7 @@ class ReaderActivity : AppCompatActivity() {
         /* Two quick taps on different novels: the second finds this reader
            already on top. Give that novel a reader of its own rather than
            rebuild the one being read aloud into it. */
-        if (holdsTts && newIntent.getStringExtra("slug") != intent.getStringExtra("slug")) {
+        if (holdsTts && newIntent.getStringExtra("slug") != slug) {
             startActivity(android.content.Intent(newIntent).setFlags(0))
             return
         }
@@ -1160,23 +1096,17 @@ class ReaderActivity : AppCompatActivity() {
             /* picked again from the list while it is read aloud: nothing
                changed, so there is nothing to cut the reading off for */
             if (holdsTts && !newIntent.hasExtra(Documents.EXTRA_REPLACED) &&
-                newIntent.getStringExtra("slug") == intent.getStringExtra("slug")
+                newIntent.getStringExtra("slug") == slug
             ) return
             setIntent(newIntent)
             recreate()
             return
         }
-        val sameNovel = newIntent.getStringExtra("slug") == intent.getStringExtra("slug")
+        val sameNovel = newIntent.getStringExtra("slug") == slug
         val start = newIntent.getStringExtra("start")
-        val idx = if (sameNovel && start != null) {
-            /* by number when the name is not there, as onCreate does: a
-               file renamed since is no reason to rebuild and stop reading */
-            chapters?.ordered?.let { names ->
-                names.indexOf(start).takeIf { it >= 0 } ?: names.indexOfFirst { sameChapter(start, it) }
-            } ?: -1
-        } else {
-            -1
-        }
+        /* by number when the name is not there, as onCreate does: a file
+           renamed since is no reason to rebuild and stop reading */
+        val idx = if (sameNovel) ChapterListFocus.indexIn(chapters?.ordered.orEmpty(), start) else -1
         setIntent(newIntent)
         if (idx >= 0) {
             /* An explicit pick from the chapter list is a new place, just as
@@ -1185,8 +1115,7 @@ class ReaderActivity : AppCompatActivity() {
                chapter, read for an hour, and still reopen at chapter 1 with
                the same toast. */
             spotLost = false
-            val t = restoreTargetFor(idx)
-            goTo(idx, t.first, t.second, play = takePlayRequest())
+            goToSaved(idx, takePlayRequest())
         } else {
             recreate()
         }
@@ -1254,10 +1183,9 @@ class ReaderActivity : AppCompatActivity() {
             override fun onDone(utteranceId: String?) {
                 runOnUiThread { if (speaking && Utterance.isCurrent(utteranceId, speechGen)) afterUtterance() }
             }
+            /* a sentence the engine could not say is passed over */
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) {
-                runOnUiThread { if (speaking && Utterance.isCurrent(utteranceId, speechGen)) afterUtterance() }
-            }
+            override fun onError(utteranceId: String?) = onDone(utteranceId)
         })
         tts = t
     }
@@ -1269,10 +1197,14 @@ class ReaderActivity : AppCompatActivity() {
        destroyed reader. */
     private fun rebindTts() {
         if (ttsConnecting || isDestroyed || !ownsTts) return
+        dropEngine()
+        initTts()
+    }
+
+    private fun dropEngine() {
         try { tts?.shutdown() } catch (e: Exception) {}
         tts = null
         ttsReady = false
-        initTts()
     }
 
     /* The chapter on screen. */
@@ -1293,10 +1225,9 @@ class ReaderActivity : AppCompatActivity() {
             novelTtsLang = null
             return
         }
-        val folder = prefs.getString("tree", null) ?: return
-        val slug = intent.getStringExtra("slug") ?: return
+        val slug = slug ?: return
         lifecycleScope.launch(Dispatchers.IO) {
-            val got = try { store.novel(folder, slug)?.ttsLang } catch (e: Exception) { null }
+            val got = try { store.novel(folder, slug)?.ttsLang?.let(Voices::pin) } catch (e: Exception) { null }
             runOnUiThread {
                 if (got == novelTtsLang) return@runOnUiThread
                 novelTtsLang = got
@@ -1309,8 +1240,7 @@ class ReaderActivity : AppCompatActivity() {
     private fun persistTtsLang(lang: String?) {
         novelTtsLang = Voices.pin(lang)
         if (asDocument()) return
-        val folder = prefs.getString("tree", null) ?: return
-        val slug = intent.getStringExtra("slug") ?: return
+        val slug = slug ?: return
         lifecycleScope.launch(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
             try { store.setTtsLang(folder, slug, novelTtsLang) } catch (e: Exception) {}
         }
@@ -1337,11 +1267,7 @@ class ReaderActivity : AppCompatActivity() {
        Unsorted, for the questions order cannot change ("any?", "is the saved
        one there?"): the play button asks on every play, pause and poll tick,
        and sorting the whole list to answer it was wasted work. */
-    private fun offerable(): Sequence<android.speech.tts.Voice> = try {
-        boundTts()?.voices.orEmpty().asSequence().filter { !GoogleTts.isNetwork(it) }
-    } catch (e: Exception) {
-        emptySequence()
-    }
+    private fun offerable(): Sequence<android.speech.tts.Voice> = GoogleTts.offlineVoices(boundTts())
 
     private fun offerableVoices(): List<android.speech.tts.Voice> =
         offerable().sortedBy { Voices.sortKey(it.locale?.toString().orEmpty(), it.name.orEmpty()) }.toList()
@@ -1392,6 +1318,10 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     /* voice/rate/pitch are stored PER LANGUAGE ("ttsRate:en", ...) */
+    private fun ttsVoiceKey(lang: String) = "ttsVoice:$lang"
+    private fun ttsRateKey(lang: String) = "ttsRate:$lang"
+    private fun ttsPitchKey(lang: String) = "ttsPitch:$lang"
+
     private fun applyTtsConfig(lang: String) {
         /* Changed from a reader on standby: the settings are shared, so the
            novel being read picks them up at its next sentence. */
@@ -1401,13 +1331,13 @@ class ReaderActivity : AppCompatActivity() {
         }
         val t = tts ?: return
         curTtsLang = lang
-        t.setSpeechRate(prefs.getFloat("ttsRate:$lang", 1f))
-        t.setPitch(prefs.getFloat("ttsPitch:$lang", 1f))
+        t.setSpeechRate(prefs.getFloat(ttsRateKey(lang), 1f))
+        t.setPitch(prefs.getFloat(ttsPitchKey(lang), 1f))
         /* From the offerable set, so a network voice saved before they were
            dropped cannot go on being applied behind a picker that no longer
            lists it — it simply stops resolving, and the locale default below
            takes over, which is what the picker shows. */
-        val saved = prefs.getString("ttsVoice:$lang", null)
+        val saved = prefs.getString(ttsVoiceKey(lang), null)
         val v = saved?.let { name -> offerable().firstOrNull { it.name == name } }
         if (v != null) {
             t.voice = v
@@ -1416,7 +1346,7 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    private var voiceRestoreTicks = 0
+    private val voiceWait = VoiceWait()
 
     /* The voice poll and the bind retry, each ONE tracked callback. The poll
        is started from several places; as untracked posts each start began a
@@ -1454,13 +1384,7 @@ class ReaderActivity : AppCompatActivity() {
                and a wait that never rebound left the spinner up until
                the sheet was opened. */
             val waitingPlay = pendingPlayUntil > android.os.SystemClock.elapsedRealtime()
-            /* The count advances on every poll, a waiting play's included —
-               freezing it while a play waited meant the rebind tick never
-               came. A poll that gives up does not advance it, so an idle
-               count stops at the budget as it always has. */
-            val next = voiceRestoreTicks + 1
-            val step = TtsPlay.pollStep(next, ttsConnecting, waitingPlay)
-            if (step != TtsPlay.Poll.GIVE_UP) voiceRestoreTicks = next
+            val step = voiceWait.loadStep(ttsConnecting, waitingPlay)
             if (step == TtsPlay.Poll.REBIND && !speaking) {
                 rebindTts()
             } else if (step != TtsPlay.Poll.GIVE_UP) {
@@ -1469,7 +1393,7 @@ class ReaderActivity : AppCompatActivity() {
             updatePlayBtn()
             return
         }
-        voiceRestoreTicks = 0
+        voiceWait.loaded()
         updatePlayBtn()
         honorPendingPlay()
         /* The engine connects while the chapter is still loading, and this
@@ -1480,22 +1404,15 @@ class ReaderActivity : AppCompatActivity() {
            come back when there is; the retry below is already here. */
         val lang = curTtsLang.ifEmpty { Voices.langFor(novelTtsLang, currentChapterText()) ?: "" }
         if (lang.isEmpty()) {
-            if (voiceRestoreTicks < 15) {
-                voiceRestoreTicks++
-                scheduleVoicePoll(800)
-            }
+            if (voiceWait.keepRestoring()) scheduleVoicePoll(TtsPlay.LOAD_POLL_MS)
             return
         }
-        val saved = prefs.getString("ttsVoice:$lang", null) ?: return  // default → nothing to restore
-        val present = offerable().any { it.name == saved }
-        if (present) {
+        val saved = prefs.getString(ttsVoiceKey(lang), null) ?: return  // default → nothing to restore
+        if (offerable().any { it.name == saved }) {
             applyTtsConfig(lang)   // sets curTtsLang + the saved voice
-            voiceRestoreTicks = 0
-            return
+        } else if (voiceWait.keepRestoring()) {
+            scheduleVoicePoll(TtsPlay.LOAD_POLL_MS)
         }
-        if (voiceRestoreTicks >= 15) return   // ~12s, then give up quietly
-        voiceRestoreTicks++
-        scheduleVoicePoll(800)
     }
 
     /* A play arrived while voices were still loading. startTtsFrom re-checks
@@ -1510,12 +1427,21 @@ class ReaderActivity : AppCompatActivity() {
     private var ttsToggleReceiver: android.content.BroadcastReceiver? = null
     private var noisyReceiver: android.content.BroadcastReceiver? = null
     private var volumeReceiver: android.content.BroadcastReceiver? = null
-    private var lastNotifHeading = ""
 
-    /* the "Chapter N: Title" line the notification shows */
-    private fun currentHeading(): String =
-        currentLoadedChapter()?.title
-            ?: titleBar.text.toString()
+    /* the chapter the reading notification is about; null to post it again */
+    private var notifiedFor: LoadedChapter? = null
+
+    /* Put the notification up, or bring it up to date. It is about the chapter
+       being SPOKEN: the one at the top of the screen is still the previous one
+       for the first screenful, and is any other once the reader scrolls away. */
+    private fun notifyReading() {
+        val lc = spokenChapter()
+        notifiedFor = lc
+        TtsService.start(this, headingOrTitle(lc), speaking, mediaSession?.sessionToken, slug)
+    }
+
+    private fun headingOrTitle(lc: LoadedChapter?): String =
+        lc?.let { headingFor(it) } ?: titleBar.text.toString()
 
     private var coverBitmap: android.graphics.Bitmap? = null
     /* the loaded chapter whose title and length the session last published.
@@ -1533,23 +1459,20 @@ class ReaderActivity : AppCompatActivity() {
         } else {
             android.support.v4.media.session.PlaybackStateCompat.STATE_PAUSED
         }
-        val cursor = resumeAt ?: speakAt
-        val lc = loadedChapters.getOrNull(cursor.row)
-        val dur = lc?.body?.length?.toLong() ?: 0L
-        val pos = cursor.off.coerceIn(0, lc?.body?.length ?: 0).toLong()
+        val lc = spokenChapter()
+        val length = lc?.body?.length ?: 0
 
         /* metadata (duration + cover art) only when the chapter changes —
            speed 0 so the bar sits at the reported position between sentences */
         if (lc !== metaFor) {
             metaFor = lc
-            val heading = lc?.title ?: currentHeading()
             val meta = android.support.v4.media.MediaMetadataCompat.Builder()
-                .putString(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_TITLE, heading)
+                .putString(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_TITLE, headingOrTitle(lc))
                 .putString(
                     android.support.v4.media.MediaMetadataCompat.METADATA_KEY_ARTIST,
                     intent.getStringExtra("title") ?: "",
                 )
-                .putLong(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_DURATION, dur)
+                .putLong(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_DURATION, length.toLong())
             coverBitmap?.let {
                 meta.putBitmap(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it)
             }
@@ -1564,7 +1487,7 @@ class ReaderActivity : AppCompatActivity() {
                         android.support.v4.media.session.PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
                         android.support.v4.media.session.PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS,
                 )
-                .setState(state, pos, 0f)
+                .setState(state, cursor.off.coerceIn(0, length).toLong(), 0f)
                 .build(),
         )
     }
@@ -1622,40 +1545,25 @@ class ReaderActivity : AppCompatActivity() {
            so play returns to it even from another chapter, loading the TTS
            chapter if needed. Reading from somewhere else explicitly is what
            the double-tap is for. */
-        val slugX = intent.getStringExtra("slug")
-        val saved = slugX?.let { ReadingSpot.parse(prefs.getString(ReadingSpot.TTS_POS + it, null)) }
-        val ord = chapters?.ordered
-        if (saved != null && ord != null) {
-            val (name, para) = saved
-            /* By chapter NUMBER, as restoreTargetFor and onCreate both resolve
-               the same stored name — an exact-string compare misses a chapter
-               saved under one spelling and listed under another (a title
-               suffix appearing or going), and the miss is not harmless: it
-               falls through to reading from the top of the viewport, and the
-               first spoken sentence then calls saveTtsPos, overwriting the
-               only record of where the user actually stopped. */
-            val idx = ord.indexOfFirst { sameChapter(name, it) }
-            if (idx >= 0) {
-                val row = rowOf(idx)
-                val lc = loadedChapters.getOrNull(row)
-                if (lc != null) {
-                    /* Through the same restore every other path uses: bounded
-                       by this chapter, and corrected by the stored paragraph
-                       text when the index has drifted. Raw, it could run off
-                       the end of the chapter into a later one — and this is
-                       the button users press most. */
-                    val anchor = slugX.let { prefs.getString(ReadingSpot.TTS_PARA_TEXT + it, null) }
-                    startTtsFrom(ReaderPlace(row, lc.offsetOf(para, anchor)))
-                } else {
-                    pendingSpeakAfterOpen = true
-                    /* with the anchor, exactly as the loaded branch three
-                       lines above: openAt runs the same restoreOffsetIn, and
-                       without the stored paragraph text the index-drift
-                       correction it exists for never runs at all */
-                    openAt(idx, para, slugX.let { prefs.getString(ReadingSpot.TTS_PARA_TEXT + it, null) })
-                }
-                return
+        val saved = savedSpot()
+        /* By chapter NUMBER when the name is not there: a miss is not
+           harmless. It falls through to reading from the top of the viewport,
+           and the first spoken sentence then overwrites the only record of
+           where the user actually stopped. */
+        val idx = ChapterListFocus.indexIn(chapters?.ordered.orEmpty(), saved?.chapter)
+        if (saved != null && idx >= 0) {
+            val row = rowOf(idx)
+            val lc = loadedChapters.getOrNull(row)
+            /* Either way through the same restore: bounded by this chapter,
+               and corrected by the stored paragraph text when the number has
+               drifted. */
+            if (lc != null) {
+                startTtsFrom(ReaderPlace(row, lc.offsetOf(saved.para, saved.anchor)))
+            } else {
+                pendingSpeakAfterOpen = true
+                openAt(idx, saved.para, saved.anchor)
             }
+            return
         }
         startTtsFrom(viewportPlace() ?: ReaderPlace(0, 0))
     }
@@ -1691,14 +1599,8 @@ class ReaderActivity : AppCompatActivity() {
                succeeded with an empty voice list — connected is not ready.
                Remember the ask and honour it when a voice is actually there. */
             pendingPlayUntil = android.os.SystemClock.elapsedRealtime() + PLAY_WAIT_MS
-            if (!ttsReady && !ttsConnecting) {
-                voiceRestoreTicks = 0
-                initTts()
-            }
-            else {
-                voiceRestoreTicks = 0
-                ensureSavedVoice()
-            }
+            voiceWait.restart()
+            if (!ttsReady && !ttsConnecting) initTts() else ensureSavedVoice()
             updatePlayBtn()
             return
         }
@@ -1712,9 +1614,9 @@ class ReaderActivity : AppCompatActivity() {
         pendingSpeakContinue = false
         val body = loadedChapters.getOrNull(place.row)?.spoken ?: return
         speakAt = ReaderPlace(place.row, ReaderText.sentStartOf(body, place.off))
-        val folder = prefs.getString("tree", null)
-        val slug = intent.getStringExtra("slug")
-        if (!speaking && !asDocument() && folder != null && slug != null) {
+        resumeAt = speakAt   // a pause before the first sentence comes back here
+        val slug = slug
+        if (!speaking && !asDocument() && slug != null) {
             SleepCrumbs.clear(prefs, slug)
             syncDrawerSleep()
             drawerAdapter?.notifyDataSetChanged()
@@ -1732,12 +1634,14 @@ class ReaderActivity : AppCompatActivity() {
         silence.start()
         scheduleSleepTimer(speakAt)  // the timer counts from each play
         startShakeDetection()
-        /* foreground service keeps reading alive with the screen off */
-        lastNotifHeading = currentHeading()
-        TtsService.start(this, lastNotifHeading, true, mediaSession?.sessionToken, intent.getStringExtra("slug"))
+        notifiedFor = null           // speakNext posts it with the first sentence
         updateKeepAwake()
         updatePlayBtn()
         speakNext()
+        /* waiting for the next chapters, to load or to be found: hold the
+           process meanwhile. With nothing left to read, speakNext has
+           already stopped. */
+        if (speaking && notifiedFor == null) notifyReading()
     }
 
     /* The ❮/❯ footer buttons and a headset's skip keys: move the reading
@@ -1840,36 +1744,26 @@ class ReaderActivity : AppCompatActivity() {
        stays true and the session stays live; the voice just says nothing.
        A Handler delay would drop the engine out of the speaking session. */
     private fun afterUtterance() {
-        if (awaitingSilence) {
-            awaitingSilence = false
-            speakNext()
-            return
-        }
-        playBoundaryPauseOrSpeak()
+        val wasSilence = awaitingSilence
+        awaitingSilence = false
+        if (wasSilence || !pauseAtBoundary()) speakNext()
     }
 
-    private fun playBoundaryPauseOrSpeak() {
-        val t = tts ?: run { speakNext(); return }
-        val next = ReaderText.nextSpoken(spokenBodies(), speakAt) ?: run { speakNext(); return }
+    /* true when a silence was started, whose end carries on the reading */
+    private fun pauseAtBoundary(): Boolean {
+        val t = tts ?: return false
+        val next = ReaderText.nextSpoken(spokenBodies(), speakAt) ?: return false
         val (gap, crosses) = ReaderText.pauseGap(spokenBodies(), speakAt, next.first)
-        val level = TtsPause.level(gap, crosses)
-        val ms = TtsPause.millis(prefs.getFloat(TtsPause.key(level), 0f))
-        if (ms <= 0L) {
-            speakNext()
-            return
-        }
-        awaitingSilence = true
-        val ok = try {
+        val ms = TtsPause.millis(prefs.getFloat(TtsPause.key(TtsPause.level(gap, crosses)), 0f))
+        if (ms <= 0L) return false
+        awaitingSilence = try {
             t.playSilentUtterance(
                 ms,
                 android.speech.tts.TextToSpeech.QUEUE_FLUSH,
                 Utterance.id(++speechGen),
             ) == android.speech.tts.TextToSpeech.SUCCESS
         } catch (e: Exception) { false }
-        if (!ok) {
-            awaitingSilence = false
-            speakNext()
-        }
+        return awaitingSilence
     }
 
     /* speak the next sentence: auto-detect its language (switching the whole
@@ -1936,14 +1830,15 @@ class ReaderActivity : AppCompatActivity() {
         val sentence = lc.spoken.subSequence(s0.off, s1.off).toString().let {
             if (it.contentEquals(lc.body.subSequence(s0.off, s1.off))) it else LeftOut.closeGaps(it)
         }
+        /* the foreground service keeps reading alive with the screen off */
+        if (lc !== notifiedFor) notifyReading()
         /* The chapter this sentence is in, not the sentence. Judging each
            sentence on its own is what let one borrowed word — `d'état` — swap
            the voice to Vietnamese half way down an English novel and leave it
            there. A chapter is written in one language; ask about that.
            Unjudgeable (still loading, or barely any text) keeps the profile
            already in use rather than forcing one. */
-        val lang = Voices.pin(novelTtsLang) ?: loadedChapters.getOrNull(s0.row)?.lang
-            ?: curTtsLang.ifEmpty { "en" }
+        val lang = novelTtsLang ?: lc.lang ?: curTtsLang.ifEmpty { "en" }
         if (lang != curTtsLang) applyTtsConfig(lang)
         setHighlight(s0.row, s0.off, s1.off)
         scrollToSpoken(s0)
@@ -1970,25 +1865,29 @@ class ReaderActivity : AppCompatActivity() {
        user would notice between two spoken lines */
     private val RULE_BUDGET_MS = 150L
 
-    /* Latched once a rule blows its budget. Without it, reloadSpeechRules in
-       onResume put the runaway straight back — a screen off/on, a call, a trip
-       to the chapter list — and from then on every single sentence paid the
-       timeout and abandoned another spinning thread. */
-    private var rulesTooSlow = false
+    /* The rules that blew the budget. They stay off while they are the same
+       rules: every return to the reader reloads them, and from then on every
+       single sentence paid the timeout and abandoned another spinning thread.
+       Once one is changed they get another go. */
+    private var slowRules: List<Triple<String, Set<RegexOption>, String>>? = null
+
+    private fun ruleTexts() =
+        (userSpeechRules + defaultSpeechRules).map { (re, say) -> Triple(re.pattern, re.options, say) }
+
+    private fun noSpeechRules() {
+        userSpeechRules = emptyList()
+        defaultSpeechRules = emptyList()
+    }
 
     private fun reloadSpeechRules() {
-        if (rulesTooSlow) {
-            userSpeechRules = emptyList()
-            defaultSpeechRules = emptyList()
-            return
-        }
         try {
-            val slug = intent.getStringExtra("slug")
             userSpeechRules = SpeechEdits.enabledUserRules(this, slug)
             defaultSpeechRules = SpeechEdits.enabledDefaultRules(this, slug)
         } catch (e: Exception) {
-            userSpeechRules = emptyList()
-            defaultSpeechRules = emptyList()
+            noSpeechRules()
+        }
+        if (slowRules != null) {
+            if (ruleTexts() == slowRules) noSpeechRules() else slowRules = null
         }
     }
 
@@ -2019,9 +1918,8 @@ class ReaderActivity : AppCompatActivity() {
             SpeechText.apply(rules, sentence, fold, sayNumbers = say)
         }
         if (out == null) {
-            rulesTooSlow = true
-            userSpeechRules = emptyList()
-            defaultSpeechRules = emptyList()
+            slowRules = ruleTexts()
+            noSpeechRules()
             android.widget.Toast.makeText(
                 this, "A speech-edit rule is too slow — rules turned off for now", android.widget.Toast.LENGTH_LONG,
             ).show()
@@ -2041,11 +1939,6 @@ class ReaderActivity : AppCompatActivity() {
                is kept shifted, so prefer it over the captured value */
             scrollPlaceIntoView(resumeAt ?: place, fifth = true, smooth = true)
         }
-    }
-
-    /* freeze the page where it is so pausing doesn't keep gliding */
-    private fun cancelAutoScroll() {
-        list.stopScroll()
     }
 
     private fun setHighlight(row: Int, s0: Int, s1: Int) {
@@ -2071,27 +1964,17 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    private fun clearHighlight() {
-        val oldRow = curSentRow
-        curSentRow = -1
-        curSentStart = -1
-        curSentEnd = -1
-        if (oldRow >= 0) {
-            (list.findViewHolderForAdapterPosition(oldRow) as? ChapterHolder)?.let {
-                applyHighlightTo(it.text, oldRow)
-            }
-        }
-    }
+    private fun clearHighlight() = setHighlight(-1, -1, -1)
 
     /* persist "chapter file | paragraph in chapter" so the next session's
        play button continues from here (paragraphs map 1:1 across EN/VI).
        The paragraph's TEXT is stored too — the Speech-edits test box can
        offer "test against the paragraph TTS stopped at". */
     private fun saveTtsPos(place: ReaderPlace) {
-        val slug = intent.getStringExtra("slug") ?: return
+        val slug = slug ?: return
         if (!spotWritable()) return
         val ch = loadedChapters.getOrNull(place.row) ?: return
-        val name = chapters?.ordered?.getOrNull(ch.idx) ?: return
+        val name = chapterNameAt(place) ?: return
         val para = ch.paragraphAt(place.off)
         /* Once per paragraph, not per sentence: the spot and the chapter
            saveLastChapter would store are what is already there, so the
@@ -2119,22 +2002,24 @@ class ReaderActivity : AppCompatActivity() {
         e.apply()
     }
 
-    /* pause replays the interrupted sentence on resume */
-    private fun pauseTts() {
+    /* Everything that goes on while a sentence is read, ended. */
+    private fun silenceSpeech() {
         speaking = false
+        /* a play still waiting for the engine must not start speaking later */
         pendingPlayUntil = 0L
         awaitingSilence = false
+        /* stop() discards the utterance, and the discarded one still reports:
+           retire its tag with it */
+        speechGen++
+        try { tts?.stop() } catch (e: Exception) {}
         silence.stop()
-        cancelAutoScroll()
         cancelSleepTimer()
         stopShakeDetection()
-        tts?.stop()
-        /* ...and retire its tag with it: stop() discards the utterance, and
-           the discarded one still reports. */
-        speechGen++
-        /* paused: keep the notification with a Play action (wake lock off) */
-        TtsService.start(this, currentHeading(), false, mediaSession?.sessionToken, intent.getStringExtra("slug"))
-        resumeAt?.let { speakAt = it }
+    }
+
+    /* the page as it is when nothing is being read */
+    private fun settlePage() {
+        list.stopScroll()      // do not go on gliding to the line
         clearHighlight()
         /* drop any insertion cursor left by a tap (e.g. the start-TTS double
            tap) so it can't bringPointIntoView and yank the scroll up on stop */
@@ -2143,28 +2028,22 @@ class ReaderActivity : AppCompatActivity() {
         updatePlayBtn()
     }
 
+    /* pause replays the interrupted sentence on resume */
+    private fun pauseTts() {
+        silenceSpeech()
+        notifyReading()   // stays up with a Play action, wake lock off
+        resumeAt?.let { speakAt = it }
+        settlePage()
+    }
+
     private fun stopTts() {
-        speaking = false
+        silenceSpeech()
         holdsTts = false
-        /* nothing is waiting on the engine any more — a play remembered from
-           before this stop must not start speaking when the ensureSavedVoice
-           poll's next rebind succeeds */
-        pendingPlayUntil = 0L
-        awaitingSilence = false
-        silence.stop()
-        cancelAutoScroll()
-        cancelSleepTimer()
-        stopShakeDetection()
-        tts?.stop()
-        speechGen++
         /* every open comes through here, and on standby the notification is
            the other novel's */
         if (ownsTts) TtsService.stop(this)
         abandonAudioFocus()
-        clearHighlight()
-        clearTextSelection()   // no tap cursor to yank the scroll up on stop
-        updateKeepAwake()
-        updatePlayBtn()
+        settlePage()
     }
 
     /* Hold audio focus while a TTS session is active (kept through pauses so
@@ -2216,8 +2095,10 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
+    private val audioManager get() = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
+
     private fun inPhoneCall(): Boolean = try {
-        val mode = (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).mode
+        val mode = audioManager.mode
         mode == android.media.AudioManager.MODE_IN_CALL ||
             mode == android.media.AudioManager.MODE_IN_COMMUNICATION ||
             mode == android.media.AudioManager.MODE_RINGTONE
@@ -2228,8 +2109,7 @@ class ReaderActivity : AppCompatActivity() {
     /* USAGE_MEDIA (ttsAudioAttributes) plays on the music stream; a muted
        stream reports 0 here too. */
     private fun mediaVolumeOff(): Boolean = try {
-        (getSystemService(AUDIO_SERVICE) as android.media.AudioManager)
-            .getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == 0
+        audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == 0
     } catch (e: Exception) {
         false
     }
@@ -2244,17 +2124,14 @@ class ReaderActivity : AppCompatActivity() {
        no longer held, and the old "already have a request object" short-circuit
        meant we'd read on without focus for the rest of the session. */
     private fun requestAudioFocus() {
-        val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
         val req = audioFocusReq ?: buildFocusRequest().also { audioFocusReq = it }
-        try { am.requestAudioFocus(req) } catch (e: Exception) {}
+        try { audioManager.requestAudioFocus(req) } catch (e: Exception) {}
     }
 
     private fun abandonAudioFocus() {
         val req = audioFocusReq ?: return
         audioFocusReq = null
-        try {
-            (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).abandonAudioFocusRequest(req)
-        } catch (e: Exception) {}
+        try { audioManager.abandonAudioFocusRequest(req) } catch (e: Exception) {}
     }
 
     /* Hold the screen on while TTS is reading, IF the user opted in
@@ -2295,8 +2172,8 @@ class ReaderActivity : AppCompatActivity() {
        navigation → isFinishing) clears the marker; backgrounding or a
        process kill does not. False when this screen has no novel to resume. */
     private fun rememberReading(): Boolean {
-        val dir = intent.getStringExtra("dir") ?: return false
-        val slug = intent.getStringExtra("slug") ?: return false
+        val dir = dir ?: return false
+        val slug = slug ?: return false
         val o = org.json.JSONObject()
         o.put("dir", dir)
         o.put("title", intent.getStringExtra("title") ?: dir)
@@ -2314,9 +2191,11 @@ class ReaderActivity : AppCompatActivity() {
         reloadSpeechRules()   // pick up any changes made on the Speech-edits screen
         resyncIfRenamed()     // a rename while we were away must not latch saving off
         reloadIfHideForeignChanged()
+        showFont(ReadingSettingsPanel.savedFont(prefs))   // changed from the novel page while we were behind it
         loadNovelTtsLang()    // the novel-settings pin may have changed while away
         claimTtsIfFree()      // the novel being read may have ended since we opened
         updatePlayBtn()
+        updateKeepAwake()     // the setting may have changed while away
         /* On standby the novel being read aloud stays the one to resume, and
            the one automatic pictures follow. */
         if (!ownsTts || !rememberReading()) return
@@ -2325,7 +2204,7 @@ class ReaderActivity : AppCompatActivity() {
            engine dropped while we were away, rebind it (its success path then
            restores the voice); otherwise re-apply straight away. Never rebind
            mid-playback — that would cut the current utterance. */
-        voiceRestoreTicks = 0
+        voiceWait.restart()
         if (!speaking && !ttsConnecting && (tts == null || !ttsReady)) initTts() else ensureSavedVoice()
     }
 
@@ -2377,7 +2256,7 @@ class ReaderActivity : AppCompatActivity() {
        under the reader's eye by the font ratio times the depth into the
        chapter: twenty screens in, one step jumped more than a screen. */
     private fun keepPlace(relaidOut: () -> Boolean, change: () -> Unit) {
-        if (keepingPlace == 0) keptPlace = if (speaking) resumeAt ?: speakAt else viewportPlace()
+        if (keepingPlace == 0) keptPlace = if (speaking) cursor else viewportPlace()
         keepingPlace++
         val anchor = keptPlace
         loadReady = false   // the placement scroll must not trigger a load
@@ -2403,10 +2282,8 @@ class ReaderActivity : AppCompatActivity() {
        the spoken line, so currentChapterIdx can still be the previous
        one for the first screenful of a new chapter. */
     private fun focusChapterName(): String? {
-        val idx = resumeAt?.let { loadedChapters.getOrNull(it.row)?.idx }
-            ?: currentChapterIdx.takeIf { it >= 0 }
-            ?: return null
-        return chapters?.ordered?.getOrNull(idx)
+        resumeAt?.let { at -> chapterNameAt(at)?.let { return it } }
+        return chapters?.ordered?.getOrNull(currentChapterIdx)
     }
 
     /* ≡ : the full chapter list. The right-edge swipe still opens the
@@ -2415,7 +2292,7 @@ class ReaderActivity : AppCompatActivity() {
        TTS is speaking. */
     private fun openChapterList() {
         if (asDocument()) return
-        val dir = intent.getStringExtra("dir") ?: return
+        val dir = dir ?: return
         /* Persist first so a later return to this page (and Continue)
            agrees with the chapter we are about to point at. */
         resumeAt?.let { saveTtsPos(it) }
@@ -2424,7 +2301,7 @@ class ReaderActivity : AppCompatActivity() {
             android.content.Intent(this, ChapterListActivity::class.java)
                 .putExtra("dir", dir)
                 .putExtra("title", intent.getStringExtra("title"))
-                .putExtra("slug", intent.getStringExtra("slug"))
+                .putExtra("slug", slug)
                 .apply { focusChapterName()?.let { putExtra("current", it) } }
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
         )
@@ -2499,12 +2376,12 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun requestChapterImage(gen: TextView, card: android.view.View) =
-        chapterImageCall(gen, card) { folder, dir, slug, chapter ->
+        chapterImageCall(gen, card) { dir, slug, chapter ->
             ChapterImages.request(this, folder, dir, slug, chapter)
         }
 
     private fun pollChapterImage(gen: TextView, card: android.view.View) =
-        chapterImageCall(gen, card) { folder, dir, slug, chapter ->
+        chapterImageCall(gen, card) { dir, slug, chapter ->
             ChapterImages.poll(this, folder, dir, slug, chapter)
         }
 
@@ -2513,20 +2390,17 @@ class ReaderActivity : AppCompatActivity() {
     private fun chapterImageCall(
         gen: TextView,
         card: android.view.View,
-        call: (folder: String, dir: String, slug: String, chapter: String) -> Result<Boolean>,
+        call: (dir: String, slug: String, chapter: String) -> Result<Boolean>,
     ) {
-        val folder = prefs.getString("tree", null)
-        val dir = intent.getStringExtra("dir")
-        val slug = intent.getStringExtra("slug")
+        val dir = dir
+        val slug = slug
         val chapter = currentChapterFile()
-        if (folder.isNullOrEmpty() || dir.isNullOrEmpty() || slug.isNullOrEmpty() || chapter == null) {
-            return
-        }
+        if (dir.isNullOrEmpty() || slug.isNullOrEmpty() || chapter == null) return
         setGenerateEnabled(gen, false)
         lifecycleScope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 ReadPictures.asked(this@ReaderActivity, slug, chapter)
-                call(folder, dir, slug, chapter)
+                call(dir, slug, chapter)
             }
             if (outcome.getOrNull() == true && !asDocument()) showArrivedPicture()
             bindImageAction(gen, card)
@@ -2547,9 +2421,8 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun bindImageAction(gen: TextView, card: android.view.View) {
-        val folder = prefs.getString("tree", "") ?: ""
-        val dir = intent.getStringExtra("dir") ?: ""
-        val slug = intent.getStringExtra("slug") ?: ""
+        val dir = dir.orEmpty()
+        val slug = slug.orEmpty()
         val chapter = currentChapterFile() ?: ""
         val action = ChapterImages.imageAction(this, folder, dir, slug, chapter)
         if (action == ChapterImages.ImageAction.HIDE) {
@@ -2582,13 +2455,11 @@ class ReaderActivity : AppCompatActivity() {
             },
             toggleLanguage = { toggleLanguage() },
             bindImage = if (asDocument()) null else { gen, card -> bindImageAction(gen, card) },
-            sleepChanged = { if (speaking) scheduleSleepTimer() },
-            shakeChanged = { if (speaking) { stopShakeDetection(); startShakeDetection() } },
         )
-        val dir = intent.getStringExtra("dir") ?: ""
+        val dir = dir.orEmpty()
         SettingsPage.open(
             this,
-            slug = if (asDocument()) null else intent.getStringExtra("slug"),
+            slug = if (asDocument()) null else slug,
             dirName = dir,
             title = intent.getStringExtra("title") ?: dir,
             reader = link,
@@ -2625,91 +2496,60 @@ class ReaderActivity : AppCompatActivity() {
            The language is named once in the header, not on every row. */
         var lang = profileLang()
         val heading = TextView(ctx).apply {
-            text = "TTS — " + Voices.ownNameOf(lang)
             textSize = 15f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             setTextColor(getColor(R.color.fg))
             setPadding(0, 0, 0, dp(4))
         }
         root.addView(heading)
-        fun retitle() {
-            heading.text = "TTS — " + Voices.ownNameOf(lang)
-        }
-        val langSpinner = if (asDocument()) null else android.widget.Spinner(ctx).also { spin ->
+        val langSpinner = android.widget.Spinner(ctx)
+        if (!asDocument()) {
             root.addView(label("Language"))
-            spin.adapter = android.widget.ArrayAdapter(
+            langSpinner.adapter = android.widget.ArrayAdapter(
                 ctx, android.R.layout.simple_spinner_dropdown_item,
                 Voices.PICKER,
             )
-            spin.setSelection(Voices.pickerPosition(novelTtsLang))
-            root.addView(spin)
+            langSpinner.setSelection(Voices.pickerPosition(novelTtsLang))
+            root.addView(langSpinner)
         }
 
         root.addView(label("Voice"))
-        /* nothing for this language → show everything rather than nothing,
-           and say so underneath rather than leave the mismatch unexplained */
-        fun voiceList(): List<android.speech.tts.Voice> = voicesFor(lang).ifEmpty { offerableVoices() }
-        var voices = voiceList()
+        var voices = emptyList<android.speech.tts.Voice>()
         val spinner = android.widget.Spinner(ctx)
-        /* Only a real tap on the spinner may overwrite the saved voice. A
-           programmatic (re)fill selects "Default" whenever voices haven't
-           loaded yet — without this guard that fill fires onItemSelected and
-           WIPES ttsVoice:$lang, so the pick could never be recovered. */
-        var userPicked = false
-        @Suppress("ClickableViewAccessibility")
-        spinner.setOnTouchListener { _, _ -> userPicked = true; false }
-        fun fillSpinner() {
+        val note = label("")
+        root.addView(spinner)
+        root.addView(note)
+        /* what the sheet says about `lang`: when it opens, when another is
+           picked, and when the voices arrive */
+        fun showLang() {
+            heading.text = "TTS — " + Voices.ownNameOf(lang)
+            /* nothing for this language → show everything rather than nothing,
+               and say so underneath rather than leave the mismatch unexplained */
+            val own = voicesFor(lang)
+            voices = own.ifEmpty { offerableVoices() }
+            val unexplained = own.isEmpty() && voices.isNotEmpty()
+            note.visibility = if (unexplained) android.view.View.VISIBLE else android.view.View.GONE
+            if (unexplained) note.text = noVoiceNote(lang)
             spinner.adapter = android.widget.ArrayAdapter(
                 ctx, android.R.layout.simple_spinner_dropdown_item,
                 listOf("Default") + voices.map { Voices.label(it.locale?.toString().orEmpty(), it.name.orEmpty()) },
             )
-            val savedVoice = prefs.getString("ttsVoice:$lang", null)
-            val savedIdx = voices.indexOfFirst { it.name == savedVoice }
-            spinner.setSelection(if (savedIdx >= 0) savedIdx + 1 else 0)
+            val savedVoice = prefs.getString(ttsVoiceKey(lang), null)
+            spinner.setSelection(voices.indexOfFirst { it.name == savedVoice } + 1)
         }
-        fillSpinner()
-        langSpinner?.let { spin ->
-            var langPicked = false
-            @Suppress("ClickableViewAccessibility")
-            spin.setOnTouchListener { _, _ -> langPicked = true; false }
-            spin.onItemSelectedListener =
-                object : android.widget.AdapterView.OnItemSelectedListener {
-                    override fun onItemSelected(
-                        parent: android.widget.AdapterView<*>?,
-                        view: android.view.View?,
-                        pos: Int,
-                        id: Long,
-                    ) {
-                        if (!langPicked) return
-                        langPicked = false
-                        persistTtsLang(Voices.pickerLang(pos))
-                        curTtsLang = ""
-                        lang = profileLang()
-                        retitle()
-                        applyTtsConfig(lang)
-                        voices = voiceList()
-                        fillSpinner()
-                    }
-                    override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
-                }
+        showLang()
+        onPicked(spinner) { pos ->
+            if (pos == 0) prefs.edit().remove(ttsVoiceKey(lang)).apply()
+            else prefs.edit().putString(ttsVoiceKey(lang), voices[pos - 1].name).apply()
+            applyTtsConfig(lang)
         }
-        spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(
-                parent: android.widget.AdapterView<*>?,
-                view: android.view.View?,
-                pos: Int,
-                id: Long,
-            ) {
-                if (!userPicked) return   // ignore programmatic fills
-                userPicked = false
-                if (pos == 0) prefs.edit().remove("ttsVoice:$lang").apply()
-                else prefs.edit().putString("ttsVoice:$lang", voices[pos - 1].name).apply()
-                applyTtsConfig(lang)
-            }
-            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        onPicked(langSpinner) { pos ->
+            persistTtsLang(Voices.pickerLang(pos))
+            curTtsLang = ""
+            lang = profileLang()
+            showLang()
+            applyTtsConfig(lang)
         }
-        root.addView(spinner)
-        if (voices.isNotEmpty() && voicesFor(lang).isEmpty()) root.addView(label(noVoiceNote(lang)))
         if (voices.isEmpty()) {
             /* Engine dropped, still connecting, or genuinely broken (e.g. a
                crashed Google TTS). Keep polling while the sheet is open,
@@ -2743,9 +2583,7 @@ class ReaderActivity : AppCompatActivity() {
                    reset: drop our connection and launch the engine's
                    own voice-data (re)install flow; the poll loop
                    rebinds when we come back */
-                try { tts?.shutdown() } catch (e: Exception) {}
-                tts = null
-                ttsReady = false
+                dropEngine()
                 updatePlayBtn()
                 try {
                     startActivity(
@@ -2771,9 +2609,8 @@ class ReaderActivity : AppCompatActivity() {
             var tick = 0
             fun refresh() {
                 if (!sheet.isShowing) return
-                voices = voiceList()
-                if (voices.isNotEmpty()) {
-                    fillSpinner()
+                if (hasOfferableVoices()) {
+                    showLang()
                     applyTtsConfig(lang)   // voices arrived → apply the saved voice now
                     diag.text = ""
                     updatePlayBtn()
@@ -2842,15 +2679,37 @@ class ReaderActivity : AppCompatActivity() {
             row.addView(valueTv)
             root.addView(row)
         }
-        sliderRow("Rate", { prefs.getFloat("ttsRate:$lang", 1f) }) {
-            prefs.edit().putFloat("ttsRate:$lang", it).apply()
+        sliderRow("Rate", { prefs.getFloat(ttsRateKey(lang), 1f) }) {
+            prefs.edit().putFloat(ttsRateKey(lang), it).apply()
         }
-        sliderRow("Pitch", { prefs.getFloat("ttsPitch:$lang", 1f) }) {
-            prefs.edit().putFloat("ttsPitch:$lang", it).apply()
+        sliderRow("Pitch", { prefs.getFloat(ttsPitchKey(lang), 1f) }) {
+            prefs.edit().putFloat(ttsPitchKey(lang), it).apply()
         }
 
         sheet.setContentView(root)
         sheet.show()
+    }
+
+    /* Only a real tap on the spinner counts. Filling it selects a row too, and
+       "Default" whenever voices haven't loaded yet: taken for a choice, that
+       WIPED the saved voice, and the pick could never be recovered. */
+    @Suppress("ClickableViewAccessibility")
+    private fun onPicked(spinner: android.widget.Spinner, then: (Int) -> Unit) {
+        var touched = false
+        spinner.setOnTouchListener { _, _ -> touched = true; false }
+        spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(
+                parent: android.widget.AdapterView<*>?,
+                view: android.view.View?,
+                pos: Int,
+                id: Long,
+            ) {
+                if (!touched) return
+                touched = false
+                then(pos)
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -2885,8 +2744,14 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun adjustFont(delta: Float) {
-        fontSp = ReadingSettingsPanel.stepFont(fontSp, delta)
-        prefs.edit().putFloat(ReadingSettingsPanel.FONT_KEY, fontSp).apply()
+        val sp = ReadingSettingsPanel.stepFont(fontSp, delta)
+        prefs.edit().putFloat(ReadingSettingsPanel.FONT_KEY, sp).apply()
+        showFont(sp)
+    }
+
+    private fun showFont(sp: Float) {
+        if (sp == fontSp) return
+        fontSp = sp
         /* no width change to wait for here: the rows' new size asks for a
            layout, and the place is restored once that pass has run */
         keepPlace(relaidOut = { !list.isLayoutRequested }) {
@@ -2907,19 +2772,18 @@ class ReaderActivity : AppCompatActivity() {
        leaving the reader unable to save its place for the rest of the
        session. Either heading identifies the chapter. */
     private suspend fun headingsIn(ch: ChapterListActivity.Companion.Chapters, i: Int): List<String> {
-        if (i < 0 || i >= ch.ordered.size) return emptyList()
-        val name = ch.ordered[i]
+        val name = ch.ordered.getOrNull(i) ?: return emptyList()
         val refs = listOfNotNull(ch.source[name], ch.translated[name])
         if (refs.isEmpty()) return emptyList()
         return withContext(Dispatchers.IO) {
-            refs.mapNotNull { ref ->
-                try {
-                    if (Zips.isGzRef(ref)) Zips.readGz(contentResolver, treeUri!!, Zips.gzDocId(ref))
-                    else Saf.readText(contentResolver, treeUri!!, ref)
-                } catch (e: Exception) { null }
-            }.mapNotNull { it.lineSequence().firstOrNull()?.trim()?.ifEmpty { null } }
+            refs.mapNotNull { readRef(it)?.let(::headingOf)?.ifEmpty { null } }
         }
     }
+
+    /* a chapter file's text, or null when it cannot be read */
+    private fun readRef(ref: String): String? =
+        if (Zips.isGzRef(ref)) Zips.readGz(contentResolver, treeUri, Zips.gzDocId(ref))
+        else Saf.readText(contentResolver, treeUri, ref)
 
     private fun savedHideForeign() =
         prefs.getBoolean(ForeignLetters.HIDE_KEY, ForeignLetters.HIDE_DEFAULT)
@@ -2935,25 +2799,28 @@ class ReaderActivity : AppCompatActivity() {
             return
         }
         if (loadedChapters.isEmpty()) return
-        if (DownloadEngine.renameEpochOf(intent.getStringExtra("slug") ?: "") != chaptersEpoch) return
+        if (listingMoved()) return
         val (idx, para) = currentPosition() ?: return
         if (speaking) pendingSpeakAfterOpen = true
         openAt(idx, para)
     }
 
-    private suspend fun readAt(i: Int): CharSequence? {
+    private suspend fun readAt(i: Int): LoadedChapter? {
         val ch = chapters ?: return null
-        if (i < 0 || i >= ch.ordered.size) return null
-        val name = ch.ordered[i]
-        val ref = (if (english) ch.translated[name] ?: ch.source[name] else ch.source[name])
-            ?: return null
-        return withContext(Dispatchers.IO) {
-            val raw = when {
-                Zips.isGzRef(ref) -> Zips.readGz(contentResolver, treeUri!!, Zips.gzDocId(ref))
-                else -> Saf.readText(contentResolver, treeUri!!, ref)
-            } ?: return@withContext null
-            LeftOut.dim(decorateChapter(name, raw), hideForeign, getColor(R.color.left_out))
+        val name = ch.ordered.getOrNull(i) ?: return null
+        val ref = if (english) ch.translated[name] ?: ch.source[name] else ch.source[name]
+        val body = withContext(Dispatchers.IO) {
+            ref?.let { readRef(it) }?.let {
+                LeftOut.dim(decorateChapter(name, it), hideForeign, getColor(R.color.left_out))
+            }
         }
+        /* Otherwise a hole in the window is invisible: it runs straight from
+           one chapter into the one after next, with nothing to show for it. */
+        if (body == null) {
+            DownloadService.appendLog("could not read $name — skipped in the reader")
+            return null
+        }
+        return loadedOf(i, body)
     }
 
     private fun textOffsetAt(tv: TextView, e: android.view.MotionEvent): Int? {
@@ -2976,9 +2843,8 @@ class ReaderActivity : AppCompatActivity() {
        still only shows the picture that belongs to this chapter. */
     private fun showChapterPicture(auto: Boolean) {
         if (asDocument()) return
-        val folder = prefs.getString("tree", null) ?: return
-        val dir = intent.getStringExtra("dir") ?: return
-        val slug = intent.getStringExtra("slug") ?: return
+        val dir = dir ?: return
+        val slug = slug ?: return
         val chapter = currentChapterFile() ?: return
         if (auto) {
             if (currentLoadedChapter()?.hasImage != true) return
@@ -2993,7 +2859,7 @@ class ReaderActivity : AppCompatActivity() {
             }
             return
         }
-        openChapterPictureList(folder, dir, slug, chapter)
+        openChapterPictureList(dir, slug, chapter)
     }
 
     private fun maybeAutoShowPicture() {
@@ -3010,20 +2876,14 @@ class ReaderActivity : AppCompatActivity() {
        gallery the chapter-list grid uses, so pinch and swipe have a
        surface to work on. */
     private fun openChapterPictureAt(row: Int) {
-        val folder = prefs.getString("tree", null) ?: return
-        val dir = intent.getStringExtra("dir") ?: return
-        val slug = intent.getStringExtra("slug") ?: return
+        val dir = dir ?: return
+        val slug = slug ?: return
         val lc = loadedChapters.getOrNull(row) ?: return
         val chapter = chapters?.ordered?.getOrNull(lc.idx) ?: return
-        openChapterPictureList(folder, dir, slug, chapter)
+        openChapterPictureList(dir, slug, chapter)
     }
 
-    private fun openChapterPictureList(
-        folder: String,
-        dir: String,
-        slug: String,
-        chapter: String,
-    ) {
+    private fun openChapterPictureList(dir: String, slug: String, chapter: String) {
         lifecycleScope.launch {
             val items = withContext(Dispatchers.IO) {
                 ChapterImages.listSavedForGallery(this@ReaderActivity, folder, dir, slug)
@@ -3047,16 +2907,14 @@ class ReaderActivity : AppCompatActivity() {
        when reading aloud. A chapter can have more than one. */
     private fun decorateChapter(chapter: String, raw: String): CharSequence {
         if (asDocument()) return raw
-        val folder = prefs.getString("tree", null) ?: return raw
-        val dir = intent.getStringExtra("dir") ?: return raw
-        val slug = intent.getStringExtra("slug") ?: ""
+        val dir = dir ?: return raw
+        val slug = slug.orEmpty()
         val pics = ChapterImages.linkedPictures(this, folder, slug, chapter)
         if (pics.isEmpty()) return raw
         val maxW = (list.width - dp(36))
             .let { if (it > 0) it else resources.displayMetrics.widthPixels - dp(36) }
         val pad = dp(10)
-        val tree = Uri.parse(folder)
-        val rootId = Saf.rootId(tree)
+        val rootId = Saf.rootId(treeUri)
         val nl = raw.indexOf('\n')
         val head = if (nl >= 0) raw.substring(0, nl + 1) else raw + "\n"
         val rest = if (nl >= 0) raw.substring(nl + 1) else ""
@@ -3064,7 +2922,7 @@ class ReaderActivity : AppCompatActivity() {
         var drew = false
         for (pic in pics) {
             val uri = DocumentsContract.buildDocumentUriUsingTree(
-                tree, ChapterImages.resolveImageDocId(rootId, dir, pic.image),
+                treeUri, ChapterImages.resolveImageDocId(rootId, dir, pic.image),
             )
             val bmp = ChapterImages.thumb(this, uri, (maxW - pad * 2).coerceAtLeast(1))
             if (bmp == null) {
@@ -3165,9 +3023,7 @@ class ReaderActivity : AppCompatActivity() {
         /* picking the chapter TTS is already reading → keep reading (nothing new
            to load); just bring the spoken line back into view */
         if (speaking) {
-            val cursor = resumeAt ?: speakAt
-            val reading = loadedChapters.getOrNull(cursor.row)?.idx
-            if (reading == pos) {
+            if (spokenChapter()?.idx == pos) {
                 scrollToSpoken(cursor)
                 return
             }
@@ -3243,10 +3099,11 @@ class ReaderActivity : AppCompatActivity() {
                opened chapter can sit at a negative offset into itself. */
             val last = (p + LOAD_BATCH).coerceAtMost(ch.ordered.size - 1)
             val firstWanted = (p - LOAD_BATCH).coerceAtLeast(0)
-            var targetBodyLen = 0
             for (i in firstWanted..last) {
-                val b = readAt(i)
-                if (b == null) {
+                val lc = readAt(i)
+                if (lc != null) {
+                    next.add(lc)
+                } else if (i == p) {
                     /* The chapter is listed but its file won't read — a
                        download killed mid-write leaves a truncated .gz that
                        still has a name. Skipping it silently meant the header
@@ -3257,26 +3114,14 @@ class ReaderActivity : AppCompatActivity() {
                        paragraph. Say so, and stop recording a place we never
                        reached — the same treatment as a chapter that is gone
                        outright, cleared as soon as one is picked. */
-                    if (i == p) {
-                        spotLost = true
-                        android.widget.Toast.makeText(
-                            this@ReaderActivity,
-                            "That chapter can't be read — it may not have finished downloading. " +
-                                "Re-download the novel, or pick another chapter.",
-                            android.widget.Toast.LENGTH_LONG,
-                        ).show()
-                    }
-                    /* A hole in the window is otherwise invisible — the list
-                       simply runs from one chapter into the one after next.
-                       The log is where the download's own troubles are already
-                       reported, and costs nothing to write. */
-                    DownloadService.appendLog(
-                        "could not read ${ch.ordered.getOrNull(i)} — skipped in the reader",
-                    )
-                    continue
+                    spotLost = true
+                    android.widget.Toast.makeText(
+                        this@ReaderActivity,
+                        "That chapter can't be read — it may not have finished downloading. " +
+                            "Re-download the novel, or pick another chapter.",
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
                 }
-                next.add(loadedOf(i, b))
-                if (i == p) targetBodyLen = b.length
             }
             loadedChapters.clear()
             loadedChapters.addAll(next)
@@ -3288,17 +3133,13 @@ class ReaderActivity : AppCompatActivity() {
             readerAdapter.notifyDataSetChanged()
             clearTextSelection()
             currentChapterIdx = p
-            titleBar.text = loadedChapters.firstOrNull { it.idx == p }?.title ?: ""
+            val opened = currentLoadedChapter()
+            titleBar.text = opened?.let { headingFor(it) }.orEmpty()
             saveLastChapter(p)
 
             val row = ReaderPlace.landingRow(loadedChapters.map { it.idx }, p)
             val targetOff =
-                if (targetPara > 0 && targetBodyLen > 0) {
-                    val opened = loadedChapters.getOrNull(row)
-                    opened?.offsetOf(targetPara, anchor) ?: 0
-                } else {
-                    0
-                }
+                if (targetPara > 0) opened?.offsetOf(targetPara, anchor) ?: 0 else 0
             val target = ReaderPlace(row, targetOff)
             list.post {
                 placeAt(target, fifth = targetPara > 0) {
@@ -3316,7 +3157,7 @@ class ReaderActivity : AppCompatActivity() {
                         pendingSpeakAfterOpen = false
                         /* TTS extends its own runway from here (speakNext) */
                         startTtsFrom(target)
-                    } else if (saveTts && !spotLost && targetBodyLen > 0) {
+                    } else if (saveTts && !spotLost && opened != null) {
                         markPausedSkip(target)
                         if (play) playButtonAction()
                     }
@@ -3529,35 +3370,35 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun relistForNewChapters(force: Boolean = false, onDone: () -> Unit): Boolean {
         val old = chapters ?: return false
-        if (relisting || loading) return false
+        /* a document is one file: the others beside it are not its next
+           chapters, even when they are named like chapters */
+        if (relisting || loading || asDocument()) return false
         /* `force` skips the shared window, for the TTS caller only: it treats
            a refusal as the end of the novel and stops, so the poll chain's
            30s stamps were reading as "nothing more" on ~9 of 10 Play
            presses — one sentence, then silence. TTS cannot storm: a negative
            answer stops it, and `relisting` still serializes the walks. */
         if (!force && android.os.SystemClock.elapsedRealtime() - lastRelistAt < RELIST_MS) return false
-        val slug = intent.getStringExtra("slug") ?: return false
-        val dir = intent.getStringExtra("dir") ?: return false
-        val tree = treeUri ?: return false
-        val folderKey = prefs.getString("tree", null) ?: return false
+        val slug = slug ?: return false
+        val dir = dir ?: return false
         /* A rename has already moved this listing under us: which chapter any
            of our indices names is exactly what is in doubt, so growing the
            buffer from either listing would be a guess. Let the resync put the
            indices back over their own text first. */
-        if (DownloadEngine.renameEpochOf(slug) != chaptersEpoch) {
+        if (listingMoved()) {
             askResync()
             return false
         }
         relisting = true
         lastRelistAt = android.os.SystemClock.elapsedRealtime()
         lifecycleScope.launch {
-            val fresh = listChapters(folderKey, tree, dir, slug)
+            val fresh = listChapters(dir, slug)
             relisting = false
             /* Still the same listing we measured against, still nothing
                loading, and strictly longer with our whole listing as its
                prefix — otherwise leave everything exactly as it was. */
             if (fresh != null && chapters === old && !loading &&
-                DownloadEngine.renameEpochOf(slug) == chaptersEpoch &&
+                !listingMoved() &&
                 fresh.ordered.size > old.ordered.size &&
                 old.ordered.indices.all { fresh.ordered[it] == old.ordered[it] }
             ) {
@@ -3588,7 +3429,7 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun armShortPageRelist(n: Int) {
         if (isDestroyed) return
-        fun busy() = DownloadService.isBusy(Ownership.normKey(intent.getStringExtra("slug") ?: ""))
+        fun busy() = DownloadService.isBusy(Ownership.normKey(slug.orEmpty()))
         fun rearm() {
             if (!busy()) { relistTick = null; return }
             relistTick?.let { list.removeCallbacks(it) }
@@ -3614,7 +3455,7 @@ class ReaderActivity : AppCompatActivity() {
            headings inside the files — and drop this append. Reading stops the
            way the end of the book stops it: silence that can be restarted,
            rather than a chapter nobody asked for. */
-        if (DownloadEngine.renameEpochOf(intent.getStringExtra("slug") ?: "") != chaptersEpoch) {
+        if (listingMoved()) {
             askResync()
             /* nothing is going to arrive for TTS to continue into */
             pendingSpeakContinue = false
@@ -3628,18 +3469,8 @@ class ReaderActivity : AppCompatActivity() {
             val newOnes = ArrayList<LoadedChapter>()
             var added = 0
             while (added < n && nextIdx < ch.ordered.size) {
-                val idx = nextIdx
-                val body = readAt(idx)
-                if (body != null) {
-                    newOnes.add(loadedOf(idx, body))
-                } else {
-                    /* the window runs straight from one chapter into the one
-                       after next with nothing to show for it — say so */
-                    DownloadService.appendLog(
-                        "could not read ${ch.ordered.getOrNull(idx)} — skipped in the reader",
-                    )
-                }
-                nextIdx = idx + 1
+                readAt(nextIdx)?.let { newOnes.add(it) }
+                nextIdx++
                 added++
             }
             if (newOnes.isNotEmpty()) {
@@ -3692,7 +3523,7 @@ class ReaderActivity : AppCompatActivity() {
         /* same stale-index hazard the append gate blocks: after a rename,
            firstIdx - 1 names the neighbour's text. Not spoken (prepends are
            !speaking-only), but wrong text on screen is still wrong text. */
-        if (DownloadEngine.renameEpochOf(intent.getStringExtra("slug") ?: "") != chaptersEpoch) {
+        if (listingMoved()) {
             askResync()
             return
         }
@@ -3700,22 +3531,13 @@ class ReaderActivity : AppCompatActivity() {
         loading = true
         lifecycleScope.launch {
             /* gather the chapters directly above, kept in ascending order */
-            val bodies = ArrayList<Pair<Int, CharSequence>>()
+            val above = ArrayList<LoadedChapter>()
             var idx = firstIdx - 1
-            while (idx >= 0 && bodies.size < n) {
-                val b = readAt(idx)
-                if (b == null) {
-                    /* stops the prepend here, leaving a hole above with
-                       nothing on screen to explain it */
-                    DownloadService.appendLog(
-                        "could not read ${ch.ordered.getOrNull(idx)} — skipped in the reader",
-                    )
-                    break
-                }
-                bodies.add(0, Pair(idx, b))
+            while (idx >= 0 && above.size < n) {
+                above.add(0, readAt(idx) ?: break)
                 idx--
             }
-            if (bodies.isEmpty()) {
+            if (above.isEmpty()) {
                 /* chapter above unreadable (not downloaded) — skip past it */
                 firstIdx = (firstIdx - 1).coerceAtLeast(0)
                 loading = false
@@ -3725,11 +3547,9 @@ class ReaderActivity : AppCompatActivity() {
             val visHolder = list.findViewHolderForAdapterPosition(visible)
             val anchor = KeepVisible.Anchor(visible, visHolder?.itemView?.top ?: 0)
             clearTextSelection()
-            val newLoaded = ArrayList<LoadedChapter>(bodies.size)
-            for ((chapterIdx, body) in bodies) newLoaded.add(loadedOf(chapterIdx, body))
-            loadedChapters.addAll(0, newLoaded)
-            firstIdx = bodies.first().first
-            val inserted = newLoaded.size
+            loadedChapters.addAll(0, above)
+            firstIdx = above.first().idx
+            val inserted = above.size
             speakAt = speakAt.afterInsert(0, inserted)
             resumeAt = resumeAt?.afterInsert(0, inserted)
             if (curSentRow >= 0) curSentRow += inserted
