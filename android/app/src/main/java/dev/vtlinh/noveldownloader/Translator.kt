@@ -217,6 +217,18 @@ class Translator(
         }
     }
 
+    /* Submit a batch and return its id, for the caller to record at once.
+
+       Not retried on a dropped connection. Creating a batch is not idempotent
+       and the API offers no idempotency key, so a response lost after the
+       server accepted it would be re-sent as a SECOND paid batch that nothing
+       ever polls. One orphan is bad; three is worse. */
+    private suspend fun createBatch(requests: JSONArray, isStopped: () -> Boolean): String = try {
+        creating = true
+        val body = JSONObject().put("requests", requests)
+        JSONObject(call("POST", "/v1/messages/batches", body, isStopped, retryOnDrop = false)).getString("id")
+    } finally { creating = false }
+
     /* ---- Message Batches ----
        Submit a batch, record it for recovery, poll until it ends, then fetch
        results keyed by custom_id. On Stop the batch is canceled server-side and
@@ -229,21 +241,10 @@ class Translator(
         files: List<String>,
         urls: List<String>,
         isStopped: () -> Boolean,
-        wantTitle: String? = null,
     ): BatchRun {
         if (isStopped()) throw StoppedException()
-        /* Not retried on a dropped connection. Creating a batch is not
-           idempotent and the API offers no idempotency key, so a response lost
-           after the server accepted it would be re-sent as a SECOND paid batch
-           that nothing ever polls. One orphan is bad; three is worse. */
-        val submitted = JSONObject(
-            try {
-                creating = true
-                call("POST", "/v1/messages/batches", JSONObject().put("requests", requests), isStopped, retryOnDrop = false)
-            } finally { creating = false },
-        )
-        val id = submitted.getString("id")
-        store.addPending(folder, slug, id, files, urls, System.currentTimeMillis(), wantTitle)
+        val id = createBatch(requests, isStopped)
+        store.addPending(folder, slug, id, files, urls, System.currentTimeMillis())
         log("[$label] batch submitted (${requests.length()} request(s)); polling…")
 
         var cancelSent = false
@@ -379,6 +380,43 @@ class Translator(
             }
             true
         } catch (e: Exception) { false }
+    }
+
+    private enum class Filed { SAVED, SKIPPED, MISNUMBERED, WRITE_FAILED }
+
+    /* Save one chapter of a reply under `name`, for a batch just collected and
+       for one recovered alike: a mapping refused by the first must not be
+       written by the second one run later.
+
+       `n` is a bare index into what we submitted, and the prompt has to tell
+       the model three times not to answer with the chapter number printed in
+       the heading. When it does anyway, every entry lands one or more slots
+       out — each chapter's English written under a neighbour's filename, which
+       the reader joins by name alone and the translator never re-sends because
+       the name exists. Both halves carry the chapter's number in their first
+       line; if they disagree, the mapping is not to be trusted. */
+    private inline fun fileReply(
+        tdir: DocumentFile,
+        folder: String,
+        slug: String,
+        name: String,
+        text: String,
+        done: HashSet<String>,
+        label: String,
+        sourceNumber: () -> Int?,
+    ): Filed {
+        if (text.isBlank() || name in done) return Filed.SKIPPED
+        val want = sourceNumber()
+        val got = headingNumber(text)
+        if (want != null && got != null && want != got) {
+            log("! $label: the reply for $name is chapter $got, not $want — not saved")
+            return Filed.MISNUMBERED
+        }
+        if (!writeTranslated(tdir, name, text)) return Filed.WRITE_FAILED
+        done.add(name)
+        log("saved  translated/$name ($label)")
+        try { store.forgetDiskBytes(folder, slug) } catch (e: Exception) {}
+        return Filed.SAVED
     }
 
     /* Split chapters into sequential bundles whose combined output estimate
@@ -558,13 +596,7 @@ class Translator(
                     ),
                 )
             val reqs = JSONArray().put(JSONObject().put("custom_id", "title").put("params", params))
-            val submitted = JSONObject(
-                try {
-                    creating = true
-                    call("POST", "/v1/messages/batches", JSONObject().put("requests", reqs), isStopped, retryOnDrop = false)
-                } finally { creating = false },
-            )
-            val id = submitted.getString("id")
+            val id = createBatch(reqs, isStopped)
             store.addPending(folder, slug, id, emptyList(), emptyList(), now, vietTitle)
             log("[title] batch submitted; translating title…")
             val eng = collectTitle(id, isStopped)
@@ -628,18 +660,7 @@ class Translator(
         val inFlight = try {
             val nowNamed = store.urlMap(folder, slug)
             store.pendingFor(folder, slug, System.currentTimeMillis()).flatMap { rec ->
-                /* by page where we have it: a record naming "Chapter 5.txt"
-                   from before a shift would otherwise hold back whichever
-                   chapter sits at 5 today and leave the real one unsent */
-                rec.files.mapIndexed { i, fn ->
-                    val u = rec.urls.getOrNull(i)?.takeIf { it.isNotEmpty() }
-                    /* Same rule as recovery: a recorded page that no longer
-                       resolves must not fall back to the submitted name. It
-                       held back whichever chapter sits at that number today
-                       while the one really inside the batch went unguarded —
-                       and was submitted, and paid for, a second time. */
-                    if (u != null) nowNamed[u] else fn
-                }.filterNotNull()
+                (0 until rec.size).mapNotNull { rec.nameNow(it, nowNamed) }
             }.toHashSet()
         } catch (e: Exception) { hashSetOf<String>() }
         if (inFlight.isNotEmpty()) {
@@ -686,6 +707,7 @@ class Translator(
                    never contained. Only the first is worth keeping the batch
                    record for, and the two were counted as one thing. */
                 var writeFailed = 0
+                val refused = HashSet<String>()   // in the reply, but not saved
                 status("Translating bundle $bundleNo (${bundle.size} chapter(s))…")
 
                 val run = runBatch(
@@ -735,35 +757,16 @@ class Translator(
                         val n = o.optInt("n", -1)
                         val text = o.optString("text")
                         val ch = bundle.getOrNull(n - 1)
-                        if (ch == null || text.isBlank() || done.contains(ch.first)) continue
-                        /* `n` is a bare index into what we submitted, and the
-                           prompt has to tell the model three times not to
-                           answer with the chapter number printed in the
-                           heading. When it does anyway, every entry lands one
-                           or more slots out — each chapter's English written
-                           under a neighbour's filename, which the reader joins
-                           by name alone and the translator never re-sends
-                           because the name exists. Both halves carry the
-                           chapter's number in their first line; if they
-                           disagree, this mapping is not to be trusted. */
-                        val srcNum = Extractor.parseHeading(
-                            ch.second.lineSequence().firstOrNull().orEmpty(),
-                        ).first
-                        val outNum = Extractor.parseHeading(
-                            text.lineSequence().firstOrNull().orEmpty(),
-                        ).first
-                        if (srcNum != null && outNum != null && srcNum != outNum) {
-                            failed++
-                            log("! bundle $bundleNo: reply $n is chapter $outNum, not $srcNum — not saved")
-                            continue
-                        }
-                        if (writeTranslated(tdir, ch.first, text)) {
-                            done.add(ch.first); saved++
-                            log("saved  translated/${ch.first}")
-                            try { store.forgetDiskBytes(folder, slug) } catch (e: Exception) {}
-                        } else {
-                            failed++
-                            writeFailed++
+                        if (ch == null) continue
+                        when (
+                            fileReply(tdir, folder, slug, ch.first, text, done, "bundle $bundleNo") {
+                                headingNumber(ch.second)
+                            }
+                        ) {
+                            Filed.SAVED -> saved++
+                            Filed.MISNUMBERED -> refused.add(ch.first)
+                            Filed.WRITE_FAILED -> { writeFailed++; refused.add(ch.first) }
+                            Filed.SKIPPED -> {}
                         }
                     }
                 }
@@ -772,9 +775,10 @@ class Translator(
                    Counting only what came back reported "N ok, 0 failed" on a
                    short bundle and talked the user out of the re-run that
                    would have fixed it. Reconcile against what we submitted. */
-                val missing = bundle.count { it.first !in done }
+                val unsaved = bundle.map { it.first }.filter { it !in done }
+                failed += unsaved.size
+                val missing = unsaved.count { it !in refused }
                 if (missing > 0) {
-                    failed += missing
                     log("! bundle $bundleNo: $missing chapter(s) missing from the reply — left for a re-run")
                 }
                 /* written — now the record can go. Anything short of this and
@@ -881,52 +885,17 @@ class Translator(
                                 val o = chapters.optJSONObject(i) ?: continue
                                 val idx = o.optInt("n", -1) - 1
                                 val text = o.optString("text")
-                                /* the page is the identity; the recorded name
-                                   is only a fallback for rows written before
-                                   pages were kept */
-                                val url = rec.urls.getOrNull(idx)?.takeIf { it.isNotEmpty() }
-                                /* A page we recorded but can no longer place
-                                   is a chapter whose row has since gone — the
-                                   site dropped it and the dedupe removed it.
-                                   Falling back to the submitted FILENAME then
-                                   wrote this chapter's English into whatever
-                                   now sits at that number, and the reader
-                                   joins by filename alone, so it showed the
-                                   wrong text for good. The name is only a
-                                   fallback for records written before pages
-                                   were kept at all. */
-                                val fn = if (url != null) {
-                                    nowNamed[url] ?: continue
-                                } else {
-                                    rec.files.getOrNull(idx) ?: continue
-                                }
-                                if (text.isBlank() || done.contains(fn)) continue
-                                /* The same check the collecting path makes.
-                                   Without it, a reply whose `n` is the number
-                                   printed in the heading rather than its
-                                   position was rejected there, the record was
-                                   kept "for recovery", and recovery then wrote
-                                   exactly that bad mapping one run later —
-                                   each chapter's English under a neighbour's
-                                   name, which nothing afterwards can detect. */
+                                val fn = rec.nameNow(idx, nowNamed) ?: continue
                                 /* From the SOURCE FILE's heading, not from
                                    the filename: a filename is the chapter's
                                    position in the listing, the heading is the
                                    number the site prints, and this app exists
                                    because those two are not the same. */
-                                val srcNum = readHeadingNum(store, folder, slug, fn)
-                                val outNum = Extractor.parseHeading(
-                                    text.lineSequence().firstOrNull().orEmpty(),
-                                ).first
-                                if (srcNum != null && outNum != null && srcNum != outNum) {
-                                    log("! recovered reply $idx is chapter $outNum, not $srcNum — not saved")
-                                    continue
+                                val filed = fileReply(tdir, folder, slug, fn, text, done, "recovered") {
+                                    readHeadingNum(store, folder, slug, fn)
                                 }
-                                if (writeTranslated(tdir, fn, text)) {
-                                    done.add(fn); n++; log("saved  translated/$fn (recovered)")
-                                    try { store.forgetDiskBytes(folder, slug) } catch (e: Exception) {}
-                                }
-                                else recWriteFailed++
+                                if (filed == Filed.SAVED) n++
+                                if (filed == Filed.WRITE_FAILED) recWriteFailed++
                             }
                         }
                         log("Recovered bundle: $n chapter(s)")
@@ -950,10 +919,8 @@ class Translator(
                    chapter that has since gone; it can never be written, so it
                    must not hold the record open. retryLater is bounded, so a
                    record that can never be satisfied still ages out. */
-                val unaccounted = (0 until maxOf(rec.files.size, rec.urls.size)).count { i ->
-                    val url = rec.urls.getOrNull(i)?.takeIf { it.isNotEmpty() }
-                    val fn = if (url != null) nowNamed[url] else rec.files.getOrNull(i)
-                    fn != null && fn !in done
+                val unaccounted = (0 until rec.size).count { i ->
+                    rec.nameNow(i, nowNamed)?.let { it !in done } == true
                 }
                 /* ...and only when something is still RECOVERABLE. A chapter
                    the reply never contained cannot appear on a re-read — the
@@ -1006,8 +973,11 @@ class Translator(
            it sniffs the gzip magic rather than trusting a name. */
         val uri = try { store.get(folder, slug)[fn] } catch (e: Exception) { null } ?: return null
         val text = readText(uri) ?: return null
-        return Extractor.parseHeading(text.lineSequence().firstOrNull().orEmpty()).first
+        return headingNumber(text)
     }
+
+    private fun headingNumber(text: String): Int? =
+        Extractor.parseHeading(text.lineSequence().firstOrNull().orEmpty()).first
 
     private fun retryLater(store: DownloadStore, rec: PendingBatch, why: String?) {
         val tries = store.bumpPendingTries(rec.batchId)

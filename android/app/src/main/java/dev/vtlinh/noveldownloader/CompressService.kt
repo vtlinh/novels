@@ -109,7 +109,7 @@ class CompressService : Service() {
                        just downloaded from an older .gz. The job stays marked
                        active, so it picks up again on the next app start. */
                     if (closing || DownloadService.isBusy()) break
-                    val target = prefs.getBoolean("compressNovels", true)
+                    val target = Compression.enabled(this@CompressService)
                     var changedAny = false
                     /* OUR novels' folders, not every directory in the tree.
                        The tree is whatever folder the user picked, which can
@@ -136,62 +136,41 @@ class CompressService : Service() {
                     } catch (e: Exception) {
                         emptyList()
                     }
-                    val dirs = allDirs.filter {
-                        it.isDir && CompressWalk.includeNovelDir(it.name, owned)
-                    }
+                    /* Novels, then pasted documents: the same setting, their own
+                       folder and their own names. isStoreDir, not isReservedDir:
+                       the latter also matches Android's Documents folder in a
+                       shared tree, and gzipping that deletes the user's own
+                       .txt files. */
+                    val (novels, others) = allDirs.filter { it.isDir }
+                        .partition { CompressWalk.includeNovelDir(it.name, owned) }
+                    val documents = others.filter { Documents.isStoreDir(it.name) }
                     var aborted = false
                     var novelsChanged = false
-                    for (d in dirs) {
+                    for (d in novels + documents) {
                         /* Per folder, not just per pass: a pass is a walk of
                            the whole library over SAF, so a download starting
                            part-way through wasn't stood aside for at all. */
                         if (closing || DownloadService.isBusy()) { aborted = true; break }
-                        val cur = prefs.getBoolean("compressNovels", true)
+                        val isNovel = d !in documents
+                        val ours: (String) -> Boolean =
+                            if (isNovel) ChapterName.RE::matches else Documents::isPlain
                         val changed = try {
-                            if (cur) Zips.compressDir(cr, treeUri, d)
-                            else Zips.uncompressDir(cr, treeUri, d)
+                            if (Compression.enabled(this@CompressService)) {
+                                Zips.compressDir(cr, treeUri, d, ours, includeTranslated = isNovel)
+                            } else {
+                                Zips.uncompressDir(cr, treeUri, d, ours, includeTranslated = isNovel)
+                            }
                         } catch (e: Exception) {
                             false
                         }
-                        if (changed) {
-                            changedAny = true
+                        if (!changed) continue
+                        changedAny = true
+                        if (isNovel) {
                             novelsChanged = true
                             try {
                                 DownloadStore.of(this@CompressService)
                                     .forgetDiskBytesForDir(treeStr, d.name)
                             } catch (e: Exception) {}
-                        }
-                    }
-                    /* pasted documents, same setting, their own folder. Not
-                       mixed into the novel walk: that walk's empty-set
-                       fallback used to visit every directory, and a chapter-
-                       shaped filename in documents/ would have been rewritten
-                       as if it were a novel. isStoreDir, not isReservedDir:
-                       the latter also matches Android's Documents folder in
-                       a shared tree, and gzipping that deletes the user's
-                       own .txt files. */
-                    if (!aborted) {
-                        for (d in allDirs.filter { it.isDir && Documents.isStoreDir(it.name) }) {
-                            if (closing || DownloadService.isBusy()) { aborted = true; break }
-                            val cur = prefs.getBoolean("compressNovels", true)
-                            val changed = try {
-                                if (cur) {
-                                    Zips.compressDir(
-                                        cr, treeUri, d,
-                                        ours = Documents::isPlain,
-                                        includeTranslated = false,
-                                    )
-                                } else {
-                                    Zips.uncompressDir(
-                                        cr, treeUri, d,
-                                        ours = Documents::isPlain,
-                                        includeTranslated = false,
-                                    )
-                                }
-                            } catch (e: Exception) {
-                                false
-                            }
-                            if (changed) changedAny = true
                         }
                     }
                     /* refs changed shape (txt <-> gz) → the cached chapter
@@ -210,7 +189,7 @@ class CompressService : Service() {
                        ever picked the job back up — the library stayed half
                        compressed until the user toggled the setting again. */
                     if (aborted) break
-                    if (!changedAny && prefs.getBoolean("compressNovels", true) == target) {
+                    if (!changedAny && Compression.enabled(this@CompressService) == target) {
                         converged = true
                         break
                     }
