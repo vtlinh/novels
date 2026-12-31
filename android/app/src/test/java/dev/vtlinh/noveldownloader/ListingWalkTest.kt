@@ -36,15 +36,15 @@ class ListingWalkTest {
         return counted(html, pages)
     }
 
-    private val notThere = ListingWalk.Page(null, 404)
-    private val timedOut = ListingWalk.Page(null, 0)
-    private val blank = ListingWalk.Page("<html><body></body></html>", 200)
+    private val notThere = SiteHttp.Answer<String>(null, 404)
+    private val timedOut = SiteHttp.Answer<String>(null, 0)
+    private val blank = SiteHttp.Answer("<html><body></body></html>", 200)
 
     /* `answers` is what the site says instead of serving a page, one answer
        per time it is asked; after those it serves it. */
     private fun walk(
         pages: Int,
-        answers: Map<Int, List<ListingWalk.Page>> = emptyMap(),
+        answers: Map<Int, List<SiteHttp.Answer<String>>> = emptyMap(),
         from: Int = 1,
         before: Int = 0,
         countOf: (Int) -> Int = { pages },
@@ -59,11 +59,11 @@ class ListingWalkTest {
             pageCount = if (from == 1) 1 else pages,
         ) { ps ->
             asked.addAll(ps)
-            ps.map { p -> left[p]?.removeFirstOrNull() ?: ListingWalk.Page(page(p, countOf(p)), 200) }
+            ps.map { p -> left[p]?.removeFirstOrNull() ?: SiteHttp.Answer(page(p, countOf(p)), 200) }
         }
     }
 
-    private fun always(p: ListingWalk.Page) = List(10) { p }
+    private fun always(p: SiteHttp.Answer<String>) = List(10) { p }
 
     @Test
     fun `pages are read in order and the end is where the last chapters were`() = runBlocking {

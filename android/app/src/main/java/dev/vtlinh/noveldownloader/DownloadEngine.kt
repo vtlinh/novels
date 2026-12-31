@@ -14,10 +14,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.jsoup.Jsoup
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /* Native download engine. No proxy: Android apps have no CORS, so chapters
@@ -88,19 +85,6 @@ class DownloadEngine(
         internal const val UA =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
 
-        /* Does the novel page read as English? (>50% of its characters are
-           a-z/A-Z — Vietnamese's diacritics fall below that.) Used to warn
-           before translating an already-English novel. Null if the check
-           couldn't run (network error) so callers don't over-warn. */
-        suspend fun sourceLooksEnglish(url: String): Boolean? = withContext(Dispatchers.IO) {
-            try {
-                val doc = org.jsoup.Jsoup.connect(url).userAgent(UA).timeout(15000).get()
-                val t = doc.text()
-                if (t.isEmpty()) return@withContext null
-                looksEnglish(t)
-            } catch (e: Exception) { null }
-        }
-
         /* already English? more than half the characters are English-alphabet
            letters (Vietnamese's diacritics push its ratio below that). */
         private fun looksEnglish(text: String): Boolean {
@@ -111,32 +95,28 @@ class DownloadEngine(
         }
     }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
-
-    class FetchResult(val html: String?, val status: Int, val retryAfter: String? = null)
+    private val client = SiteHttp.newClient()
 
     /* Through the site's Pace gate. A "slow down" (429/503) closes the gate
        for every request to that site, is waited out, and the same page is
        asked again, up to SLOW_DOWN_TRIES times — so a site that wants a
        breather gets one, instead of every chapter in flight burning its
        end-of-run retries inside the same refusal. */
-    private fun fetch(url: String): FetchResult {
+    private fun fetch(url: String): SiteHttp.Answer<String> {
         val site = Sites.forUrl(url)
         if (site != null && site.chaptersShareAPage && '#' in url) return fetchSection(site, url)
+        return if (site == null) SiteHttp.page(client, url) else paced(site) { SiteHttp.page(client, url) }
+    }
+
+    private fun <T> paced(site: Site, ask: () -> SiteHttp.Answer<T>): SiteHttp.Answer<T> {
         var attempt = 0
         while (true) {
-            if (site != null && !Pace.await(site) { stopRequested }) return FetchResult(null, 0)
+            if (!Pace.await(site) { stopRequested }) return SiteHttp.Answer(null, 0)
             val sentAt = Pace.now()
-            val res = try { fetchOnce(url) } finally { site?.let { Pace.release(it) } }
-            if (site == null) return res
-            if (res.html != null) Pace.served(site)
-            if (res.status != 429 && res.status != 503) return res
+            val res = try { ask() } finally { Pace.release(site) }
             /* reported even on the last try: every refusal closes the gate */
-            noteSlowDown(Pace.throttled(site, res.retryAfter, sentAt))
-            if (attempt >= SLOW_DOWN_TRIES) return res
+            noteSlowDown(SiteHttp.report(site, res, sentAt))
+            if (!res.slowDown || attempt >= SLOW_DOWN_TRIES) return res
             attempt++
         }
     }
@@ -153,7 +133,7 @@ class DownloadEngine(
     /* The one page a chaptersShareAPage site's chapters are all cut from,
        parsed once and held until another such page replaces it. A book there
        runs to megabytes; fetched and parsed per chapter it would be hundreds
-       of downloads        of the same file and twenty whole-book documents in
+       of downloads of the same file and twenty whole-book documents in
        memory at once. jsoup documents are not safe to share between
        threads, so the cuts take the lock one at a time; the listing reads
        the same document, but before any chapter is fetched. `section` must
@@ -170,29 +150,16 @@ class DownloadEngine(
         if (heldUrl == url) heldPage?.get()?.let { return it }
         val res = fetch(url)
         heldStatus = res.status
-        val doc = res.html?.let { Jsoup.parse(it, url) } ?: return null
+        val doc = res.body?.let { Jsoup.parse(it, url) } ?: return null
         heldUrl = url
         heldPage = java.lang.ref.SoftReference(doc)
         doc
     }
 
-    private fun fetchSection(site: Site, url: String): FetchResult = synchronized(heldLock) {
-        val page = heldPage(url.substringBefore('#')) ?: return FetchResult(null, heldStatus)
-        val html = site.section(page, url) ?: return FetchResult(null, 404)
-        FetchResult(html, 200)
-    }
-
-    private fun fetchOnce(url: String): FetchResult = try {
-        client.newCall(
-            Request.Builder().url(url)
-                .header("User-Agent", UA)
-                .header("Accept-Language", "vi,en;q=0.8")
-                .build(),
-        ).execute().use { r ->
-            FetchResult(if (r.isSuccessful) r.body?.string() else null, r.code, r.header("Retry-After"))
-        }
-    } catch (e: Exception) {
-        FetchResult(null, 0)   // 0 = network error
+    private fun fetchSection(site: Site, url: String): SiteHttp.Answer<String> = synchronized(heldLock) {
+        val page = heldPage(url.substringBefore('#')) ?: return SiteHttp.Answer(null, heldStatus)
+        val html = site.section(page, url) ?: return SiteHttp.Answer(null, 404)
+        SiteHttp.Answer(html, 200)
     }
 
     /* Adaptive parallelism, same rules as the web app — >=20% throttle
@@ -1038,7 +1005,7 @@ class DownloadEngine(
         }
         status("Downloading the book…")
         val bytes = stagedFile ?: try {
-            fetchFile(site, request)
+            fetchBookFile(site, request)
         } catch (e: ImportedBook.CannotRead) {
             log("Could not download the book — ${e.message}")
             null
@@ -1063,51 +1030,21 @@ class DownloadEngine(
             status("Error: ${e.message}")
             return
         }
-        store.setNovelInfo(
-            folderKey, slug,
-            altNames = site.alternativeNames(doc),
-            genres = site.genres(doc),
-            source = site.source(doc),
-            statusLabel = site.statusLabel(doc),
-            siteRating = site.rating(doc),
-        )
+        NovelPageInfo.from(site, doc).save(store, folderKey, slug)
         saveCover(slug, doc)
         if (SiteCover.missing(context, slug)) BookCoverFetch.fromFile(context, slug, bytes, "$slug.epub")
         log("${book.title} — ${book.chapters.size} chapters, saved from the site's EPUB")
         status(ImportedBook.summary(book.title, book.chapters.size, book.byPage))
     }
 
-    /* The POST a FileRequest describes, through the site's Pace gate, read
-       whole up to the size a book file may be. A "slow down" is waited out
-       and asked again, as `fetch` does for a page. Null when the site would
-       not answer with one. */
-    private fun fetchFile(site: Site, request: FileRequest): ByteArray? {
-        val form = okhttp3.FormBody.Builder().apply {
-            for ((k, v) in request.form) add(k, v)
-        }.build()
-        val call = Request.Builder().url(request.url).header("User-Agent", UA).post(form).build()
-        var attempt = 0
-        while (true) {
-            if (!Pace.await(site) { stopRequested }) return null
-            val sentAt = Pace.now()
-            try {
-                val answer = try { client.newCall(call).execute() } finally { Pace.release(site) }
-                answer.use { r ->
-                    if (r.isSuccessful) {
-                        Pace.served(site)
-                        return r.body?.byteStream()?.use { BookImport.readCapped(it) }
-                    }
-                    log("The site answered HTTP ${r.code}")
-                    if (r.code != 429 && r.code != 503) return null
-                    noteSlowDown(Pace.throttled(site, r.header("Retry-After"), sentAt))
-                    if (attempt >= SLOW_DOWN_TRIES) return null
-                }
-            } catch (e: java.io.IOException) {
-                log("Network error — ${e.message}")
-                return null
-            }
-            attempt++
+    /* The file a FileRequest asks for, whole, up to the size a book may be.
+       Null when the site would not answer with one. */
+    private fun fetchBookFile(site: Site, request: FileRequest): ByteArray? {
+        val res = paced(site) { SiteHttp.file(client, request) }
+        if (res.body == null && !stopRequested) {
+            log(if (res.status == 0) "Network error — ${res.error}" else "The site answered HTTP ${res.status}")
         }
+        return res.body
     }
 
     /* fetch the novel-page cover once into app-private storage (non-fatal) */
@@ -1135,7 +1072,7 @@ class DownloadEngine(
     ): org.jsoup.nodes.Document? {
         val url = site.listingUrl(base, slug) ?: return novel
         if (site.chaptersShareAPage) return heldPage(url)
-        return fetch(url).html?.let { Jsoup.parse(it, url) }
+        return fetch(url).body?.let { Jsoup.parse(it, url) }
     }
 
     class SiteStatus(val total: Int, val completed: Boolean, val info: NovelPageInfo) {
@@ -1153,14 +1090,13 @@ class DownloadEngine(
         pages: List<Int>,
         width: Int,
         honorStop: Boolean,
-    ): List<ListingWalk.Page> = coroutineScope {
+    ): List<SiteHttp.Answer<String>> = coroutineScope {
         val sem = Semaphore(width)
         pages.map { p ->
             async {
                 sem.withPermit {
-                    if (honorStop && stopRequested) return@withPermit ListingWalk.Page(null, 0)
-                    val r = fetch(site.listPageUrl(base, slug, p))
-                    ListingWalk.Page(r.html, r.status)
+                    if (honorStop && stopRequested) SiteHttp.Answer<String>(null, 0)
+                    else fetch(site.listPageUrl(base, slug, p))
                 }
             }
         }.awaitAll()
@@ -1187,8 +1123,8 @@ class DownloadEngine(
         val site = Sites.forUrl(novelUrl) ?: return@withContext null
         val (base, slug) = site.normalize(novelUrl)
         val first = fetch(base)
-        if (first.html == null) return@withContext null
-        val doc = Jsoup.parse(first.html, base)
+        if (first.body == null) return@withContext null
+        val doc = Jsoup.parse(first.body, base)
         if (expectTitle != null && expectTitle.isNotBlank()) {
             val pageTitle = Extractor.stripAuthor(site.title(doc) ?: "", site.author(doc))
             if (!Extractor.sameNovelTitle(pageTitle, expectTitle)) {
@@ -1344,8 +1280,8 @@ class DownloadEngine(
             return@withContext null
         }
         val first = fetch(base)
-        if (first.html == null) return@withContext null
-        val doc = Jsoup.parse(first.html, base)
+        if (first.body == null) return@withContext null
+        val doc = Jsoup.parse(first.body, base)
         val head = Listing.collect(doc, site, slug)
         /* No chapter-list container: these are the "latest chapters" widget's
            links, in the wrong order. Not a listing to splice anything onto. */
@@ -1444,12 +1380,12 @@ class DownloadEngine(
         status("Listing chapters…")
         /* what the browser already fetched for a site that turns the app away */
         val staged = if (site.servesFiles) BookFiles.take(context, slug) else null
-        val first = staged?.let { FetchResult(it.page, 200) } ?: fetch(base)
-        if (first.html == null) {
+        val first = staged?.let { SiteHttp.Answer(it.page, 200) } ?: fetch(base)
+        if (first.body == null) {
             if (site.servesFiles && first.status == 403) {
                 log("$base turned the app away (HTTP 403) — open the book in the app's browser and tap ↓ there")
                 status("Error: open this book in the app's browser and download it from there")
-            } else if (first.status == 404 || first.status == 410) {
+            } else if (first.gone) {
                 log("HTTP ${first.status} — this novel isn't on the site. Check the URL (it may only be hosted elsewhere).")
                 status("Error: novel not found on this site (HTTP ${first.status})")
             } else {
@@ -1458,7 +1394,7 @@ class DownloadEngine(
             }
             return@withContext
         }
-        val doc = Jsoup.parse(first.html, base)
+        val doc = Jsoup.parse(first.body, base)
         /* language of the SOURCE, judged from the novel page's own text */
         val sourceEnglish = looksEnglish(doc.text())
         val author = site.author(doc)
@@ -1570,17 +1506,7 @@ class DownloadEngine(
            last_dl always bumps so equal-star ties sort newest download first) */
         store.registerNovel(folderKey, slug, base, title, System.currentTimeMillis())
         store.touchNovel(folderKey, slug, System.currentTimeMillis())
-        store.setNovelInfo(
-            folderKey, slug,
-            author = author,
-            altNames = site.alternativeNames(doc),
-            genres = site.genres(doc),
-            source = site.source(doc),
-            description = site.description(doc),
-            statusLabel = site.statusLabel(doc)
-                ?: if (site.isCompleted(doc)) "Completed" else null,
-            siteRating = site.rating(doc) ?: 0.0,
-        )
+        NovelPageInfo.from(site, doc).save(store, folderKey, slug)
         saveCover(slug, doc)
         /* Index the site's chapter order for the reader — but only from a
            listing we read in full. A prefix would replace a 4500-chapter
@@ -1949,14 +1875,16 @@ class DownloadEngine(
                                 /* held: an earlier chapter this run is a teaser */
                             } else {
                             val res = fetch(ch.url)
-                            if (res.html == null) {
+                            if (res.body == null && stopRequested) {
+                                /* cut off by Stop, which is not the chapter failing */
+                            } else if (res.body == null) {
                                 outcome = res.status
                                 failed.add(ch)
                                 log("FAILED ${ch.url} — HTTP ${res.status}")
                             } else if (ch.pos > pageCut.get()) {
                                 /* held: an earlier chapter this run is a teaser */
                             } else {
-                                val parsed = Jsoup.parse(res.html, ch.url)
+                                val parsed = Jsoup.parse(res.body, ch.url)
                                 if (Listing.pageIsPreview(parsed, site)) {
                                     previewHits.add(ch.pos)
                                     pageCut.updateAndGet { minOf(it, ch.pos) }

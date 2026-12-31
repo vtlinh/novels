@@ -267,7 +267,7 @@ object Listing {
 
     fun answer(html: String?, status: Int): Answer = when {
         html != null -> Answer.PRESENT
-        status == 404 || status == 410 -> Answer.MISSING
+        SiteHttp.isGone(status) -> Answer.MISSING
         else -> Answer.NO_ANSWER
     }
 

@@ -13,7 +13,7 @@ import org.jsoup.nodes.Document
    once per caller, and the copies drifted: a hole one of them had learned to
    see went on deleting chapters through another.
 
-   `fetch` asks the site for a page: its HTML, or null, and the HTTP status.
+   `fetch` asks the site for pages and answers in the order asked.
    No network and no Android here, so ListingWalkTest can run it. */
 internal class ListingWalk(
     private val site: Site,
@@ -26,10 +26,8 @@ internal class ListingWalk(
     private val firstPage: Int = 1,
     private val before: Int = 0,
     pageCount: Int = 1,
-    private val fetch: suspend (List<Int>) -> List<Page>,
+    private val fetch: suspend (List<Int>) -> List<SiteHttp.Answer<String>>,
 ) {
-    class Page(val html: String?, val status: Int)
-
     /* Discovery order IS the site's order, and the site's order names every
        file. Pages are therefore held as they land and collected in page
        order: adding a re-fetched page last would move its chapters to the end
@@ -102,8 +100,8 @@ internal class ListingWalk(
        `mayMarkMissing`. */
     suspend fun ask(pages: List<Int>, mayMarkMissing: Boolean = true) {
         for ((p, page) in pages.zip(fetch(pages))) {
-            if (!Listing.record(p, Listing.answer(page.html, page.status), gone, missed, mayMarkMissing)) continue
-            val d = Jsoup.parse(page.html!!, base)
+            if (!Listing.record(p, Listing.answer(page.body, page.status), gone, missed, mayMarkMissing)) continue
+            val d = Jsoup.parse(page.body!!, base)
             pageFound[p] = Listing.collect(d, site, slug)
             last = maxOf(last, site.maxPage(d, slug))
         }

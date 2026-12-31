@@ -1,11 +1,8 @@
 package dev.vtlinh.noveldownloader
 
 import android.content.SharedPreferences
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
-import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /* Personal novel ranking: full stars only, 1..MAX. Stored in the same prefs
@@ -74,17 +71,20 @@ data class NovelPageInfo(
     val rating: Double? = null,
     val cover: SiteCover.Link? = null,
 ) {
-    val isBlank: Boolean
-        get() = author.isNullOrBlank() && altNames.isNullOrBlank() &&
-            genres.isNullOrBlank() && source.isNullOrBlank() &&
-            description.isNullOrBlank() && statusLabel.isNullOrBlank()
+    /* A field the page left out keeps what is stored — see setNovelInfo. */
+    fun save(store: DownloadStore, folder: String, slug: String) = store.setNovelInfo(
+        folder, slug,
+        author = author,
+        altNames = altNames,
+        genres = genres,
+        source = source,
+        description = description,
+        statusLabel = statusLabel,
+        siteRating = rating,
+    )
 
     companion object {
-        private val client = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .build()
+        private val client by lazy { SiteHttp.newClient() }
 
         fun from(site: Site, doc: Document) = NovelPageInfo(
             author = site.author(doc),
@@ -106,20 +106,10 @@ data class NovelPageInfo(
                only add to what it is turning away */
             if (Pace.heldFor(site) > 0) return null
             val sentAt = Pace.now()
-            val html = try {
-                client.newCall(
-                    Request.Builder().url(base)
-                        .header("User-Agent", DownloadEngine.UA)
-                        .header("Accept-Language", "vi,en;q=0.8")
-                        .build(),
-                ).execute().use { r ->
-                    /* a refusal here closes the gate for the downloads too */
-                    if (r.code == 429 || r.code == 503) Pace.throttled(site, r.header("Retry-After"), sentAt)
-                    if (r.isSuccessful) r.body?.string()?.also { Pace.served(site) } else null
-                }
-            } catch (e: Exception) {
-                null
-            } ?: return null
+            val res = SiteHttp.page(client, base)
+            /* a refusal here closes the gate for the downloads too */
+            SiteHttp.report(site, res, sentAt)
+            val html = res.body ?: return null
             return from(site, Jsoup.parse(html, base))
         }
     }
