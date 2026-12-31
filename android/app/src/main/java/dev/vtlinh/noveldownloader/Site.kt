@@ -211,9 +211,33 @@ internal object SiteHelp {
     /* og:title first — it is the one field these sites fill consistently and
        it carries the bare title, where the h1 often carries site furniture. */
     fun metaTitle(doc: Document): String? =
+        ogTitle(doc) ?: textOf(doc, "h3.title") ?: textOf(doc, "h1")
+
+    fun ogTitle(doc: Document): String? =
         doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()?.ifEmpty { null }
-            ?: doc.selectFirst("h3.title")?.text()?.trim()?.ifEmpty { null }
-            ?: doc.selectFirst("h1")?.text()?.trim()?.ifEmpty { null }
+
+    /* the words of the first element matching `selector`; null when there is
+       no such element or it holds none */
+    fun textOf(root: Element, selector: String): String? =
+        root.selectFirst(selector)?.text()?.trim()?.ifEmpty { null }
+
+    /* every one of `els` as one comma-separated line; null when none of them
+       has any text */
+    fun joined(els: Iterable<Element>): String? =
+        els.map { it.text().trim() }.filter { it.isNotEmpty() }
+            .distinct().joinToString(", ").ifEmpty { null }
+
+    /* an element's words as one line, non-breaking spaces read as spaces */
+    fun plainText(el: Element): String = el.text().replace('\u00a0', ' ').trim()
+
+    /* A synopsis: its <p>s kept apart by a blank line, or the whole element
+       as one line where it has none. */
+    fun paragraphs(el: Element): String? =
+        blocks(el.select("p")) ?: plainText(el).ifEmpty { null }
+
+    fun blocks(els: Iterable<Element>): String? =
+        els.map { plainText(it) }.filter { it.isNotEmpty() }
+            .joinToString("\n\n").ifEmpty { null }
 
     /* Selector order: the first SELECTOR that matches anything wins. This is
        how the content container has always been chosen. */
@@ -245,23 +269,27 @@ internal object SiteHelp {
        case-insensitively without a trailing colon. "N/A" is treated as empty
        (novelfull prints that for novels with no alternate title). */
     fun infoField(doc: Document, vararg labels: String): String? {
-        val want = labels.map { it.trim().trimEnd(':').lowercase() }.toSet()
-        for (h3 in doc.select(".info h3")) {
-            val key = h3.text().trim().trimEnd(':').lowercase()
-            if (key !in want) continue
-            val parent = h3.parent() ?: continue
-            val links = parent.select("a").map { it.text().trim() }.filter { it.isNotEmpty() }
-            val v = if (links.isNotEmpty()) {
-                links.joinToString(", ")
-            } else {
-                val clone = parent.clone()
-                clone.select("h3").remove()
-                clone.text().trim()
-            }
-            if (v.isNotEmpty() && !v.equals("N/A", ignoreCase = true)) return v
+        return labelled(doc.select(".info h3"), *labels)
+    }
+
+    /* The value printed beside whichever of `labelEls` reads as one of
+       `labels`: the links next to it, or failing any the rest of the words
+       in the element that holds them both. */
+    fun labelled(labelEls: Iterable<Element>, vararg labels: String): String? {
+        fun key(s: String) = s.trim().trimEnd(':').lowercase()
+        val want = labels.map { key(it) }.toSet()
+        for (label in labelEls) {
+            if (key(label.text()) !in want) continue
+            val row = label.parent() ?: continue
+            val v = joined(row.select("a")) ?: without(row, label.tagName()) ?: continue
+            if (!v.equals("N/A", ignoreCase = true)) return v
         }
         return null
     }
+
+    /* the words of `el` with every `tag` in it left out */
+    fun without(el: Element, tag: String): String? =
+        el.clone().also { it.select(tag).remove() }.text().trim().ifEmpty { null }
 
     /* value out of `best`, scaled to out of 10 — null for no votes or no score */
     fun scaledRating(value: String?, best: String?, votes: String?): Double? {
@@ -288,16 +316,35 @@ internal object SiteHelp {
             ?: doc.selectFirst("h4.abstract + .txt .inner")
             ?: doc.selectFirst("h4.abstract + .txt")
             ?: return null
-        val paras = el.select("p").map { it.text().replace('\u00a0', ' ').trim() }
-            .filter { it.isNotEmpty() }
-        var t = if (paras.isNotEmpty()) {
-            paras.joinToString("\n\n")
-        } else {
-            el.text().replace('\u00a0', ' ').replace(Regex("\\s+"), " ").trim()
-        }
-        if (t.startsWith("SUMMARY", ignoreCase = true)) {
-            t = t.removePrefix("SUMMARY").removePrefix("summary").trim()
-        }
-        return t.ifEmpty { null }
+        return paragraphs(el)?.let { withoutSummaryLabel(it) }
     }
+
+    fun withoutSummaryLabel(t: String): String? = t.removePrefix("SUMMARY").trim().ifEmpty { null }
+
+    /* ---- chapter headings ---- */
+
+    /* "12", or "XII" in either case. Canonical numerals only, so
+       "Chapter Did…" is a title and not 1001. */
+    fun number(s: String): Int? = s.toIntOrNull() ?: roman(s.uppercase())
+
+    private val romanRe = Regex("^M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$")
+    private val romanDigits = mapOf('I' to 1, 'V' to 5, 'X' to 10, 'L' to 50, 'C' to 100, 'D' to 500, 'M' to 1000)
+
+    private fun roman(s: String): Int? {
+        if (s.isEmpty() || !romanRe.matches(s)) return null
+        val digits = s.map { romanDigits.getValue(it) }
+        return digits.withIndex().sumOf { (i, d) -> if (d < (digits.getOrNull(i + 1) ?: 0)) -d else d }
+    }
+
+    /* the form Extractor.parseHeading reads */
+    fun numberedHeading(n: Int, title: String): String =
+        if (title.isEmpty()) "Chapter $n" else "Chapter $n: $title"
+
+    /* the last number `re` captures in `url` */
+    fun lastNumber(url: String, re: Regex): Int? =
+        re.findAll(url).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
+
+    /* the words the Vietnamese sites print for a finished novel */
+    fun saysFinished(status: String): Boolean =
+        status.trim().equals("Full", true) || status.contains("Hoàn", true)
 }

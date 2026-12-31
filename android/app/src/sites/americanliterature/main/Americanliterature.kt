@@ -1,6 +1,7 @@
 package dev.vtlinh.noveldownloader.sites
 
 import dev.vtlinh.noveldownloader.Site
+import dev.vtlinh.noveldownloader.SiteHelp
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URI
@@ -133,29 +134,20 @@ object Americanliterature : Site {
     /* div.book-header h1 > cite holds the bare title; og:title carries the
        same and is the fallback. */
     override fun title(doc: Document) =
-        doc.selectFirst(".book-header h1")?.text()?.trim()?.ifEmpty { null }
-            ?: doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()?.ifEmpty { null }
+        SiteHelp.textOf(doc, ".book-header h1") ?: SiteHelp.ogTitle(doc)
 
     override fun author(doc: Document) =
-        doc.selectFirst("p.book-byline a")?.text()?.trim()?.ifEmpty { null }
+        SiteHelp.textOf(doc, "p.book-byline a")
 
     /* div.book-content is the site's introduction to the book: paragraphs,
        and on some books a bulleted list ("Why This Novel Endures:") whose
        items are kept one to a paragraph. */
     override fun description(doc: Document): String? {
         val el = doc.selectFirst("div.book-content") ?: return null
-        val parts = ArrayList<String>()
-        for (c in el.children()) {
-            if (c.tagName() == "ul" || c.tagName() == "ol") {
-                for (li in c.select("li")) parts.add(li.text())
-            } else {
-                parts.add(c.text())
-            }
+        val parts = el.children().flatMap {
+            if (it.tagName() == "ul" || it.tagName() == "ol") it.select("li") else listOf(it)
         }
-        val t = parts.map { it.replace('\u00a0', ' ').trim() }.filter { it.isNotEmpty() }
-            .joinToString("\n\n")
-            .ifEmpty { el.text().replace('\u00a0', ' ').replace(Regex("\\s+"), " ").trim() }
-        return t.ifEmpty { null }
+        return SiteHelp.blocks(parts) ?: SiteHelp.plainText(el).ifEmpty { null }
     }
 
     private val navRe = Regex("^(previous chapter|next chapter|copy link|\\s)*$", RegexOption.IGNORE_CASE)
@@ -260,24 +252,7 @@ object Americanliterature : Site {
     internal fun restate(text: String): String {
         val m = leadRe.find(text)
             ?: return innerRe.find(text)?.let { "Chapter ${it.groupValues[1]}: $text" } ?: text
-        val n = m.groupValues[1].toIntOrNull() ?: roman(m.groupValues[1]) ?: return text
-        val rest = m.groupValues[2].trim()
-        return if (rest.isEmpty()) "Chapter $n" else "Chapter $n: $rest"
-    }
-
-    private val romanRe = Regex("^M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$")
-
-    /* Canonical numerals only, so "Chapter Did…" is a title and not 1001. */
-    private fun roman(s: String): Int? {
-        val u = s.uppercase()
-        if (u.isEmpty() || !romanRe.matches(u)) return null
-        val v = mapOf('I' to 1, 'V' to 5, 'X' to 10, 'L' to 50, 'C' to 100, 'D' to 500, 'M' to 1000)
-        var total = 0
-        for (i in u.indices) {
-            val cur = v.getValue(u[i])
-            val next = if (i + 1 < u.length) v.getValue(u[i + 1]) else 0
-            total += if (cur < next) -cur else cur
-        }
-        return total
+        val n = SiteHelp.number(m.groupValues[1]) ?: return text
+        return SiteHelp.numberedHeading(n, m.groupValues[2].trim())
     }
 }

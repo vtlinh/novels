@@ -60,6 +60,26 @@ class AdFilterTest {
         )
     }
 
+    /* A billboard's lights are not an advert. The words are the opening of a
+       paragraph on this captured page, which only its length had saved: the
+       same sentence on a line of its own was deleted. */
+    @Test
+    fun `quang cao inside a sentence is prose, not furniture`() {
+        val page = body(Truyenfull, "truyenfull/chapters/nguoi-dung-sau-anh-den__chuong-1.html")
+        val sentence = "Dòng xe cộ nối đuôi nhau trườn qua đại lộ Minh Hoa, ánh đèn quảng cáo đủ sắc màu " +
+            "hắt xuống mặt đường nhựa ẩm hơi mưa."
+        assertTrue(page.contains(sentence))
+        assertFalse(Extractor.isFurniture(sentence))
+        assertTrue(Extractor.isFurniture("Vui lòng tắt quảng cáo để đọc truyện"))
+    }
+
+    /* "do have a seat" is dialogue; "do read on at…" is the site talking */
+    @Test
+    fun `moi ban inviting a character is prose, not furniture`() {
+        assertFalse(Extractor.isFurniture("\"Mời bạn ngồi.\" Cô mỉm cười."))
+        assertTrue(Extractor.isFurniture("Mời bạn đọc tiếp chương sau"))
+    }
+
     /* ...and the other side, so a fix cannot pass by filtering nothing:
        the sites' real furniture still has to die. */
     @Test

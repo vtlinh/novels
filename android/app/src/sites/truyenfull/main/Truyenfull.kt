@@ -31,8 +31,8 @@ object Truyenfull : Site {
     override fun listPageUrl(base: String, slug: String, page: Int) = "${base}trang-$page/"
 
     private val chuongRe = Regex("chuong-\\d+")
-    private val trangRe = Regex("/trang-\\d+")
     private val chuongNumRe = Regex("chuong-(\\d+)")
+    private val trangRe = Regex("/trang-\\d+")
 
     override fun isChapterPath(path: String, slug: String) =
         path.contains("/$slug/") && chuongRe.containsMatchIn(path)
@@ -53,22 +53,18 @@ object Truyenfull : Site {
     override fun maxPage(doc: Document, slug: String) =
         SiteHelp.highestLink(doc, Regex("/" + Regex.escape(slug) + "/trang-(\\d+)"))
 
-    override fun chapterNumFromUrl(url: String) =
-        chuongNumRe.findAll(url).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
+    override fun chapterNumFromUrl(url: String) = SiteHelp.lastNumber(url, chuongNumRe)
 
     /* novel page: <h3>Trạng thái:</h3><span class="text-success">Full</span> */
     override fun isCompleted(doc: Document) =
-        doc.select("span.text-success").any {
-            val t = it.text().trim()
-            t.equals("Full", true) || t.contains("Hoàn", true)
-        }
+        doc.select("span.text-success").any { SiteHelp.saysFinished(it.text()) }
 
     override fun title(doc: Document) = SiteHelp.metaTitle(doc)
 
     override fun author(doc: Document) =
         SiteHelp.infoField(doc, "Tác giả")
-            ?: doc.selectFirst("a[itemprop=author]")?.text()?.trim()?.ifEmpty { null }
-            ?: doc.selectFirst("a[href*=tac-gia]")?.text()?.trim()?.ifEmpty { null }
+            ?: SiteHelp.textOf(doc, "a[itemprop=author]")
+            ?: SiteHelp.textOf(doc, "a[href*=tac-gia]")
 
     override fun genres(doc: Document) = SiteHelp.infoField(doc, "Thể loại")
 
