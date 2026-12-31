@@ -26,27 +26,17 @@ object Storage {
         return Scenes.isSceneFile(name)
     }
 
+    fun ofScenes(items: List<Folder.Item>): Total = of(items, ::isSceneStored)
+
     /* One directory listing — files only. Directory sizes are ignored even
        when the provider reports them: they are not a chapter, and some
        providers fill them with a recursive sum we must not double-count. */
-    fun ofScenes(items: List<Folder.Item>): Total {
+    fun of(items: List<Folder.Item>, counted: (String) -> Boolean = ::isCounted): Total {
         var bytes = 0L
         var files = 0
         var unknown = 0
         for (e in items) {
-            if (e.isDir || !isSceneStored(e.name)) continue
-            files++
-            if (e.size < 0L) unknown++ else bytes += e.size
-        }
-        return Total(bytes, files, unknown)
-    }
-
-    fun of(items: List<Folder.Item>): Total {
-        var bytes = 0L
-        var files = 0
-        var unknown = 0
-        for (e in items) {
-            if (e.isDir || !isCounted(e.name)) continue
+            if (e.isDir || !counted(e.name)) continue
             files++
             if (e.size < 0L) unknown++ else bytes += e.size
         }

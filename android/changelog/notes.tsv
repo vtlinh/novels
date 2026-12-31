@@ -4,7 +4,8 @@
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
 	Reading aloud: the notification names the chapter being read, ❮ no longer sticks below a picture, and a sleep timer or font size set from the novel page works right away.
-	Sentences that send you to another novel website are dimmed whole and not read aloud
+	A chapter saved in place of a removed one no longer shows the old chapter's picture
+1.53.17	Sentences that send you to another novel website are dimmed whole and not read aloud
 1.53.16	Website names inside chapters are caught even when they are misspelled on purpose
 1.53.15	Switching language keeps your place in chapters with website names in them, and a page with only a website name is no longer saved as a chapter
 1.53.14	Website names and foreign writing left out of a chapter now stay on the page, dimmed, so you can see what was filtered. They are still not read aloud
