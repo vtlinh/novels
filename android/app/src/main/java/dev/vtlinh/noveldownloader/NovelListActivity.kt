@@ -97,7 +97,7 @@ class NovelListActivity : AppCompatActivity() {
         }
 
     /* ---- per-novel user marks (read / garbage) ---- */
-    private fun isRead(slug: String) = prefs.getBoolean("novelRead:$slug", false)
+    private fun isRead(slug: String) = ChapterImages.novelRead(prefs, slug)
 
     /* one row of the list */
     private data class Row(

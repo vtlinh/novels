@@ -27,10 +27,11 @@ import java.io.IOException
    Auto-generate: Settings can turn this on for the whole library,
    with a minimum star rating, or for only the novel currently
    being read. That novel is the one the reader has open, or,
-   once the reader has been left, the one most recently read aloud. A novel's own switch, when on, always
-   includes that book and uses its Every / Starting from. A novel
-   marked as read never gets automatic pictures: marking it removes
-   the ones it had (see ReadPictures). The app
+   once the reader has been left, the one most recently read
+   aloud. A novel's own switch, when on, always includes that book
+   and uses its Every / Starting from. A novel marked as read never
+   gets automatic pictures: marking it removes the ones it had (see
+   ReadPictures). The app
    posts chapter N ≥ from where (N − from) is a multiple of every
    (chapter 1 standing in for chapter 0 when from is 0) — and, once
    the novel is marked complete, its last 5 chapters too — at most
@@ -558,7 +559,6 @@ object ChapterImages {
         slug: String,
         chapters: List<String>,
     ) {
-        if (novelRead(ctx, slug)) return
         val store = DownloadStore.of(ctx)
         val novel = NovelChapters(ctx, folder, dirName, slug)
         val looks = mutableListOf<Triple<String, String, List<String>>>()
@@ -568,7 +568,7 @@ object ChapterImages {
            picture on disk is due a caption look */
         val captionLookEntries = HashMap<String, String>()
         for (chapter in chapters.distinct()) {
-            if (chapter.isEmpty()) continue
+            if (chapter.isEmpty() || !ReadPictures.allowed(ctx, slug, chapter)) continue
             val image = linkedImage(ctx, folder, slug, chapter)
             if (image != null) {
                 if (!captionLookDue(chapter, image, linkedAlt(ctx, folder, slug, chapter), looked)) continue
@@ -612,11 +612,11 @@ object ChapterImages {
             var saveFailed = false
             if (ex.png != null) {
                 try {
-                    val kept = ReadPictures.saveUnlessRead(ctx, slug) {
+                    val kept = ReadPictures.saveIfAllowed(ctx, slug, chapter) {
                         keepImage(ctx, folder, dirName, slug, chapter, ex.png, ex.alt)
                     }
                     /* marked as read while Slack was answering */
-                    if (!kept) return
+                    if (!kept) continue
                     saved++
                 } catch (e: Exception) {
                     report("${describe(dirName, chapter)} — could not save the picture Slack already had (${e.message})")
@@ -1202,13 +1202,12 @@ object ChapterImages {
         }
     }
 
-    /* Pictures Slack still owes us. A novel marked as read is left out,
-       not forgotten: marked unread again, its pictures still arrive. */
-    private fun waitingReqs(ctx: Context, store: DownloadStore): List<ChapterImageReq> {
-        return try {
-            store.waitingImageReqs().filterNot { novelRead(ctx, it.slug) }
-        } catch (e: Exception) { emptyList() }
-    }
+    /* Pictures Slack still owes us. Those a novel marked as read no
+       longer wants are left out, not forgotten: marked unread again,
+       they still arrive. */
+    private fun waitingReqs(ctx: Context, store: DownloadStore): List<ChapterImageReq> = try {
+        store.waitingImageReqs().filter { ReadPictures.allowed(ctx, it.slug, it.chapter) }
+    } catch (e: Exception) { emptyList() }
 
     /* Waiting downloads first, novels last-read first, then the next
        auto post. Called from the loop so a backgrounded listen still
@@ -1271,7 +1270,7 @@ object ChapterImages {
                 continue
             }
             /* marked as read since this pass began */
-            if (novelRead(app, w.slug)) continue
+            if (!ReadPictures.allowed(app, w.slug, w.chapter)) continue
             val (folder, dir) = found
             try {
                 poll(app, folder, dir, w.slug, w.chapter)
