@@ -37,11 +37,7 @@ object DocumentFiles {
 
     fun read(ctx: Context, treeUri: Uri, plainName: String): String? {
         val item = find(ctx, treeUri, plainName) ?: return null
-        return if (item.compressed) {
-            Zips.readGz(ctx.contentResolver, treeUri, Zips.gzDocId(item.ref))
-        } else {
-            Saf.readText(ctx.contentResolver, treeUri, item.ref)
-        }
+        return Zips.readRef(ctx.contentResolver, treeUri, item.ref)
     }
 
     fun chapters(
@@ -72,7 +68,7 @@ object DocumentFiles {
             val stem = Documents.stemFor(title, current, stored.map { it.title }.toSet())
             val name = Documents.plainName(stem)
             val parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, dir.docId)
-            val save = { to: String -> writeText(cr, parent, to, text, Compression.enabled(ctx)) }
+            val save = { to: String -> Zips.writeText(cr, parent, to, text, Compression.enabled(ctx)) }
             /* the same file even when only the case of the title changed */
             if (replacing != null && stem.equals(current, ignoreCase = true)) {
                 return overwrite(cr, treeUri, dir.docId, stored, replacing, name, save)
@@ -107,8 +103,7 @@ object DocumentFiles {
         var failed = false
         for (n in listOf(plainName, "$plainName.gz")) {
             val f = kids.firstOrNull { !it.isDir && it.name == n } ?: continue
-            val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, f.docId)
-            val ok = try { DocumentsContract.deleteDocument(cr, uri) } catch (e: Exception) { false }
+            val ok = Saf.delete(cr, treeUri, f.docId)
             /* a refusal also comes back for a file that went on its own */
             if (!ok && Saf.exists(cr, treeUri, f.docId)) failed = true
         }
@@ -138,20 +133,11 @@ object DocumentFiles {
         /* A taken name is minted, not refused. If something else already
            owns "novel-documents", do not write into the minted sibling. */
         if (got != null && !got.equals(Documents.DIR, ignoreCase = true)) {
-            try { DocumentsContract.deleteDocument(cr, made) } catch (e: Exception) {}
+            Saf.delete(cr, made)
             return null
         }
         return Saf.Entry(id, got ?: Documents.DIR, true)
     }
-
-    /* Saves `text` as `name`, or as "`name`.gz" when `compress` is on and the
-       compressed file can be written. Half a file never carries the name;
-       see Zips.writeUnder. Throws IOException when neither can be written. */
-    internal fun writeText(cr: ContentResolver, parent: Uri, name: String, text: String, compress: Boolean): Uri =
-        (if (compress) Zips.writeGzDoc(cr, parent, "$name.gz", text) else null)
-            ?: Zips.writeUnder(cr, parent, Zips.partName(name), name, "text/plain") {
-                it.write(text.toByteArray(Charsets.UTF_8))
-            }
 
     /* Saves over `old`, under `name`: the same name, or the same but for its
        case. The new text is written to a sidecar first. Deleting the original

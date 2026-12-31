@@ -25,7 +25,7 @@ import java.util.UUID
    folder (gzipped when that setting is on) and opens reading mode. */
 class DocumentEditActivity : AppCompatActivity() {
 
-    private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+    private val prefs by lazy { appPrefs }
 
     private lateinit var titleView: TextView
     private lateinit var body: EditText
@@ -108,7 +108,7 @@ class DocumentEditActivity : AppCompatActivity() {
     }
 
     private fun loadExisting() {
-        val tree = prefs.getString("tree", null) ?: return
+        val tree = prefs.libraryFolder ?: return
         val file = replacing ?: return
         lifecycleScope.launch {
             val text = withContext(Dispatchers.IO) {
@@ -141,7 +141,7 @@ class DocumentEditActivity : AppCompatActivity() {
         /* An existing document still being read has an empty editor, and
            saving that would replace the only copy. */
         if (saving || !bodyReady) return
-        val tree = prefs.getString("tree", null)
+        val tree = prefs.libraryFolder
         if (tree == null) {
             Toast.makeText(this, "Pick a download folder first — it's in Settings", Toast.LENGTH_LONG).show()
             return
@@ -203,8 +203,6 @@ class DocumentEditActivity : AppCompatActivity() {
             .show()
         input.requestFocus()
     }
-
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     companion object {
         private const val STATE_TITLE = "title"

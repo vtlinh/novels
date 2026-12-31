@@ -17,8 +17,8 @@ import kotlinx.coroutines.withContext
    title, and a single action on the right (here, new document). */
 class DocumentListActivity : AppCompatActivity() {
 
-    private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
-    private val folderKey get() = prefs.getString("tree", null)
+    private val prefs by lazy { appPrefs }
+    private val folderKey get() = prefs.libraryFolder
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,6 +82,4 @@ class DocumentListActivity : AppCompatActivity() {
                 DocumentFiles.openReader(this@DocumentListActivity, item.title, item.plainName)
             }
         }
-
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 }

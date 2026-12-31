@@ -2171,9 +2171,7 @@ class DownloadEngine(
             }
         }
         val done = try {
-            Zips.writeUnder(context.contentResolver, dir.uri, Zips.partName(name), name, "text/plain") {
-                it.write(text.toByteArray(Charsets.UTF_8))
-            }
+            Zips.writeText(context.contentResolver, dir.uri, name, text, compress = false)
         } catch (e: java.io.IOException) {
             throw RuntimeException(e.message)
         }

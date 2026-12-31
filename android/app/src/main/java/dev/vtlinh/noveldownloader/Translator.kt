@@ -346,29 +346,14 @@ class Translator(
         }
     } catch (e: Exception) { null }
 
-    private val compressOn: Boolean
-        get() = Compression.enabled(context)
-
-    private fun writeTranslated(tdir: DocumentFile, name: String, text: String): Boolean {
-        return try {
-            val body = Extractor.singleNewlines(Extractor.cleanEncoding(text))
-            /* same as the source chapters: written compressed rather than
-               saved plain for the post-download pass to rewrite */
-            if (compressOn &&
-                Zips.writeGzDoc(context.contentResolver, tdir.uri, "$name.gz", body) != null
-            ) {
-                return true
-            }
-            /* Through Zips.writeUnder, the same as a source chapter. Here a
-               short file left by a kill mid-write is a translation the next
-               run never re-sends — English truncated for good, at the API's
-               price. */
-            Zips.writeUnder(context.contentResolver, tdir.uri, Zips.partName(name), name, "text/plain") {
-                it.write(body.toByteArray(Charsets.UTF_8))
-            }
-            true
-        } catch (e: Exception) { false }
-    }
+    /* Never half a file under the real name: a short one left by a kill
+       mid-write is a translation the next run never re-sends — English
+       truncated for good, at the API's price. */
+    private fun writeTranslated(tdir: DocumentFile, name: String, text: String): Boolean = try {
+        val body = Extractor.singleNewlines(Extractor.cleanEncoding(text))
+        Zips.writeText(context.contentResolver, tdir.uri, name, body, Compression.enabled(context))
+        true
+    } catch (e: Exception) { false }
 
     private enum class Filed { SAVED, SKIPPED, MISNUMBERED, WRITE_FAILED }
 

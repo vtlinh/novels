@@ -97,6 +97,15 @@ object Zips {
         return writeGzUnder(cr, parentDocUri, name) { it.write(text.toByteArray(Charsets.UTF_8)) }
     }
 
+    /* Saves `text` as `name`, or as "`name`.gz" when `compress` is on and the
+       compressed file can be written. Half a file never carries the name;
+       see writeUnder. Throws IOException when neither can be written. */
+    fun writeText(cr: ContentResolver, parentDocUri: Uri, name: String, text: String, compress: Boolean): Uri =
+        (if (compress) writeGzDoc(cr, parentDocUri, "$name.gz", text) else null)
+            ?: writeUnder(cr, parentDocUri, partName(name), name, "text/plain") {
+                it.write(text.toByteArray(Charsets.UTF_8))
+            }
+
     /* Gzip under "$name$PART", renamed into place; null on any failure. */
     private fun writeGzUnder(
         cr: ContentResolver,
