@@ -400,6 +400,8 @@ class DownloadService : Service() {
                         false
                     }
                 }
+                /* a novel marked as read while it was downloading */
+                if (stillOurs) ReadPictures.start(applicationContext)
                 /* A service being taken down leaves the queue for the next time
                    the app is opened. */
                 if (stillOurs && !synchronized(queueLock) { closing }) {

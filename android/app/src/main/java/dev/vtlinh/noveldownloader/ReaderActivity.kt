@@ -2524,7 +2524,10 @@ class ReaderActivity : AppCompatActivity() {
         }
         setGenerateEnabled(gen, false)
         lifecycleScope.launch {
-            val outcome = withContext(Dispatchers.IO) { call(folder, dir, slug, chapter) }
+            val outcome = withContext(Dispatchers.IO) {
+                ReadPictures.asked(this@ReaderActivity, slug, chapter)
+                call(folder, dir, slug, chapter)
+            }
             if (outcome.getOrNull() == true && !asDocument()) showArrivedPicture()
             bindImageAction(gen, card)
         }

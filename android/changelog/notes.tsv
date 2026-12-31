@@ -3,10 +3,11 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
-	A lone "advertisement" label is left out of chapters again, and a sentence about clicking an ad is kept
-	Sharing a link into the app now says what came of it, and a dropped update download keeps the update that was already waiting
-	Downloads no longer cut real sentences that mention an ad out of chapters, and your place is kept when the site moves a chapter
-	A chapter saved in place of a removed one no longer shows the old chapter's picture
+	Marking a novel as read now removes its chapter pictures and stops new ones. Chapters, covers and pictures that came inside a book stay
+1.53.21	A lone "advertisement" label is left out of chapters again, and a sentence about clicking an ad is kept
+1.53.20	Sharing a link into the app now says what came of it, and a dropped update download keeps the update that was already waiting
+1.53.19	Downloads no longer cut real sentences that mention an ad out of chapters, and your place is kept when the site moves a chapter
+1.53.18	A chapter saved in place of a removed one no longer shows the old chapter's picture
 1.53.17	Sentences that send you to another novel website are dimmed whole and not read aloud
 1.53.16	Website names inside chapters are caught even when they are misspelled on purpose
 1.53.15	Switching language keeps your place in chapters with website names in them, and a page with only a website name is no longer saved as a chapter

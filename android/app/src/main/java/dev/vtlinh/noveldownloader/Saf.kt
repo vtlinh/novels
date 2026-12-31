@@ -21,7 +21,16 @@ object Saf {
         treeUri: Uri,
         docId: String,
         includeSize: Boolean = true,
-    ): List<Entry> {
+    ): List<Entry> = childrenOrNull(cr, treeUri, docId, includeSize) ?: emptyList()
+
+    /* The same, with null when the provider gave no answer, for a caller
+       that must not take that for an empty folder. */
+    fun childrenOrNull(
+        cr: ContentResolver,
+        treeUri: Uri,
+        docId: String,
+        includeSize: Boolean = true,
+    ): List<Entry>? {
         val out = ArrayList<Entry>()
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
         val cols = if (includeSize) arrayOf(
@@ -34,7 +43,8 @@ object Saf {
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
         )
-        cr.query(uri, cols, null, null, null)?.use { c ->
+        val cursor = cr.query(uri, cols, null, null, null) ?: return null
+        cursor.use { c ->
             while (c.moveToNext()) {
                 out.add(
                     Entry(

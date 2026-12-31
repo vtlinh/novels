@@ -50,6 +50,8 @@ class App : Application() {
                        notification from older builds. */
                     try { ImageService.dropLegacyNotification(applicationContext) } catch (e: Exception) {}
                     try { ImageService.startIfNeeded(applicationContext) } catch (e: Exception) {}
+                    /* after the download queue, whose novels it leaves alone */
+                    ReadPictures.start(applicationContext)
                 }
                 override fun onStop(owner: LifecycleOwner) {
                     TtsWarmup.onBackground()
