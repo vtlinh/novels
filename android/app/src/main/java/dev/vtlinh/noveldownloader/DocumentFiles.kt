@@ -173,13 +173,12 @@ object DocumentFiles {
             /* One of the document's two files would not go. If it is the one
                that was being read, nothing has changed and the save failed.
                If it is an older copy left beside it, the sidecar is now the
-               only place the text is right. */
+               only place the text is right, and it carries on to its name. */
             val before = stored.firstOrNull { it.plainName == old }
             if (before != null && Saf.exists(cr, treeUri, Zips.gzDocId(before.ref))) {
                 deleteNamed(cr, treeUri, dirId, sidecar)
                 throw java.io.IOException("could not replace $old")
             }
-            return sidecar
         }
         /* The original is gone; until the rename takes, the sidecar is the
            document. */

@@ -125,13 +125,16 @@ object BookCoverFetch {
     @Synchronized
     private fun write(dest: File, bytes: ByteArray, onlyIfAbsent: Boolean): Boolean {
         if (onlyIfAbsent && Covers.isPicture(dest)) return false
+        val tmp = File(dest.parentFile, dest.name + ".part")
         return try {
             dest.parentFile?.mkdirs()
-            val tmp = File(dest.parentFile, dest.name + ".part")
             tmp.writeBytes(bytes)
-            tmp.renameTo(dest).also { if (!it) tmp.delete() }
+            tmp.renameTo(dest)
         } catch (e: java.io.IOException) {
             false
+        } finally {
+            /* gone already when the rename took */
+            tmp.delete()
         }
     }
 
