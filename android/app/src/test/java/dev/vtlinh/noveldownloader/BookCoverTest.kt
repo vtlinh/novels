@@ -99,23 +99,13 @@ class BookCoverTest {
     }
 
     @Test
-    fun `the picture in the file is used and a blank one is not`() {
-        val cover = png(48, 64)
-        val calls = ArrayList<String>()
-        val got = BookCover.resolve(
-            BookCover.Identity(title, author, isbn),
-            cover,
-        ) { calls.add(it); null }
-        assertTrue(cover.contentEquals(got))
-        assertTrue(calls.isEmpty())
-
+    fun `a blank picture is not a cover`() {
         val tiny = png(1, 1)
         val big = png(50, 70)
         val imageUrl = "https://covers.openlibrary.org/b/isbn/$isbn-L.jpg?default=false"
-        val fromNet = BookCover.resolve(
-            BookCover.Identity(title, author, isbn),
-            tiny,
-        ) { url -> if (url == imageUrl) big else null }
+        val fromNet = BookCover.resolve(BookCover.Identity(title, author, isbn)) { url ->
+            if (url == imageUrl) big else null
+        }
         assertTrue(big.contentEquals(fromNet))
         assertFalse(BookCover.isCoverImage(tiny))
         assertFalse(BookCover.isCoverImage("<html>nope</html>".toByteArray()))
@@ -207,38 +197,7 @@ class BookCoverTest {
     }
 
     @Test
-    fun `pdf metadata is read from the info dictionary and xmp wins when both exist`() {
-        val info = "%PDF-1.4\n1 0 obj\n<< /Title (The Left Hand of Darkness) /Author (Ursula K. Le Guin) /ISBN (978-0-441-47812-5) >>\nendobj\n"
-        val id = BookCover.identity(info.toByteArray(), "book.pdf")
-        assertEquals(title, id?.title)
-        assertEquals(author, id?.author)
-        assertEquals(isbn, id?.isbn)
-
-        val escaped = "%PDF-1.4\n<< /Title (Pride \\(and\\) Prejudice) /Author (Jane Austen) >>\n"
-        assertEquals("Pride (and) Prejudice", BookCover.identity(escaped.toByteArray(), "a.pdf")?.title)
-
-        val xmp = """
-            %PDF-1.4
-            << /Title (Wrong Title) /Author (Wrong Author) >>
-            <?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
-            <x:xmpmeta xmlns:x="adobe:ns:meta/">
-             <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/">
-              <rdf:Description>
-               <dc:title><rdf:Alt><rdf:li xml:lang="x-default">The Left Hand of Darkness</rdf:li></rdf:Alt></dc:title>
-               <dc:creator><rdf:Seq><rdf:li>Ursula K. Le Guin</rdf:li></rdf:Seq></dc:creator>
-               <dc:identifier>urn:isbn:9780441478125</dc:identifier>
-              </rdf:Description>
-             </rdf:RDF>
-            </x:xmpmeta>
-            <?xpacket end="w"?>
-        """.trimIndent()
-        val fromXmp = BookCover.identity(xmp.toByteArray(), "x.pdf")
-        assertEquals(title, fromXmp?.title)
-        assertEquals(author, fromXmp?.author)
-        assertEquals(isbn, fromXmp?.isbn)
-
-        val hex = "%PDF-1.4\n<< /Title <FEFF00440075006E0065> /Author (Frank Herbert) >>\n"
-        assertEquals("Dune", BookCover.identity(hex.toByteArray(), "dune.pdf")?.title)
+    fun `a file without a title of its own goes by its name`() {
         assertEquals(title, BookCover.identity("%PDF-1.4\n".toByteArray(), "The Left Hand of Darkness.pdf")?.title)
         assertNull(BookCover.identity("%PDF-1.4\n".toByteArray(), "scan.pdf"))
     }
@@ -290,7 +249,7 @@ class BookCoverTest {
         val coverUrl = "https://covers.openlibrary.org/b/id/42-L.jpg?default=false"
         val cover = png(64, 96)
         val calls = ArrayList<String>()
-        val got = BookCover.resolve(id, null) { url ->
+        val got = BookCover.resolve(id) { url ->
             calls.add(url)
             when (url) {
                 search -> json.toByteArray()

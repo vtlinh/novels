@@ -96,7 +96,7 @@ object ImportedBook {
         Format.KINDLE -> "kindle"
     }
 
-    fun formatOf(name: String): Format? {
+    private fun formatOf(name: String): Format? {
         val n = name.substringAfterLast('/').substringAfterLast('\\').lowercase()
         return when {
             n.endsWith(".pdf") -> Format.PDF
@@ -174,12 +174,7 @@ object ImportedBook {
     fun read(name: String, bytes: ByteArray): Book {
         if (bytes.isEmpty()) throw CannotRead(EMPTY)
         if (bytes.size > MAX_BYTES) throw CannotRead(TOO_BIG)
-        val sniffed = sniff(bytes)
-        val hinted = formatOf(name)
-        if (hinted == Format.KINDLE && sniffed == null && name.lowercase().endsWith(".kfx")) {
-            throw CannotRead(KINDLE_UNSUPPORTED)
-        }
-        val format = sniffed ?: hinted ?: throw CannotRead(CHOOSE)
+        val format = formatOf(bytes, name) ?: throw CannotRead(CHOOSE)
         try {
             return when (format) {
                 Format.PDF -> readPdf(bytes, fallbackTitle(name))
@@ -192,6 +187,9 @@ object ImportedBook {
             throw CannotRead(COULDNT)
         }
     }
+
+    /* What the bytes are, or failing that what the name says they are. */
+    internal fun formatOf(bytes: ByteArray, name: String): Format? = sniff(bytes) ?: formatOf(name)
 
     private fun sniff(bytes: ByteArray): Format? = when {
         BookBytes.hasAt(bytes, 0, "%PDF-") -> Format.PDF
@@ -207,7 +205,7 @@ object ImportedBook {
         val toc = tocEntries(epub)
         val items = epub.items.associateBy { it.id }
         val docs = ArrayList<HtmlDoc>()
-        for (ref in epub.opf.allElements.filter { it.named("itemref") }) {
+        for (ref in epub.opf.allElements.filter { isNamed(it, "itemref") }) {
             val item = items[ref.attr("idref")] ?: continue
             if (item.isNav || item.isNcx || !item.isHtml) continue
             val path = epub.pathOf(item.href)
@@ -263,14 +261,14 @@ object ImportedBook {
             val isHtml = media.contains("html") || media.contains("xml") || isHtmlName(href.lowercase())
         }
 
-        val items = opf.allElements.filter { it.named("item") }.map { Item(it) }
+        val items = opf.allElements.filter { isNamed(it, "item") }.map { Item(it) }
 
         /* Where in the zip a file the package names is. */
         fun pathOf(href: String) = resolvePath(folderOf(opfPath), href)
 
         /* The book details under this name, blank ones left out. */
         fun texts(name: String): List<String> =
-            opf.allElements.filter { it.named(name) }.map { it.text().trim() }.filter { it.isNotEmpty() }
+            opf.allElements.filter { isNamed(it, name) }.map { it.text().trim() }.filter { it.isNotEmpty() }
 
         fun text(name: String) = texts(name).firstOrNull().orEmpty()
     }
@@ -281,7 +279,7 @@ object ImportedBook {
     internal fun openEpub(bytes: ByteArray, want: (String) -> Boolean = { true }): Epub? {
         val files = readZip(bytes) { it.endsWith(".opf", ignoreCase = true) || it.endsWith(CONTAINER, ignoreCase = true) || want(it) }
         val opfPath = xml(zipFind(files, CONTAINER) ?: return null)
-            .allElements.firstOrNull { it.named("rootfile") }?.attr("full-path")?.trim().orEmpty()
+            .allElements.firstOrNull { isNamed(it, "rootfile") }?.attr("full-path")?.trim().orEmpty()
         return Epub(files, opfPath, xml(zipFind(files, opfPath) ?: return null))
     }
 
@@ -289,7 +287,7 @@ object ImportedBook {
         Jsoup.parse(ByteArrayInputStream(bytes), null, "", Parser.xmlParser())
 
     /* By name alone: files disagree on the prefix ("dc:title", "title"). */
-    internal fun Element.named(name: String) = tagName().substringAfter(':').equals(name, ignoreCase = true)
+    internal fun isNamed(el: Element, name: String) = el.tagName().substringAfter(':').equals(name, ignoreCase = true)
 
     /* One line of the book's own table of contents: the file it points
        at, the element id inside it (empty for the top of the file). */
@@ -307,7 +305,7 @@ object ImportedBook {
            landmarks would cut the book at every printed page */
         var path = ""
         load(epub.items.firstOrNull { it.isNav })?.let { (p, doc) ->
-            doc.allElements.firstOrNull { it.named("nav") && it.attr("epub:type").split(' ').contains("toc") }
+            doc.allElements.firstOrNull { isNamed(it, "nav") && it.attr("epub:type").split(' ').contains("toc") }
                 ?.let { toc ->
                     path = p
                     for (a in toc.select("a[href]")) links.add(a.attr("href") to a.text().trim())
@@ -315,9 +313,9 @@ object ImportedBook {
         }
         if (links.isEmpty()) load(epub.items.firstOrNull { it.isNcx })?.let { (p, doc) ->
             path = p
-            for (point in doc.allElements.filter { it.named("navPoint") }) {
-                val src = point.children().firstOrNull { it.named("content") }?.attr("src").orEmpty()
-                val label = point.children().firstOrNull { it.named("navLabel") }?.text()?.trim().orEmpty()
+            for (point in doc.allElements.filter { isNamed(it, "navPoint") }) {
+                val src = point.children().firstOrNull { isNamed(it, "content") }?.attr("src").orEmpty()
+                val label = point.children().firstOrNull { isNamed(it, "navLabel") }?.text()?.trim().orEmpty()
                 if (src.isNotEmpty()) links.add(src to label)
             }
         }

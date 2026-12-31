@@ -4,7 +4,6 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
-import java.io.ByteArrayOutputStream
 import java.io.InputStream
 
 /* Copy a PDF, EPUB, or Kindle file into the library as an ordinary novel:
@@ -31,9 +30,11 @@ object BookImport {
         for (s in store.chapterSlugs(folder)) taken.add(Ownership.normKey(s))
         val slug = ImportedBook.uniqueSlug(ImportedBook.slugFor(book.title, displayName), taken)
         save(ctx, tree, book, slug, ImportedBook.urlFor(book.format), onProgress)
+        onProgress("Looking for a cover…")
         if (book.format == ImportedBook.Format.PDF) {
-            onProgress("Looking for a cover…")
             CoverPicks.saveFromPdf(ctx, slug, bytes)
+        } else {
+            CoverPicks.optional { BookCoverFetch.fromFile(ctx, slug, bytes, displayName) }
         }
         return ImportedBook.summary(book.title, book.chapters.size, book.byPage)
     }
@@ -143,17 +144,9 @@ object BookImport {
 
     /* A book file read whole, refused past the size the library takes. */
     internal fun readCapped(input: InputStream): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(64 * 1024)
-        var total = 0
-        while (true) {
-            val n = input.read(buf)
-            if (n < 0) break
-            total += n
-            if (total > ImportedBook.MAX_BYTES) throw ImportedBook.CannotRead(ImportedBook.TOO_BIG)
-            out.write(buf, 0, n)
-        }
-        if (out.size() == 0) throw ImportedBook.CannotRead(ImportedBook.EMPTY)
-        return out.toByteArray()
+        val bytes = BookBytes.readLimited(input, ImportedBook.MAX_BYTES)
+            ?: throw ImportedBook.CannotRead(ImportedBook.TOO_BIG)
+        if (bytes.isEmpty()) throw ImportedBook.CannotRead(ImportedBook.EMPTY)
+        return bytes
     }
 }
