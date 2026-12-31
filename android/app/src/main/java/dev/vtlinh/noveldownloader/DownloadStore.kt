@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 import org.json.JSONArray
 
 /* One submitted-but-not-yet-collected Message Batch, kept so a batch orphaned
@@ -20,7 +21,18 @@ data class PendingBatch(
     val tries: Int,
     val wantTitle: String?,   // non-null on a title-translation batch (custom_id "title")
     val urls: List<String> = emptyList(),
-)
+) {
+    val size: Int get() = maxOf(files.size, urls.size)
+
+    /* The filename the i-th chapter lives under today, given the index's page
+       -> filename map. Null when it can no longer be placed: a recorded page
+       that is gone must not fall back to the submitted name, where another
+       chapter may sit by now. The name answers only for records with no page. */
+    fun nameNow(i: Int, nowNamed: Map<String, String>): String? {
+        val url = urls.getOrNull(i)?.takeIf { it.isNotEmpty() }
+        return if (url != null) nowNamed[url] else files.getOrNull(i)
+    }
+}
 
 /* App-private SQLite index of downloaded chapters, keyed by (folder, slug).
    It's a fast cache, NOT the source of truth — the folder on disk is. Each
@@ -108,6 +120,12 @@ class DownloadStore private constructor(context: Context) :
     companion object {
         private const val RETAIN_MS = 29L * 24 * 60 * 60 * 1000   // Anthropic keeps batch results 29 days
 
+        private const val NOVEL = "folder=? AND slug=?"
+
+        /* What a chapter has besides its own row, keyed by (folder, slug,
+           chapter) — so it has to move and go when the chapter does. */
+        internal val PICTURE_TABLES = listOf("chapter_image_req", "chapter_image", "chapter_picture")
+
         /* One helper for the whole process. Every caller used to build its
            own — dozens of sites, several per call inside hot helpers — and
            each was a fresh SQLiteOpenHelper with its own connection that
@@ -158,28 +176,56 @@ class DownloadStore private constructor(context: Context) :
                 "WHERE c.folder=? AND c.slug=? AND c.pos>=0"
     }
 
-    /* The statements themselves live in Schema, which has no Android in it, so
-       the migrations can be replayed against a real SQLite in a plain JVM test
-       — see SchemaTest. They run once per install, on data nobody can get
-       back, which is not something to leave resting on a careful reading. */
-    private fun on(db: SQLiteDatabase) = object : Schema.Exec {
-        override fun exec(sql: String) = db.execSQL(sql)
+    /* ---- the shapes nearly every statement here takes ---- */
+
+    private fun exec(sql: String, vararg args: Any?) = writableDatabase.execSQL(sql, args)
+
+    private inline fun <T> rows(
+        table: String,
+        columns: Array<String>,
+        where: String,
+        args: Array<String>,
+        order: String? = null,
+        read: (Cursor) -> T,
+    ): List<T> {
+        val out = ArrayList<T>()
+        readableDatabase.query(table, columns, where, args, null, null, order).use { c ->
+            while (c.moveToNext()) out.add(read(c))
+        }
+        return out
     }
 
-    override fun onCreate(db: SQLiteDatabase) = Schema.create(on(db))
+    /* the first row's first column as text; null when there is no such row */
+    private fun text(table: String, column: String, where: String, vararg args: String): String? =
+        readableDatabase.query(table, arrayOf(column), where, args, null, null, null, "1")
+            .use { c -> if (c.moveToFirst()) c.getString(0) else null }
+
+    private fun int(sql: String, vararg args: String): Int =
+        readableDatabase.rawQuery(sql, args).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
+    private fun updateNovel(folder: String, slug: String, set: String, vararg args: Any?) =
+        exec("UPDATE novels SET $set WHERE $NOVEL", *args, folder, slug)
+
+    private fun insertNovelIfMissing(folder: String, slug: String, url: String, title: String, started: Long) =
+        exec(
+            "INSERT OR IGNORE INTO novels(folder,slug,url,title,started,total,complete) VALUES(?,?,?,?,?,-1,0)",
+            folder, slug, url, title, started,
+        )
+
+    /* The statements themselves live in Schema, which has no Android in it, so
+       they can be run against a real SQLite in a plain JVM test. */
+    override fun onCreate(db: SQLiteDatabase) = Schema.create(db::execSQL)
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) =
-        Schema.upgrade(on(db), oldVersion)
+        Schema.upgrade(oldVersion)
 
     /* ---- site chapter order (reader sorts by this, not by filename) ---- */
 
     fun setChapterOrder(folder: String, slug: String, orderedFilenames: List<String>) {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            db.delete("chapter_order", "folder=? AND slug=?", arrayOf(folder, slug))
+        writableDatabase.transaction {
+            delete("chapter_order", NOVEL, arrayOf(folder, slug))
             for ((i, fn) in orderedFilenames.withIndex()) {
-                db.execSQL(
+                execSQL(
                     "INSERT OR REPLACE INTO chapter_order(folder,slug,filename,ord) VALUES(?,?,?,?)",
                     arrayOf(folder, slug, fn, i),
                 )
@@ -188,11 +234,8 @@ class DownloadStore private constructor(context: Context) :
                already in flight passing the staleness check and writing its
                listing — sorted by the order we just replaced — straight back
                over the delete, where nothing would invalidate it again. */
-            db.delete("chlist", "folder=? AND slug=?", arrayOf(folder, slug))   // order changed
+            delete("chlist", NOVEL, arrayOf(folder, slug))   // order changed
             bumpChlistEpoch(folder, slug)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -219,12 +262,10 @@ class DownloadStore private constructor(context: Context) :
     ) {
         /* -1 means the caller isn't tracking it (nothing changed under them) */
         if (seenEpoch >= 0 && seenEpoch != chapterListEpoch(folder, slug)) return
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            db.delete("chlist", "folder=? AND slug=?", arrayOf(folder, slug))
+        writableDatabase.transaction {
+            delete("chlist", NOVEL, arrayOf(folder, slug))
             for ((i, name) in list.ordered.withIndex()) {
-                db.execSQL(
+                execSQL(
                     "INSERT INTO chlist(folder,slug,pos,name,src,tr) VALUES(?,?,?,?,?,?)",
                     arrayOf(folder, slug, i, name, list.source[name] ?: "", list.translated[name] ?: ""),
                 )
@@ -235,7 +276,7 @@ class DownloadStore private constructor(context: Context) :
                remove one and leave the other */
             list.stamp?.let { s ->
                 val (dir, tr) = Folder.encodeStamp(s)
-                db.execSQL(
+                execSQL(
                     "INSERT INTO chlist(folder,slug,pos,name,src,tr) VALUES(?,?,?,?,?,?)",
                     arrayOf(folder, slug, STAMP_POS, "", dir, tr),
                 )
@@ -264,7 +305,7 @@ class DownloadStore private constructor(context: Context) :
                folder describe the same book in two vocabularies. Writing 0
                there made a 700-chapter novel read "0 chapters" after one
                status check, and auto-download re-fetched the whole thing. */
-            db.execSQL(
+            execSQL(
                 "UPDATE novels SET disk_count = CASE WHEN (" + LISTED_COUNT_SQL + ") > 0 " +
                     "THEN (" + LISTED_COUNT_SQL + ") " +
                     "ELSE ? END WHERE folder=? AND slug=?",
@@ -277,10 +318,7 @@ class DownloadStore private constructor(context: Context) :
                the resurrected listing again. The epoch bump is in-memory and
                immediate, so a second read here closes the window: a clear
                that starts after this point deletes our rows itself. */
-            if (seenEpoch >= 0 && seenEpoch != chapterListEpoch(folder, slug)) return
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+            if (seenEpoch >= 0 && seenEpoch != chapterListEpoch(folder, slug)) return   // rolled back
         }
     }
 
@@ -297,21 +335,19 @@ class DownloadStore private constructor(context: Context) :
        mayResume sent it down the resumed check that never runs the
        rename/dedupe repair, the sweep computed missing = 0 so auto-download
        never fired, and with extras equal to holes it latched complete. */
-    fun chapterListCount(folder: String, slug: String): Int {
+    fun chapterListCount(folder: String, slug: String): Int =
         /* the listed-only count when it counts ANYTHING; the raw count when
            the join matches nothing — zero overlap means the order and the
            folder name the same book in two vocabularies (a scan-adopted
            legacy library), not that the folder is empty. Answering 0 there
            had the Library read "0 chapters" over a full novel and
            auto-download re-fetch all of it. */
-        readableDatabase.rawQuery(
+        int(
             "SELECT CASE WHEN (" + LISTED_COUNT_SQL + ") > 0 " +
                 "THEN (" + LISTED_COUNT_SQL + ") " +
                 "ELSE (SELECT COUNT(*) FROM chlist WHERE folder=? AND slug=? AND pos>=0) END",
-            arrayOf(folder, slug, folder, slug, folder, slug),
-        ).use { c -> if (c.moveToNext()) return c.getInt(0) }
-        return 0
-    }
+            folder, slug, folder, slug, folder, slug,
+        )
 
     fun getChapterList(folder: String, slug: String): CachedChapterList? {
         val ordered = ArrayList<String>()
@@ -345,8 +381,7 @@ class DownloadStore private constructor(context: Context) :
        over: an open chapter list folds saved names into the listing it
        holds, and only add's change is one a name can describe. */
     private fun bumpChlistEpoch(folder: String, slug: String, saved: Boolean = false) {
-        val k = epochKey(folder, slug)
-        chlistEpochs[k] = (chlistEpochs[k] ?: 0L) + 1
+        chlistEpochs.merge(epochKey(folder, slug), 1L, Long::plus)   // up to 50 savers at once
         if (!saved) LiveSaves.reset(folder, slug)
     }
 
@@ -391,84 +426,41 @@ class DownloadStore private constructor(context: Context) :
        folder they keep other things in, and needs to stay inside these. */
     fun ownedDirNames(folder: String): Set<String> {
         val out = HashSet<String>()
-        readableDatabase.query(
-            "folder_owner", arrayOf("name"), "folder=?", arrayOf(folder), null, null, null,
-        ).use { c ->
-            while (c.moveToNext()) c.getString(0)?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
-        }
-        /* `dir_name` alone is not enough, and the caller's "empty set → walk
-           everything" fallback does not cover the gap: v19 seeds the column
-           from folder_owner, which v18 seeds from `titles` — the TRANSLATED
-           title cache. So every untranslated novel from before v19 upgrades
-           with no directory and no owner row, and the scan skips novels it
-           already knows. Download one new novel and the set stops being empty,
-           at which point every one of those older novels drops out of the
-           compress pass for good: the pass reports "nothing changed",
-           declares itself converged and clears its resume flag, and turning
-           compression off leaves that library gzipped with nothing that will
-           ever unpack it.
-
-           So fall back per NOVEL, not for the set as a whole — the same
-           chain dirNameOrGuess uses, which is the best answer available for a
-           row that predates the column. */
-        for (rec in novels(folder)) {
-            val dir = Ownership.recordedDir(
-                dirNameFor(folder, rec.slug), getTitle(folder, rec.slug), rec.title, rec.slug,
-            )
-            if (dir.isNotEmpty()) out.add(dir)
-        }
+        rows("folder_owner", arrayOf("name"), "folder=?", arrayOf(folder)) { it.getString(0) }
+            .filterNotTo(out) { it.isNullOrEmpty() }
+        /* Per NOVEL, recorded or guessed, not "the owners, or else the
+           guesses": a novel from before directories were recorded has neither
+           a directory nor an owner row, and once any other novel had one it
+           dropped out of the compress pass for good. */
+        diskCaches(folder).mapTo(out) { it.dirName }
         return out
     }
 
-    fun getChapterOrder(folder: String, slug: String): Map<String, Int> {
-        val out = HashMap<String, Int>()
-        readableDatabase.query(
-            "chapter_order", arrayOf("filename", "ord"),
-            "folder=? AND slug=?", arrayOf(folder, slug), null, null, null,
-        ).use { c -> while (c.moveToNext()) out[c.getString(0)] = c.getInt(1) }
-        return out
-    }
+    fun getChapterOrder(folder: String, slug: String): Map<String, Int> =
+        rows("chapter_order", arrayOf("filename", "ord"), NOVEL, arrayOf(folder, slug)) {
+            it.getString(0) to it.getInt(1)
+        }.toMap()
 
-    fun chapterOrderCount(folder: String, slug: String): Int {
-        readableDatabase.rawQuery(
-            "SELECT COUNT(*) FROM chapter_order WHERE folder=? AND slug=?", arrayOf(folder, slug),
-        ).use { c -> if (c.moveToNext()) return c.getInt(0) }
-        return 0
-    }
+    fun chapterOrderCount(folder: String, slug: String): Int =
+        int("SELECT COUNT(*) FROM chapter_order WHERE $NOVEL", folder, slug)
 
     /* stamp a novel as just-started reading aloud */
-    fun setLastRead(folder: String, slug: String, now: Long) {
-        writableDatabase.execSQL(
-            "UPDATE novels SET last_read=? WHERE folder=? AND slug=?", arrayOf(now, folder, slug),
-        )
-    }
+    fun setLastRead(folder: String, slug: String, now: Long) =
+        updateNovel(folder, slug, "last_read=?", now)
 
     /* stamp a novel as just-downloaded (equal-star ties sort newest first) */
-    fun touchNovel(folder: String, slug: String, now: Long) {
-        writableDatabase.execSQL(
-            "UPDATE novels SET last_dl=? WHERE folder=? AND slug=?", arrayOf(now, folder, slug),
-        )
-    }
+    fun touchNovel(folder: String, slug: String, now: Long) =
+        updateNovel(folder, slug, "last_dl=?", now)
 
     /* ---- one-time root-folder scan marker ---- */
 
-    fun isScanned(folder: String): Boolean {
-        readableDatabase.query(
-            "scanned", arrayOf("at"), "folder=?", arrayOf(folder), null, null, null,
-        ).use { c -> return c.moveToNext() }
-    }
+    fun isScanned(folder: String): Boolean = text("scanned", "at", "folder=?", folder) != null
 
-    fun markScanned(folder: String, now: Long) {
-        writableDatabase.execSQL(
-            "INSERT OR REPLACE INTO scanned(folder,at) VALUES(?,?)", arrayOf(folder, now),
-        )
-    }
+    fun markScanned(folder: String, now: Long) =
+        exec("INSERT OR REPLACE INTO scanned(folder,at) VALUES(?,?)", folder, now)
 
-    fun setDiskCount(folder: String, slug: String, n: Int) {
-        writableDatabase.execSQL(
-            "UPDATE novels SET disk_count=? WHERE folder=? AND slug=?", arrayOf(n, folder, slug),
-        )
-    }
+    fun setDiskCount(folder: String, slug: String, n: Int) =
+        updateNovel(folder, slug, "disk_count=?", n)
 
     /* ---- per-novel on-disk size (Settings "Used") ----
 
@@ -485,7 +477,6 @@ class DownloadStore private constructor(context: Context) :
            clear / clearUris, and every other caller that drops the
            listing because files moved (download, delete, rename,
            re-download, translation handover).
-         - addAll: deletes chlist itself, so it forgets too.
          - writeTranslated: translation does not touch chlist.
          - CompressService: each directory it actually rewrote, matched
            by recorded dir_name, folder_owner, or the name Settings
@@ -509,53 +500,43 @@ class DownloadStore private constructor(context: Context) :
         val stamp: Folder.Stamp?,
     )
 
-    fun diskCaches(folder: String): List<DiskCache> {
-        val out = ArrayList<DiskCache>()
-        readableDatabase.query(
-            "novels",
-            arrayOf("slug", "title", "dir_name", "disk_bytes", "disk_stamp_dir", "disk_stamp_tr"),
-            "folder=?", arrayOf(folder), null, null, null,
+    /* `dirName` by the same chain as dirNameOrGuess, in one query for the
+       whole library. */
+    fun diskCaches(folder: String): List<DiskCache> =
+        readableDatabase.rawQuery(
+            "SELECT n.slug, n.title, n.dir_name, t.english, " +
+                "n.disk_bytes, n.disk_stamp_dir, n.disk_stamp_tr " +
+                "FROM novels n LEFT JOIN titles t ON t.folder=n.folder AND t.slug=n.slug " +
+                "WHERE n.folder=?",
+            arrayOf(folder),
         ).use { c ->
+            val out = ArrayList<DiskCache>()
             while (c.moveToNext()) {
                 val slug = c.getString(0)
-                val title = c.getString(1) ?: ""
-                val recorded = c.getString(2)?.ifEmpty { null }
-                val name = recorded ?: Extractor.folderName(title.ifEmpty { slug }, slug)
-                val bytes = if (c.isNull(3)) -1L else c.getLong(3)
-                val stamp = Folder.decodeStamp(c.getString(4) ?: "", c.getString(5) ?: "")
-                out.add(DiskCache(slug, name, bytes, stamp))
+                out.add(
+                    DiskCache(
+                        slug,
+                        Ownership.recordedDir(c.getString(2), c.getString(3), c.getString(1) ?: "", slug),
+                        if (c.isNull(4)) -1L else c.getLong(4),
+                        Folder.decodeStamp(c.getString(5) ?: "", c.getString(6) ?: ""),
+                    ),
+                )
             }
+            out
         }
-        return out
-    }
 
     fun setDiskBytes(folder: String, slug: String, bytes: Long, stamp: Folder.Stamp) {
-        val enc = Folder.encodeStamp(stamp)
-        writableDatabase.execSQL(
-            "UPDATE novels SET disk_bytes=?, disk_stamp_dir=?, disk_stamp_tr=? " +
-                "WHERE folder=? AND slug=?",
-            arrayOf(bytes, enc.first, enc.second, folder, slug),
-        )
+        val (dir, tr) = Folder.encodeStamp(stamp)
+        updateNovel(folder, slug, "disk_bytes=?, disk_stamp_dir=?, disk_stamp_tr=?", bytes, dir, tr)
     }
 
-    fun forgetDiskBytes(folder: String, slug: String) {
-        writableDatabase.execSQL(FORGET_DISK_BYTES_SQL, arrayOf(folder, slug))
-    }
+    fun forgetDiskBytes(folder: String, slug: String) = exec(FORGET_DISK_BYTES_SQL, folder, slug)
 
+    /* By the name each novel's folder goes by, and by the owner on record:
+       either may be the only link from a rewritten folder to its novel. */
     fun forgetDiskBytesForDir(folder: String, dirName: String) {
-        val slugs = HashSet<String>()
-        readableDatabase.query(
-            "novels", arrayOf("slug"), "folder=? AND dir_name=?",
-            arrayOf(folder, dirName), null, null, null,
-        ).use { c -> while (c.moveToNext()) slugs.add(c.getString(0)) }
-        /* A novel whose directory was never recorded still lives under
-           the name rebuilt from the title — the same name the compress
-           pass walks — and folder_owner may be the only link. Matching
-           dir_name alone would leave those rows cached after a rewrite. */
+        val slugs = diskCaches(folder).filter { it.dirName == dirName }.mapTo(HashSet()) { it.slug }
         slugOwningName(folder, dirName)?.let { slugs.add(it) }
-        for (row in diskCaches(folder)) {
-            if (row.dirName == dirName) slugs.add(row.slug)
-        }
         for (slug in slugs) forgetDiskBytes(folder, slug)
     }
 
@@ -564,15 +545,8 @@ class DownloadStore private constructor(context: Context) :
     /* record a novel the first time it downloads; url/title refresh each run
        but the original started timestamp is kept */
     fun registerNovel(folder: String, slug: String, url: String, title: String, now: Long) {
-        val db = writableDatabase
-        db.execSQL(
-            "INSERT OR IGNORE INTO novels(folder,slug,url,title,started,total,complete) VALUES(?,?,?,?,?,-1,0)",
-            arrayOf(folder, slug, url, title, now),
-        )
-        db.execSQL(
-            "UPDATE novels SET url=?, title=? WHERE folder=? AND slug=?",
-            arrayOf(url, title, folder, slug),
-        )
+        insertNovelIfMissing(folder, slug, url, title, now)
+        updateNovel(folder, slug, "url=?, title=?", url, title)
     }
 
     /* Record which URL answered for a novel, WITHOUT touching its title.
@@ -583,12 +557,8 @@ class DownloadStore private constructor(context: Context) :
        folder on disk, and every screen that rebuilds a folder name from the
        title lost the novel. */
     fun recordNovelUrl(folder: String, slug: String, url: String, titleIfNew: String, now: Long) {
-        val db = writableDatabase
-        db.execSQL(
-            "INSERT OR IGNORE INTO novels(folder,slug,url,title,started,total,complete) VALUES(?,?,?,?,?,-1,0)",
-            arrayOf(folder, slug, url, titleIfNew, now),
-        )
-        db.execSQL("UPDATE novels SET url=? WHERE folder=? AND slug=?", arrayOf(url, folder, slug))
+        insertNovelIfMissing(folder, slug, url, titleIfNew, now)
+        updateNovel(folder, slug, "url=?", url)
     }
 
     private val novelColumns = arrayOf(
@@ -627,15 +597,8 @@ class DownloadStore private constructor(context: Context) :
         )
     }
 
-    fun novels(folder: String): List<NovelRec> {
-        val out = ArrayList<NovelRec>()
-        readableDatabase.query(
-            "novels", novelColumns, "folder=?", arrayOf(folder), null, null, null,
-        ).use { c ->
-            while (c.moveToNext()) out.add(readNovel(c))
-        }
-        return out
-    }
+    fun novels(folder: String): List<NovelRec> =
+        rows("novels", novelColumns, "folder=?", arrayOf(folder)) { readNovel(it) }
 
     /* One novel's row, for the screens that hold a slug rather than a list.
 
@@ -652,27 +615,17 @@ class DownloadStore private constructor(context: Context) :
        this read one row, not every novel's description; only a miss pays
        for the full scan the normKey match needs. */
     fun novel(folder: String, slug: String): NovelRec? =
-        readableDatabase.query(
-            "novels", novelColumns, "folder=? AND slug=?", arrayOf(folder, slug), null, null, null,
-        ).use { c -> if (c.moveToFirst()) readNovel(c) else null }
+        rows("novels", novelColumns, NOVEL, arrayOf(folder, slug)) { readNovel(it) }.firstOrNull()
             ?: novels(folder).firstOrNull { Ownership.normKey(it.slug) == Ownership.normKey(slug) }
 
     /* ---- per-novel settings ---- */
 
-    fun setAutoDownload(folder: String, slug: String, on: Boolean) {
-        writableDatabase.execSQL(
-            "UPDATE novels SET auto_dl=? WHERE folder=? AND slug=?",
-            arrayOf(if (on) 1 else 0, folder, slug),
-        )
-    }
+    fun setAutoDownload(folder: String, slug: String, on: Boolean) =
+        updateNovel(folder, slug, "auto_dl=?", if (on) 1 else 0)
 
     /* null puts the novel back on the app-wide switch */
-    fun setTranslate(folder: String, slug: String, on: Boolean?) {
-        writableDatabase.execSQL(
-            "UPDATE novels SET translate=? WHERE folder=? AND slug=?",
-            arrayOf(if (on == null) -1 else if (on) 1 else 0, folder, slug),
-        )
-    }
+    fun setTranslate(folder: String, slug: String, on: Boolean?) =
+        updateNovel(folder, slug, "translate=?", if (on == null) -1 else if (on) 1 else 0)
 
     /* Should this novel be translated, given what the app-wide switch says?
 
@@ -686,43 +639,26 @@ class DownloadStore private constructor(context: Context) :
        from its chapter index — an UPDATE alone would silently drop the mark.
        Clearing it hands the answer back to the site. */
     fun setMarkedComplete(folder: String, slug: String, title: String, on: Boolean) {
-        val db = writableDatabase
-        db.execSQL(
-            "INSERT OR IGNORE INTO novels(folder,slug,url,title,started,total,complete) VALUES(?,?,'',?,0,-1,0)",
-            arrayOf(folder, slug, title),
-        )
-        db.execSQL(
-            "UPDATE novels SET marked_complete=? WHERE folder=? AND slug=?",
-            arrayOf(if (on) 1 else 0, folder, slug),
-        )
+        insertNovelIfMissing(folder, slug, "", title, 0L)
+        updateNovel(folder, slug, "marked_complete=?", if (on) 1 else 0)
     }
 
     /* null / empty puts the novel back on chapter-text detection */
-    fun setTtsLang(folder: String, slug: String, lang: String?) {
-        writableDatabase.execSQL(
-            "UPDATE novels SET tts_lang=? WHERE folder=? AND slug=?",
-            arrayOf(Voices.pin(lang).orEmpty(), folder, slug),
-        )
-    }
+    fun setTtsLang(folder: String, slug: String, lang: String?) =
+        updateNovel(folder, slug, "tts_lang=?", Voices.pin(lang).orEmpty())
 
     /* ---- listing resume point (see Resume) ---- */
 
-    fun setResumePoint(folder: String, slug: String, point: Resume.Point?) {
-        writableDatabase.execSQL(
-            "UPDATE novels SET resume_page=?, resume_url=?, resume_before=? WHERE folder=? AND slug=?",
-            arrayOf(
-                point?.page ?: 0, point?.url.orEmpty(), point?.before ?: 0,
-                folder, slug,
-            ),
+    fun setResumePoint(folder: String, slug: String, point: Resume.Point?) =
+        updateNovel(
+            folder, slug, "resume_page=?, resume_url=?, resume_before=?",
+            point?.page ?: 0, point?.url.orEmpty(), point?.before ?: 0,
         )
-    }
 
-    fun removeNovel(folder: String, slug: String) {
-        writableDatabase.delete("novels", "folder=? AND slug=?", arrayOf(folder, slug))
-        writableDatabase.delete("chapter_image_req", "folder=? AND slug=?", arrayOf(folder, slug))
-        writableDatabase.delete("chapter_image", "folder=? AND slug=?", arrayOf(folder, slug))
-        writableDatabase.delete("chapter_picture", "folder=? AND slug=?", arrayOf(folder, slug))
-    }
+    fun removeNovel(folder: String, slug: String) =
+        writableDatabase.transaction {
+            for (table in PICTURE_TABLES + "novels") delete(table, NOVEL, arrayOf(folder, slug))
+        }
 
     /* ---- Slack chapter images (request threads + file→image link) ---- */
 
@@ -1092,61 +1028,34 @@ class DownloadStore private constructor(context: Context) :
             args.add(siteRating.coerceIn(0.0, 10.0))
         }
         if (cols.isEmpty()) return
-        args.add(folder)
-        args.add(slug)
-        writableDatabase.execSQL(
-            "UPDATE novels SET ${cols.joinToString(", ")} WHERE folder=? AND slug=?",
-            args.toTypedArray(),
-        )
+        updateNovel(folder, slug, cols.joinToString(", "), *args.toTypedArray())
     }
 
     /* The reader's own words for a book added from the phone. Blank is an
        answer here, unlike in setNovelInfo: it clears the author or the
        description. The folder keeps the name it was given (dir_name). */
-    fun setBookDetails(folder: String, slug: String, title: String, author: String, description: String) {
-        writableDatabase.execSQL(
-            "UPDATE novels SET title=?, author=?, description=? WHERE folder=? AND slug=?",
-            arrayOf(title, author, description, folder, slug),
-        )
-    }
+    fun setBookDetails(folder: String, slug: String, title: String, author: String, description: String) =
+        updateNovel(folder, slug, "title=?, author=?, description=?", title, author, description)
 
     fun updateNovelCheck(folder: String, slug: String, total: Int, complete: Boolean) {
         /* Read the old total first. A higher one means chapters arrived;
            the first total a novel ever gets does not. */
-        val previous = novelTotal(folder, slug)
-        writableDatabase.execSQL(
-            "UPDATE novels SET total=?, complete=? WHERE folder=? AND slug=?",
-            arrayOf(total, if (complete) 1 else 0, folder, slug),
-        )
+        val previous = int("SELECT total FROM novels WHERE $NOVEL", folder, slug)
+        updateNovel(folder, slug, "total=?, complete=?", total, if (complete) 1 else 0)
         if (LibraryUnread.grew(previous, total)) {
             prefs.edit().putLong(LibraryUnread.ADDED_PREFIX + slug, System.currentTimeMillis()).apply()
         }
     }
 
-    private fun novelTotal(folder: String, slug: String): Int {
-        readableDatabase.rawQuery(
-            "SELECT total FROM novels WHERE folder=? AND slug=?",
-            arrayOf(folder, slug),
-        ).use { c -> if (c.moveToNext()) return c.getInt(0) }
-        return 0
-    }
-
     /* distinct novels present in the chapter index but never registered
        (downloaded by an app version before the novels table existed) */
-    fun chapterSlugs(folder: String): List<String> {
-        val out = ArrayList<String>()
+    fun chapterSlugs(folder: String): List<String> =
         readableDatabase.query(
             true, "chapters", arrayOf("slug"), "folder=?", arrayOf(folder), null, null, "slug", null,
-        ).use { c -> while (c.moveToNext()) out.add(c.getString(0)) }
-        return out
-    }
+        ).use { c -> generateSequence { if (c.moveToNext()) c.getString(0) else null }.toList() }
 
-    fun chapterCount(folder: String, slug: String): Int {
-        readableDatabase.rawQuery(
-            "SELECT COUNT(*) FROM chapters WHERE folder=? AND slug=?", arrayOf(folder, slug),
-        ).use { c -> if (c.moveToNext()) return c.getInt(0) }
-        return 0
-    }
+    fun chapterCount(folder: String, slug: String): Int =
+        int("SELECT COUNT(*) FROM chapters WHERE $NOVEL", folder, slug)
 
     /* Does the index know about any OTHER novel in this tree?
 
@@ -1157,29 +1066,15 @@ class DownloadStore private constructor(context: Context) :
        (or its data cleared) on top of a library that is still on disk. If it
        does know other novels, an unclaimed folder under our name may well be
        one of theirs, from before names were recorded, and we step aside. */
-    fun hasOtherChapters(folder: String, slug: String): Boolean {
-        readableDatabase.rawQuery(
-            "SELECT EXISTS(SELECT 1 FROM chapters WHERE folder=? AND slug<>?)",
-            arrayOf(folder, slug),
-        ).use { c -> if (c.moveToNext()) return c.getInt(0) != 0 }
-        return false
-    }
+    fun hasOtherChapters(folder: String, slug: String): Boolean =
+        int("SELECT EXISTS(SELECT 1 FROM chapters WHERE folder=? AND slug<>?)", folder, slug) != 0
 
     /* ---- translated novel-folder name cache: slug -> "English (Vietnamese)" ---- */
 
-    fun getTitle(folder: String, slug: String): String? {
-        readableDatabase.query(
-            "titles", arrayOf("english"), "folder=? AND slug=?", arrayOf(folder, slug), null, null, null,
-        ).use { c -> if (c.moveToNext()) return c.getString(0) }
-        return null
-    }
+    fun getTitle(folder: String, slug: String): String? = text("titles", "english", NOVEL, folder, slug)
 
-    fun setTitle(folder: String, slug: String, english: String) {
-        writableDatabase.execSQL(
-            "INSERT OR REPLACE INTO titles(folder,slug,english) VALUES(?,?,?)",
-            arrayOf(folder, slug, english),
-        )
-    }
+    fun setTitle(folder: String, slug: String, english: String) =
+        exec("INSERT OR REPLACE INTO titles(folder,slug,english) VALUES(?,?,?)", folder, slug, english)
 
     /* Which novel already answers to this folder name, if any. Folder names
        come from sanitised titles, and sanitising folds away tone marks — on a
@@ -1193,25 +1088,15 @@ class DownloadStore private constructor(context: Context) :
        empty folder, discarded a paid title translation, and made
        ensureEnglishTitle short-circuit on the Vietnamese name so translation
        could never be turned on afterwards. */
-    fun slugOwningName(folder: String, name: String): String? {
-        readableDatabase.query(
-            "folder_owner", arrayOf("slug"), "folder=? AND name=?", arrayOf(folder, name),
-            null, null, null,
-        ).use { c -> if (c.moveToNext()) return c.getString(0) }
-        return null
-    }
+    fun slugOwningName(folder: String, name: String): String? =
+        text("folder_owner", "slug", "folder=? AND name=?", folder, name)
 
     /* The directory this novel actually writes into. Recorded because it
        cannot be re-derived: a novel pushed off a colliding name lives under
        "Title (slug)", and recomputing the name from the title each run gives
        the UNSUFFIXED one — which is another novel's folder. */
-    fun dirNameFor(folder: String, slug: String): String? {
-        readableDatabase.query(
-            "novels", arrayOf("dir_name"), "folder=? AND slug=?", arrayOf(folder, slug),
-            null, null, null,
-        ).use { c -> if (c.moveToNext()) return c.getString(0)?.ifEmpty { null } }
-        return null
-    }
+    fun dirNameFor(folder: String, slug: String): String? =
+        text("novels", "dir_name", NOVEL, folder, slug)?.ifEmpty { null }
 
     /* The folder to open for a novel, for the screens that hold only a slug
        and a title. They all used to rebuild it from the title, and the title
@@ -1261,18 +1146,11 @@ class DownloadStore private constructor(context: Context) :
         return null
     }
 
-    fun setDirName(folder: String, slug: String, name: String) {
-        writableDatabase.execSQL(
-            "UPDATE novels SET dir_name=? WHERE folder=? AND slug=?", arrayOf(name, folder, slug),
-        )
-    }
+    fun setDirName(folder: String, slug: String, name: String) =
+        updateNovel(folder, slug, "dir_name=?", name)
 
-    fun claimFolderName(folder: String, name: String, slug: String) {
-        writableDatabase.execSQL(
-            "INSERT OR REPLACE INTO folder_owner(folder,name,slug) VALUES(?,?,?)",
-            arrayOf(folder, name, slug),
-        )
-    }
+    fun claimFolderName(folder: String, name: String, slug: String) =
+        exec("INSERT OR REPLACE INTO folder_owner(folder,name,slug) VALUES(?,?,?)", folder, name, slug)
 
     /* Claim a name only if nobody already holds it.
 
@@ -1284,12 +1162,8 @@ class DownloadStore private constructor(context: Context) :
        directory and no chapters in the index (the scan writes none) and hands
        the folder to the next novel whose title sanitises to the same name,
        which then adopts the other book's chapters as its own. */
-    fun claimFolderNameIfFree(folder: String, name: String, slug: String) {
-        writableDatabase.execSQL(
-            "INSERT OR IGNORE INTO folder_owner(folder,name,slug) VALUES(?,?,?)",
-            arrayOf(folder, name, slug),
-        )
-    }
+    fun claimFolderNameIfFree(folder: String, name: String, slug: String) =
+        exec("INSERT OR IGNORE INTO folder_owner(folder,name,slug) VALUES(?,?,?)", folder, name, slug)
 
     /* The novel is gone and its folder with it — let go of the name, or it
        stays reserved for a slug that no longer exists and the next novel that
@@ -1315,41 +1189,31 @@ class DownloadStore private constructor(context: Context) :
         created: Long,
         wantTitle: String? = null,
     ) {
-        val arr = JSONArray().apply { for (f in files) put(f) }
-        val urlArr = JSONArray().apply { for (u in urls) put(u) }
-        writableDatabase.execSQL(
+        exec(
             "INSERT OR REPLACE INTO pending_batches(batch_id,folder,slug,files,urls,created,tries,want_title) VALUES(?,?,?,?,?,?,0,?)",
-            arrayOf(batchId, folder, slug, arr.toString(), urlArr.toString(), created, wantTitle),
+            batchId, folder, slug, JSONArray(files).toString(), JSONArray(urls).toString(), created, wantTitle,
         )
     }
 
     /* pending batches for one novel whose results Anthropic still retains */
-    fun pendingFor(folder: String, slug: String, now: Long): List<PendingBatch> {
-        val out = ArrayList<PendingBatch>()
-        readableDatabase.query(
+    fun pendingFor(folder: String, slug: String, now: Long): List<PendingBatch> =
+        rows(
             "pending_batches", arrayOf("batch_id", "files", "created", "tries", "want_title", "urls"),
-            "folder=? AND slug=?", arrayOf(folder, slug), null, null, "created",
-        ).use { c ->
-            while (c.moveToNext()) {
-                val created = c.getLong(2)
-                if (now - created >= RETAIN_MS) continue
-                fun jsonList(s: String?): ArrayList<String> {
-                    val out = ArrayList<String>()
-                    if (s.isNullOrEmpty()) return out
-                    try {
-                        val arr = JSONArray(s)
-                        for (i in 0 until arr.length()) out.add(arr.getString(i))
-                    } catch (e: Exception) {}
-                    return out
-                }
-                out.add(
-                    PendingBatch(
-                        c.getString(0), jsonList(c.getString(1)), created,
-                        c.getInt(3), c.getString(4), jsonList(c.getString(5)),
-                    ),
-                )
-            }
-        }
+            NOVEL, arrayOf(folder, slug), "created",
+        ) { c ->
+            PendingBatch(
+                c.getString(0), jsonList(c.getString(1)), c.getLong(2),
+                c.getInt(3), c.getString(4), jsonList(c.getString(5)),
+            )
+        }.filter { now - it.created < RETAIN_MS }
+
+    private fun jsonList(s: String?): List<String> {
+        val out = ArrayList<String>()
+        if (s.isNullOrEmpty()) return out
+        try {
+            val arr = JSONArray(s)
+            for (i in 0 until arr.length()) out.add(arr.getString(i))
+        } catch (e: Exception) {}
         return out
     }
 
@@ -1359,13 +1223,8 @@ class DownloadStore private constructor(context: Context) :
 
     /* record a failed recovery attempt; returns the new try count */
     fun bumpPendingTries(batchId: String): Int {
-        writableDatabase.execSQL(
-            "UPDATE pending_batches SET tries=tries+1 WHERE batch_id=?", arrayOf(batchId),
-        )
-        readableDatabase.query(
-            "pending_batches", arrayOf("tries"), "batch_id=?", arrayOf(batchId), null, null, null,
-        ).use { c -> if (c.moveToNext()) return c.getInt(0) }
-        return 0
+        exec("UPDATE pending_batches SET tries=tries+1 WHERE batch_id=?", batchId)
+        return int("SELECT tries FROM pending_batches WHERE batch_id=?", batchId)
     }
 
     /* startup hygiene: drop records whose results are no longer retained */
@@ -1376,105 +1235,75 @@ class DownloadStore private constructor(context: Context) :
     }
 
     /* translation glossary: Vietnamese term -> fixed English rendering */
-    fun getNames(folder: String, slug: String): LinkedHashMap<String, String> {
-        val out = LinkedHashMap<String, String>()
-        readableDatabase.query(
-            "names", arrayOf("vi", "en"),
-            "folder=? AND slug=?", arrayOf(folder, slug), null, null, "vi",
-        ).use { c -> while (c.moveToNext()) out[c.getString(0)] = c.getString(1) }
-        return out
-    }
+    fun getNames(folder: String, slug: String): LinkedHashMap<String, String> =
+        rows("names", arrayOf("vi", "en"), NOVEL, arrayOf(folder, slug), "vi") {
+            it.getString(0) to it.getString(1)
+        }.toMap(LinkedHashMap())
 
-    fun addNames(folder: String, slug: String, pairs: List<Pair<String, String>>) {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
+    fun addNames(folder: String, slug: String, pairs: List<Pair<String, String>>) =
+        writableDatabase.transaction {
             for ((vi, en) in pairs) {
-                db.execSQL(
+                execSQL(
                     "INSERT OR IGNORE INTO names(folder,slug,vi,en) VALUES(?,?,?,?)",
                     arrayOf(folder, slug, vi, en),
                 )
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
-    }
 
     /* filename -> document URI for one novel, ordered by filename */
-    fun get(folder: String, slug: String): LinkedHashMap<String, String> {
-        val out = LinkedHashMap<String, String>()
-        readableDatabase.query(
-            "chapters", arrayOf("filename", "uri"),
-            "folder=? AND slug=?", arrayOf(folder, slug), null, null, "filename",
-        ).use { c ->
-            while (c.moveToNext()) out[c.getString(0)] = c.getString(1)
-        }
-        return out
-    }
+    fun get(folder: String, slug: String): LinkedHashMap<String, String> =
+        rows("chapters", arrayOf("filename", "uri"), NOVEL, arrayOf(folder, slug), "filename") {
+            it.getString(0) to it.getString(1)
+        }.toMap(LinkedHashMap())
 
     /* page URL -> the filename that chapter lives under. This is the novel's
        identity map: a chapter keeps its file for life, so the site is free to
        relabel or renumber it without us downloading it again under a new
        name. Rows written before the url column existed are skipped. */
-    fun urlMap(folder: String, slug: String): HashMap<String, String> {
-        val out = HashMap<String, String>()
-        readableDatabase.query(
-            "chapters", arrayOf("url", "filename"),
-            "folder=? AND slug=? AND url IS NOT NULL AND url<>''", arrayOf(folder, slug),
-            null, null, null,
-        ).use { c -> while (c.moveToNext()) out[c.getString(0)] = c.getString(1) }
-        return out
-    }
+    fun urlMap(folder: String, slug: String): HashMap<String, String> =
+        chapterUrls(folder, slug).associateTo(HashMap()) { (file, url) -> url to file }
+
+    private fun chapterUrls(folder: String, slug: String): List<Pair<String, String>> =
+        rows(
+            "chapters", arrayOf("filename", "url"),
+            "$NOVEL AND url IS NOT NULL AND url<>''", arrayOf(folder, slug),
+        ) { it.getString(0) to it.getString(1) }
 
     /* a chapter's file moved to a new name (the listing shifted under it) */
     fun renameChapter(folder: String, slug: String, from: String, to: String, uri: String) {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
+        writableDatabase.transaction {
             /* Called once per on-disk form — the plain file and its .gz — with
                the SAME base names both times. Without this guard the second
                call deletes the row the first one just migrated, taking the
                url identity with it: exactly the loss the index is meant to
                prevent, through a different door. */
-            val hasFrom = db.rawQuery(
+            val hasFrom = rawQuery(
                 "SELECT 1 FROM chapters WHERE folder=? AND slug=? AND filename=? LIMIT 1",
                 arrayOf(folder, slug, from),
             ).use { it.moveToFirst() }
             if (hasFrom) {
-                db.delete("chapters", "folder=? AND slug=? AND filename=?", arrayOf(folder, slug, to))
-                db.execSQL(
+                delete("chapters", "$NOVEL AND filename=?", arrayOf(folder, slug, to))
+                execSQL(
                     "UPDATE chapters SET filename=?, uri=? WHERE folder=? AND slug=? AND filename=?",
                     arrayOf(to, uri, folder, slug, from),
                 )
-                /* A waiting picture request is keyed by filename too. Left
-                   behind, the background poll saved this chapter's picture
-                   onto whichever chapter moved into the old name. */
-                db.delete("chapter_image_req", "folder=? AND slug=? AND chapter=?", arrayOf(folder, slug, to))
-                db.execSQL(
-                    "UPDATE chapter_image_req SET chapter=? WHERE folder=? AND slug=? AND chapter=?",
-                    arrayOf(to, folder, slug, from),
-                )
-                db.delete("chapter_image", "folder=? AND slug=? AND chapter=?", arrayOf(folder, slug, to))
-                db.execSQL(
-                    "UPDATE chapter_image SET chapter=? WHERE folder=? AND slug=? AND chapter=?",
-                    arrayOf(to, folder, slug, from),
-                )
-                db.delete("chapter_picture", "folder=? AND slug=? AND chapter=?", arrayOf(folder, slug, to))
-                db.execSQL(
-                    "UPDATE chapter_picture SET chapter=? WHERE folder=? AND slug=? AND chapter=?",
-                    arrayOf(to, folder, slug, from),
-                )
+                /* Pictures and picture requests are keyed by filename too.
+                   Left behind, the background poll saved this chapter's
+                   picture onto whichever chapter moved into the old name. */
+                for (table in PICTURE_TABLES) {
+                    delete(table, "$NOVEL AND chapter=?", arrayOf(folder, slug, to))
+                    execSQL(
+                        "UPDATE $table SET chapter=? WHERE folder=? AND slug=? AND chapter=?",
+                        arrayOf(to, folder, slug, from),
+                    )
+                }
             } else {
                 /* already migrated — just refresh where it lives */
-                db.execSQL(
+                execSQL(
                     "UPDATE chapters SET uri=? WHERE folder=? AND slug=? AND filename=?",
                     arrayOf(uri, folder, slug, to),
                 )
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
         /* the resolved listing caches names AND document ids; every other
            mutator drops it, this one didn't — leaving the reader dead ids for
@@ -1486,35 +1315,33 @@ class DownloadStore private constructor(context: Context) :
        Hashing costs a read, so it's only ever done for files we suspect of
        being duplicates, and remembered here so a later pass never repeats
        it. */
-    fun fingerprints(folder: String, slug: String): HashMap<String, Pair<Long, String>> {
-        val out = HashMap<String, Pair<Long, String>>()
-        readableDatabase.query(
+    fun fingerprints(folder: String, slug: String): HashMap<String, Pair<Long, String>> =
+        rows(
             "chapters", arrayOf("filename", "size", "hash"),
-            "folder=? AND slug=? AND hash<>''", arrayOf(folder, slug), null, null, null,
-        ).use { c -> while (c.moveToNext()) out[c.getString(0)] = Pair(c.getLong(1), c.getString(2)) }
-        return out
-    }
+            "$NOVEL AND hash<>''", arrayOf(folder, slug),
+        ) { it.getString(0) to Pair(it.getLong(1), it.getString(2)) }.toMap(HashMap())
 
     fun setFingerprint(folder: String, slug: String, filename: String, size: Long, hash: String) {
-        val db = writableDatabase
         /* The files this is called for are precisely the ones with no row —
            dedupe hashes leftovers nothing has indexed. UPDATE alone matched
            nothing, so the hash was thrown away and every later sweep re-read
            and re-hashed the same files forever. Insert the row first. */
-        db.execSQL(
-            "INSERT OR IGNORE INTO chapters(folder,slug,filename,uri) VALUES(?,?,?,'')",
-            arrayOf(folder, slug, filename),
-        )
-        db.execSQL(
+        ensureChapterRow(folder, slug, filename)
+        exec(
             "UPDATE chapters SET size=?, hash=? WHERE folder=? AND slug=? AND filename=?",
-            arrayOf(size, hash, folder, slug, filename),
+            size, hash, folder, slug, filename,
         )
     }
 
     fun removeChapter(folder: String, slug: String, filename: String) {
-        val gone = writableDatabase.delete(
-            "chapters", "folder=? AND slug=? AND filename=?", arrayOf(folder, slug, filename),
-        )
+        val gone = writableDatabase.transaction {
+            /* Its pictures too: the next chapter to be saved under this name
+               would otherwise show them as its own. */
+            for (table in PICTURE_TABLES) {
+                delete(table, "$NOVEL AND chapter=?", arrayOf(folder, slug, filename))
+            }
+            delete("chapters", "$NOVEL AND filename=?", arrayOf(folder, slug, filename))
+        }
         /* One fewer file on disk. Without this the Library kept counting it:
            clearChapterList drops the resolved listing, so the row falls back
            to disk_count, which a delete never lowered.
@@ -1526,21 +1353,17 @@ class DownloadStore private constructor(context: Context) :
            chapter. That undercount is the same bug as the 103/100 overcount,
            just pointing the other way. */
         if (gone > 0) {
-            writableDatabase.execSQL(
+            exec(
                 "UPDATE novels SET disk_count=disk_count-1 WHERE folder=? AND slug=? AND disk_count>0",
-                arrayOf(folder, slug),
+                folder, slug,
             )
         }
         clearChapterList(folder, slug)
     }
 
     /* adopt a file downloaded before URLs were recorded */
-    fun linkUrl(folder: String, slug: String, filename: String, url: String) {
-        writableDatabase.execSQL(
-            "UPDATE chapters SET url=? WHERE folder=? AND slug=? AND filename=?",
-            arrayOf(url, folder, slug, filename),
-        )
-    }
+    fun linkUrl(folder: String, slug: String, filename: String, url: String) =
+        exec("UPDATE chapters SET url=? WHERE folder=? AND slug=? AND filename=?", url, folder, slug, filename)
 
     fun add(folder: String, slug: String, filename: String, uri: String, url: String = "") {
         /* INSERT OR REPLACE would drop the row and wipe the picture path
@@ -1552,22 +1375,17 @@ class DownloadStore private constructor(context: Context) :
            this runs per saved chapter from up to 50 coroutines, and four
            autocommits each made a 2,000-chapter download 8,000 commits. */
         bumpChlistEpoch(folder, slug, saved = true)
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            db.execSQL(
+        writableDatabase.transaction {
+            execSQL(
                 "INSERT OR IGNORE INTO chapters(folder,slug,filename,uri,url) VALUES(?,?,?,?,?)",
                 arrayOf(folder, slug, filename, uri, url),
             )
-            db.execSQL(
+            execSQL(
                 "UPDATE chapters SET uri=?, url=CASE WHEN ?='' THEN url ELSE ? END " +
                     "WHERE folder=? AND slug=? AND filename=?",
                 arrayOf(uri, url, url, folder, slug, filename),
             )
-            dropChapterList(db, folder, slug)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+            dropChapterList(this, folder, slug)
         }
         /* After the commit, never before: an open chapter list shows this
            name straight away, and a row that failed to commit must not be. */
@@ -1575,60 +1393,44 @@ class DownloadStore private constructor(context: Context) :
     }
 
     fun addAll(folder: String, slug: String, items: List<Pair<String, String>>) {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
+        writableDatabase.transaction {
             for ((name, uri) in items) {
                 /* INSERT OR REPLACE would drop the row and write a fresh one,
                    defaulting url/size/hash away — and url is this file's
                    identity, which nothing on disk can reconstruct. Insert
                    only what's missing, then update the location alone. */
-                db.execSQL(
+                execSQL(
                     "INSERT OR IGNORE INTO chapters(folder,slug,filename,uri) VALUES(?,?,?,?)",
                     arrayOf(folder, slug, name, uri),
                 )
-                db.execSQL(
+                execSQL(
                     "UPDATE chapters SET uri=? WHERE folder=? AND slug=? AND filename=?",
                     arrayOf(uri, folder, slug, name),
                 )
             }
-            db.delete("chlist", "folder=? AND slug=?", arrayOf(folder, slug))   // listing changed
+            dropChapterList(this, folder, slug)   // listing changed
             bumpChlistEpoch(folder, slug)   // same reason as setChapterOrder
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
-        forgetDiskBytes(folder, slug)
     }
 
     /* filename -> the page it came from, for every file we can identify.
        This is the map that makes a stray file answerable: is it a chapter
        the site still lists, one it dropped, or something we've never seen? */
-    fun fileUrls(folder: String, slug: String): HashMap<String, String> {
-        val out = HashMap<String, String>()
-        readableDatabase.query(
-            "chapters", arrayOf("filename", "url"),
-            "folder=? AND slug=? AND url IS NOT NULL AND url<>''", arrayOf(folder, slug),
-            null, null, null,
-        ).use { c -> while (c.moveToNext()) out[c.getString(0)] = c.getString(1) }
-        return out
-    }
+    fun fileUrls(folder: String, slug: String): HashMap<String, String> =
+        chapterUrls(folder, slug).toMap(HashMap())
 
     /* The folder moved, so every cached URI is stale — but WHICH chapter each
        file is hasn't changed. Drop the location, keep the identity; clear()
        would throw both away and leave the novel unidentifiable. */
     fun clearUris(folder: String, slug: String) {
-        writableDatabase.execSQL(
-            "UPDATE chapters SET uri='' WHERE folder=? AND slug=?", arrayOf(folder, slug),
-        )
+        exec("UPDATE chapters SET uri='' WHERE folder=? AND slug=?", folder, slug)
         clearChapterList(folder, slug)
     }
 
     fun clear(folder: String, slug: String) {
-        writableDatabase.delete("chapters", "folder=? AND slug=?", arrayOf(folder, slug))
-        writableDatabase.delete("chapter_image_req", "folder=? AND slug=?", arrayOf(folder, slug))
-        writableDatabase.delete("chapter_image", "folder=? AND slug=?", arrayOf(folder, slug))
-        writableDatabase.delete("chapter_picture", "folder=? AND slug=?", arrayOf(folder, slug))
+        writableDatabase.transaction {
+            for (table in PICTURE_TABLES + "chapters") delete(table, NOVEL, arrayOf(folder, slug))
+        }
         clearChapterList(folder, slug)
     }
 }
