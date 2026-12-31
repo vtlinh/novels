@@ -89,10 +89,7 @@ class InstallReceiver : BroadcastReceiver() {
     /* off the main thread: it copies the whole update again */
     private fun installAsking(app: Context) {
         Thread {
-            Updater.installPending(app, quiet = false)?.let { why ->
-                UpdateLog.add(app, why)
-                Updater.setInstallStatus(why)
-            }
+            Updater.installPending(app, quiet = false)?.let { Updater.setInstallStatus(it) }
         }.start()
     }
 

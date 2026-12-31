@@ -43,9 +43,7 @@ class AboutActivity : AppCompatActivity() {
                     "websites and can read them aloud — all offline once downloaded."
         }
 
-        val versionName = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
-        } catch (e: Exception) { "?" }
+        val versionName = Updater.versionName(this)
         findViewById<TextView>(R.id.aboutVersion).text = versionName
         bindReleaseNotes(versionName)
 
@@ -159,11 +157,8 @@ class AboutActivity : AppCompatActivity() {
         /* committing streams the whole APK into the install session — tens of
            megabytes of copying, far too slow for the main thread */
         lifecycleScope.launch {
-            val why = withContext(Dispatchers.IO) { Updater.installPending(applicationContext) }
-            if (why != null) {
-                UpdateLog.add(applicationContext, why)
-                Updater.setInstallStatus(why)
-            }
+            withContext(Dispatchers.IO) { Updater.installPending(applicationContext) }
+                ?.let { Updater.setInstallStatus(it) }
         }
     }
 

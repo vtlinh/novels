@@ -68,8 +68,7 @@ object AutoInstall {
         UpdateLog.add(context, "App unused for 5 minutes, installing v$name by itself.")
         /* asked again right before the point of no return: copying takes
            seconds, and the app may have been opened meanwhile */
-        val why = Updater.installPending(context, stillWanted = { holdNow() == null })
-        if (why != null) UpdateLog.add(context, why)
+        Updater.installPending(context, stillWanted = { holdNow() == null })
         return false
     }
 

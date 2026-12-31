@@ -76,11 +76,6 @@ class LogsActivity : AppCompatActivity() {
             }
         }
 
-        render(DownloadService.logFlow.value)
-        status.text = DownloadService.statusFlow.value
-        stop.visibility =
-            if (DownloadService.runningFlow.value) View.VISIBLE else View.GONE
-
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {

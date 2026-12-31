@@ -1,5 +1,6 @@
 package dev.vtlinh.noveldownloader
 
+import android.app.Activity
 import android.content.Intent
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -19,43 +20,32 @@ object Nav {
         activity.findViewById<TextView>(R.id.menuBtn).setOnClickListener {
             drawer.openDrawer(GravityCompat.START)
         }
-        fun close() = drawer.closeDrawer(GravityCompat.START)
-        activity.findViewById<TextView>(R.id.navBrowser).setOnClickListener {
-            close()
-            activity.startActivity(Intent(activity, BrowserActivity::class.java))
+        fun bind(id: Int, go: () -> Unit) {
+            activity.findViewById<TextView>(id).setOnClickListener {
+                drawer.closeDrawer(GravityCompat.START)
+                go()
+            }
         }
-        activity.findViewById<TextView>(R.id.navNovels).setOnClickListener {
-            close()
-            if (here == Screen.LIBRARY) return@setOnClickListener
-            activity.startActivity(
-                Intent(activity, NovelListActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
-            )
-            /* Leave a novel (or the documents list) rather than stacking
-               another top-level screen on it. REORDER_TO_FRONT, not
-               CLEAR_TOP: clearing would destroy a reader that's reading
-               aloud. */
-            if (here != Screen.LIBRARY) activity.finish()
+        fun open(screen: Class<out Activity>, flags: Int = 0) =
+            activity.startActivity(Intent(activity, screen).addFlags(flags))
+
+        bind(R.id.navBrowser) { open(BrowserActivity::class.java) }
+        bind(R.id.navNovels) {
+            if (here != Screen.LIBRARY) {
+                open(NovelListActivity::class.java, Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                /* Leave the documents list rather than stacking another
+                   top-level screen on it. REORDER_TO_FRONT, not CLEAR_TOP:
+                   clearing would destroy a reader that's reading aloud. */
+                activity.finish()
+            }
         }
-        activity.findViewById<TextView>(R.id.navDocuments).setOnClickListener {
-            close()
-            if (here == Screen.DOCUMENTS) return@setOnClickListener
-            activity.startActivity(
-                Intent(activity, DocumentListActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
-            )
+        bind(R.id.navDocuments) {
+            if (here != Screen.DOCUMENTS) {
+                open(DocumentListActivity::class.java, Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            }
         }
-        activity.findViewById<TextView>(R.id.navLogs).setOnClickListener {
-            close()
-            activity.startActivity(Intent(activity, LogsActivity::class.java))
-        }
-        activity.findViewById<TextView>(R.id.navSettings).setOnClickListener {
-            close()
-            activity.startActivity(Intent(activity, SettingsActivity::class.java))
-        }
-        activity.findViewById<TextView>(R.id.navAbout).setOnClickListener {
-            close()
-            activity.startActivity(Intent(activity, AboutActivity::class.java))
-        }
+        bind(R.id.navLogs) { open(LogsActivity::class.java) }
+        bind(R.id.navSettings) { open(SettingsActivity::class.java) }
+        bind(R.id.navAbout) { open(AboutActivity::class.java) }
     }
 }

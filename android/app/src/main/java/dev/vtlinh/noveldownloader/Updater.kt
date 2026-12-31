@@ -110,9 +110,8 @@ object Updater {
                 UpdateLog.add(context, "v${latest.second} is out but could not be downloaded.")
                 return@launch
             }
-            if (apk.length() <= 0L) return@launch
             rememberPendingName(context, latest.second)
-            notifyUpdateReady(context, latest.second, notesFromApk(apk, latest.second))
+            notifyUpdateReady(context, latest.second)
             /* the app may have been left while this was downloading */
             if (!AutoInstall.onScreen()) AutoInstall.schedule(context)
         }
@@ -120,12 +119,10 @@ object Updater {
 
     /* ---- "update ready" notification ---- */
 
-    /* A new id: Android freezes a channel's importance on first
-       create, and the old "updates" channel was LOW — same as
-       downloads. HIGH ranks above those. */
+    /* HIGH ranks above downloads. Android freezes a channel's importance on
+       first create, so changing it takes a new id. */
     const val UPDATE_CHANNEL = "updates_high"
     const val UPDATE_IMPORTANCE = NotificationManager.IMPORTANCE_HIGH
-    private const val LEGACY_UPDATE_CHANNEL = "updates"
     private const val UPDATE_NOTIF_ID = 4711
     /* Its own slot. Sharing 4711 meant the next foreground's "update ready"
        overwrote the explanation of why the last install failed — and with a
@@ -158,22 +155,24 @@ object Updater {
     }
 
     private fun ensureUpdateChannel(nm: NotificationManager) {
-        try { nm.deleteNotificationChannel(LEGACY_UPDATE_CHANNEL) } catch (e: Exception) {}
         nm.createNotificationChannel(
             NotificationChannel(UPDATE_CHANNEL, "Updates", UPDATE_IMPORTANCE),
         )
     }
 
+    /* the About page, opened from a notification */
+    private fun openAbout(context: Context, requestCode: Int, action: String? = null): PendingIntent =
+        PendingIntent.getActivity(
+            context, requestCode,
+            Intent(context, AboutActivity::class.java)
+                .setAction(action)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
     /* This version's notes from the downloaded APK — not the running
        app's changelog, which is the previous build. */
-    fun pendingUpdateNotes(context: Context): String? {
-        val name = pendingUpdateName(context) ?: return null
-        val notes = notesFromApk(apkFile(context), name)
-        return notes.ifEmpty { null }
-    }
-
     internal fun notesFromApk(apk: File, versionName: String): String {
-        if (versionName.isEmpty() || !apk.exists() || apk.length() <= 0L) return ""
         return try {
             ZipFile(apk).use { zip ->
                 val entry = zip.getEntry("assets/changelog.tsv") ?: return ""
@@ -185,36 +184,22 @@ object Updater {
         }
     }
 
-    private fun notifyUpdateReady(context: Context, versionName: String, notes: String = "") {
+    private fun notifyUpdateReady(context: Context, versionName: String) {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         try {
             ensureUpdateChannel(nm)
-            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-                (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_IMMUTABLE else 0)
             /* An activity, not a receiver: Android 12+ stops a receiver
                started from a notification from opening any window, so with
                the app off screen the system's confirmation never appeared
                and the tap did nothing. */
-            val install = PendingIntent.getActivity(
-                context, 1,
-                Intent(context, AboutActivity::class.java)
-                    .setAction(ACTION_INSTALL_UPDATE)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                flags,
-            )
-            val open = PendingIntent.getActivity(
-                context, 2,
-                Intent(context, AboutActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                flags,
-            )
-            val fallback = "Downloaded. Tap Install to update."
-            val detail = if (notes.isNotEmpty()) notes else fallback
-            val short = notes.lineSequence().firstOrNull { it.isNotEmpty() } ?: fallback
+            val install = openAbout(context, 1, ACTION_INSTALL_UPDATE)
+            val notes = notesFromApk(apkFile(context), versionName)
+            val short = notes.lineSequence().first().ifEmpty { "Downloaded. Tap Install to update." }
             val builder = NotificationCompat.Builder(context, UPDATE_CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("Update ready — v$versionName")
                 .setContentText(short)
-                .setContentIntent(open)
+                .setContentIntent(openAbout(context, 2))
                 .addAction(0, "Install", install)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_STATUS)
@@ -223,7 +208,7 @@ object Updater {
                 .setOnlyAlertOnce(true)
                 .setAutoCancel(true)
             if (notes.isNotEmpty()) {
-                builder.setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+                builder.setStyle(NotificationCompat.BigTextStyle().bigText(notes))
             }
             nm.notify(UPDATE_NOTIF_ID, builder.build())
         } catch (e: Exception) {}
@@ -238,13 +223,6 @@ object Updater {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         try {
             ensureUpdateChannel(nm)
-            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-                (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_IMMUTABLE else 0)
-            val open = PendingIntent.getActivity(
-                context, 2,
-                Intent(context, AboutActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                flags,
-            )
             nm.notify(
                 FAILED_NOTIF_ID,
                 NotificationCompat.Builder(context, UPDATE_CHANNEL)
@@ -252,7 +230,7 @@ object Updater {
                     .setContentTitle("Update could not be installed")
                     .setContentText(reason)
                     .setStyle(NotificationCompat.BigTextStyle().bigText(reason))
-                    .setContentIntent(open)
+                    .setContentIntent(openAbout(context, 2))
                     .setAutoCancel(true)
                     .build(),
             )
@@ -321,7 +299,7 @@ object Updater {
        leaving the update to reappear only on some later foreground check. */
     fun reofferPendingUpdate(context: Context) {
         val name = pendingUpdateName(context) ?: return
-        notifyUpdateReady(context, name, pendingUpdateNotes(context) ?: "")
+        notifyUpdateReady(context, name)
     }
 
     /* The OS rejected this exact build — a signing mismatch, an incompatible
@@ -330,20 +308,15 @@ object Updater {
        versionCode is a different question and downloads normally. */
     fun rejectPendingUpdate(context: Context) {
         val cached = prefs(context).getLong(CACHED_VERSION_KEY, -1L)
-        try { apkFile(context).delete() } catch (e: Exception) {}
-        prefs(context).edit()
-            .remove(CACHED_VERSION_KEY)
-            .remove(PENDING_NAME_KEY)
-            .putLong(REJECTED_VERSION_KEY, cached)
-            .apply()
-        cancelUpdateNotification(context)
+        cleanupApk(context)
+        prefs(context).edit().putLong(REJECTED_VERSION_KEY, cached).apply()
     }
 
     /* Install the APK autoCheck already fetched. One at a time: a tap can land
        while an automatic install is still copying. `stillWanted` is asked once
        more just before the commit, after which nothing can stop it.
 
-       Returns what went wrong, to show the user. Null when there is nothing
+       Returns what went wrong, already logged, to show the user. Null when there is nothing
        to report: the update was handed over, or no longer wanted. "Nothing to
        install" and "the system refused" need telling apart, because a shared
        `false` once reported both as a missing file and left a real failure
@@ -353,7 +326,9 @@ object Updater {
         context: Context,
         quiet: Boolean = !quietRefused(context),
         stillWanted: () -> Boolean = { true },
-    ): String? {
+    ): String? = tryInstall(context, quiet, stillWanted)?.also { UpdateLog.add(context, it) }
+
+    private fun tryInstall(context: Context, quiet: Boolean, stillWanted: () -> Boolean): String? {
         val cached = prefs(context).getLong(CACHED_VERSION_KEY, -1L)
         if (cached <= currentVersionCode(context)) return "There is no newer version waiting."
         val f = apkFile(context)
@@ -361,7 +336,7 @@ object Updater {
             /* the cache directory is evictable and "Clear cache" wipes it,
                while the marker in prefs survives — drop the marker so the
                next check downloads it again instead of pointing at nothing */
-            prefs(context).edit().remove(CACHED_VERSION_KEY).remove(PENDING_NAME_KEY).apply()
+            dropApk(context)
             return "The downloaded update was no longer on the device. It will be fetched again."
         }
         return try {
@@ -375,8 +350,7 @@ object Updater {
                cleared the cache, and fetchApk short-circuits on a cached
                file, so the update was wedged for good. Drop it and let the
                next check start clean. */
-            try { apkFile(context).delete() } catch (e2: Exception) {}
-            prefs(context).edit().remove(CACHED_VERSION_KEY).remove(PENDING_NAME_KEY).apply()
+            dropApk(context)
             "The system refused to start the install (${e.message}). It will be downloaded again."
         }
     }
@@ -454,8 +428,8 @@ object Updater {
        retry, across process restarts) reuses this single file until a newer
        version supersedes it.
 
-       One download at a time: the foreground check, the home-screen banner and
-       the About button all call this, and without the lock two of them can
+       One download at a time: the foreground check and the About button both
+       call this, and without the lock two of them can
        write the same .part file at once and produce a corrupt APK. Whoever
        waits finds the finished file cached and returns straight away. */
     private val apkLock = Mutex()
@@ -477,20 +451,16 @@ object Updater {
         val part = File(context.cacheDir, "$APK_NAME.part")
         return try {
             client.newCall(Request.Builder().url(APK_URL).build()).execute().use { r ->
-                /* Not before we know the download can happen. The release's
-                   version.json and its APK are published as separate uploads,
-                   so there is a window on every release where the new version
-                   is advertised and the APK is still going up — and clearing
-                   the marker first threw away a perfectly good APK the user
-                   was one tap from installing, orphaning it in the cache
-                   where nothing would reclaim it. */
                 if (!r.isSuccessful) return null
                 val stream = r.body?.byteStream() ?: return null
-                prefs(context).edit().remove(CACHED_VERSION_KEY).apply()
                 stream.use { input -> part.outputStream().use { out -> input.copyTo(out) } }
             }
             if (part.length() <= 0L) return null
-            try { f.delete() } catch (e: Exception) {}
+            /* Not before the new one is complete. An older build may be
+               waiting here, one tap from installed, and a refused or dropped
+               download must not take it away. The marker goes first, so a
+               half-made swap is never mistaken for a finished one. */
+            prefs(context).edit().remove(CACHED_VERSION_KEY).apply()
             if (!part.renameTo(f)) {
                 part.copyTo(f, overwrite = true)
                 part.delete()
@@ -499,18 +469,21 @@ object Updater {
             f
         } catch (e: Exception) {
             /* a partial download is useless — drop it so we start clean */
-            try { part.delete() } catch (e2: Exception) {}
-            try { f.delete() } catch (e2: Exception) {}
-            prefs(context).edit().remove(CACHED_VERSION_KEY).apply()
+            part.delete()
             null
         }
     }
 
-    /* delete the cached APK and its version marker, and drop the "ready to
-       install" notification along with it — there's nothing left to install */
-    fun cleanupApk(context: Context) {
-        try { apkFile(context).delete() } catch (e: Exception) {}
+    /* delete the cached APK and the markers that describe it */
+    private fun dropApk(context: Context) {
+        apkFile(context).delete()
         prefs(context).edit().remove(CACHED_VERSION_KEY).remove(PENDING_NAME_KEY).apply()
+    }
+
+    /* The same, and drop the "ready to install" notification along with it —
+       there's nothing left to install */
+    private fun cleanupApk(context: Context) {
+        dropApk(context)
         cancelUpdateNotification(context)
     }
 
@@ -526,7 +499,7 @@ object Updater {
        A stalled "Installing…" leaves a committed session that never resolves;
        clearing it lets a fresh commit start clean (and stops sessions piling
        up across retries). */
-    fun abandonSessions(context: Context) {
+    private fun abandonSessions(context: Context) {
         try {
             val pi = context.packageManager.packageInstaller
             for (s in pi.mySessions) {
