@@ -229,14 +229,12 @@ class SettingsActivity : AppCompatActivity() {
         val gapInput = findViewById<EditText>(R.id.autoImageGapInput)
         val fromInput = findViewById<EditText>(R.id.autoImageFromInput)
         val starsInput = findViewById<EditText>(R.id.autoImageMinStarsInput)
-        val unreadCheck = findViewById<CheckBox>(R.id.autoImageUnreadCheck)
         autoCheck.isChecked = ChapterImages.globalEnabled(this)
         readingCheck.isChecked = ChapterImages.readingOnly(this)
         everyInput.setText(ChapterImages.globalEvery(this).toString())
         gapInput.setText(ChapterImages.globalGapMinutes(this).toString())
         fromInput.setText(ChapterImages.globalFrom(this).toString())
         starsInput.setText(ChapterImages.minStars(this).toString())
-        unreadCheck.isChecked = ChapterImages.unreadOnly(this)
         syncAutoImageMode()
         autoCheck.setOnCheckedChangeListener { _, _ ->
             saveAutoImage()
@@ -245,7 +243,6 @@ class SettingsActivity : AppCompatActivity() {
             syncAutoImageMode()
             saveAutoImage()
         }
-        unreadCheck.setOnCheckedChangeListener { _, _ -> saveAutoImage() }
         val persist = { _: android.view.View, hasFocus: Boolean ->
             if (!hasFocus) saveAutoImage()
         }
@@ -267,10 +264,12 @@ class SettingsActivity : AppCompatActivity() {
                 "Wait minutes between pictures is how long the app waits " +
                 "after asking for one before asking for the next. " +
                 "At least N stars skips novels with fewer stars — your own rating, " +
-                "or the website's rating until you rate a novel yourself. " +
-                "Only unread novels skips ones you marked as read.\n\n" +
+                "or the website's rating until you rate a novel yourself.\n\n" +
                 "A novel with Auto-generate images on in its own settings " +
-                "is always included, even if you marked it as read or it has fewer stars.",
+                "is always included, even if it has fewer stars.\n\n" +
+                "Marking a novel as read removes its pictures from your phone and stops " +
+                "new ones. Its chapters and cover stay, and so do pictures that came " +
+                "inside a book you added.",
         )
     }
 
@@ -281,7 +280,6 @@ class SettingsActivity : AppCompatActivity() {
         val reading = findViewById<CheckBox>(R.id.autoImageReadingCheck).isChecked
         findViewById<CheckBox>(R.id.autoImageCheck).isEnabled = !reading
         findViewById<EditText>(R.id.autoImageMinStarsInput).isEnabled = !reading
-        findViewById<CheckBox>(R.id.autoImageUnreadCheck).isEnabled = !reading
     }
 
     private fun saveAutoImage() {
@@ -304,7 +302,6 @@ class SettingsActivity : AppCompatActivity() {
             this,
             findViewById<CheckBox>(R.id.autoImageCheck).isChecked,
             every, from, stars,
-            findViewById<CheckBox>(R.id.autoImageUnreadCheck).isChecked,
             findViewById<CheckBox>(R.id.autoImageReadingCheck).isChecked,
             gap,
         )

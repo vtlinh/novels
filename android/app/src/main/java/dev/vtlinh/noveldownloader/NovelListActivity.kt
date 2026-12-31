@@ -98,8 +98,6 @@ class NovelListActivity : AppCompatActivity() {
 
     /* ---- per-novel user marks (read / garbage) ---- */
     private fun isRead(slug: String) = prefs.getBoolean("novelRead:$slug", false)
-    private fun setRead(slug: String, v: Boolean) =
-        prefs.edit().putBoolean("novelRead:$slug", v).apply()
 
     /* one row of the list */
     private data class Row(
@@ -1028,7 +1026,7 @@ class NovelListActivity : AppCompatActivity() {
                 },
             )
         item(if (isRead(slug)) "Mark as unread" else "Mark as read") {
-            setRead(slug, !isRead(slug)); render()
+            ReadPictures.setRead(this, slug, !isRead(slug)); render()
         }
         /* Only a hand mark can be taken back — a novel the site calls
            finished stays complete. */

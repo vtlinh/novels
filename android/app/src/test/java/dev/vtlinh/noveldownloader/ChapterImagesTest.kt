@@ -319,7 +319,6 @@ class ChapterImagesTest {
         assertEquals("autoImageEvery:than-y", ChapterImages.autoEveryKey("than-y"))
         assertEquals("autoImageFrom:than-y", ChapterImages.autoFromKey("than-y"))
         assertEquals("novelRead:than-y", ChapterImages.readKey("than-y"))
-        assertEquals("autoImageUnfinishedOnly", ChapterImages.GLOBAL_UNREAD_KEY)
         assertEquals("autoImageReadingOnly", ChapterImages.GLOBAL_READING_KEY)
         assertEquals("lastReading", ChapterImages.LAST_READING_KEY)
         assertNotEquals(ChapterImages.autoEnabledKey("a"), ChapterImages.autoEnabledKey("b"))
@@ -333,56 +332,49 @@ class ChapterImagesTest {
             ChapterImages.autoApplies(
                 novelOn = true, globalOn = false,
                 stars = 0, minStars = 7,
-                read = true, unreadOnly = true,
+                read = false,
             ),
         )
         assertFalse(
             ChapterImages.autoApplies(
                 novelOn = false, globalOn = false,
                 stars = 10, minStars = 7,
-                read = false, unreadOnly = true,
+                read = false,
             ),
         )
         assertTrue(
             ChapterImages.autoApplies(
                 novelOn = false, globalOn = true,
                 stars = 8, minStars = 7,
-                read = false, unreadOnly = true,
+                read = false,
             ),
         )
         assertFalse(
             ChapterImages.autoApplies(
                 novelOn = false, globalOn = true,
                 stars = 6, minStars = 7,
-                read = false, unreadOnly = true,
+                read = false,
             ),
         )
         assertFalse(
             ChapterImages.autoApplies(
                 novelOn = false, globalOn = true,
                 stars = 8, minStars = 7,
-                read = true, unreadOnly = true,
-            ),
-        )
-        assertTrue(
-            ChapterImages.autoApplies(
-                novelOn = false, globalOn = true,
-                stars = 8, minStars = 7,
-                read = true, unreadOnly = false,
+                read = true,
             ),
         )
         assertFalse(
             ChapterImages.autoApplies(
                 novelOn = false, globalOn = true,
                 stars = 0, minStars = 1,
-                read = false, unreadOnly = true,
+                read = false,
             ),
         )
         assertTrue(
             ChapterImages.autoApplies(
                 novelOn = false, globalOn = true,
                 stars = 0, minStars = 0,
-                read = false, unreadOnly = true,
+                read = false,
             ),
         )
         assertEquals(
@@ -396,12 +388,26 @@ class ChapterImagesTest {
     }
 
     @Test
+    fun `a novel marked as read never gets automatic pictures`() {
+        for (novelOn in listOf(true, false)) for (readingOnly in listOf(true, false)) {
+            assertFalse(
+                ChapterImages.autoApplies(
+                    novelOn = novelOn, globalOn = true,
+                    stars = 10, minStars = 0,
+                    read = true,
+                    current = true, readingOnly = readingOnly,
+                ),
+            )
+        }
+    }
+
+    @Test
     fun `the reading option follows only the novel being read`() {
         assertTrue(
             ChapterImages.autoApplies(
                 novelOn = false, globalOn = false,
                 stars = 0, minStars = 7,
-                read = true, unreadOnly = true,
+                read = false,
                 current = true, readingOnly = true,
             ),
         )
@@ -409,7 +415,7 @@ class ChapterImagesTest {
             ChapterImages.autoApplies(
                 novelOn = false, globalOn = true,
                 stars = 10, minStars = 7,
-                read = false, unreadOnly = false,
+                read = false,
                 current = false, readingOnly = true,
             ),
         )
@@ -417,7 +423,7 @@ class ChapterImagesTest {
             ChapterImages.autoApplies(
                 novelOn = true, globalOn = false,
                 stars = 0, minStars = 7,
-                read = true, unreadOnly = true,
+                read = false,
                 current = false, readingOnly = true,
             ),
         )
@@ -425,7 +431,7 @@ class ChapterImagesTest {
             ChapterImages.autoApplies(
                 novelOn = false, globalOn = false,
                 stars = 10, minStars = 0,
-                read = false, unreadOnly = false,
+                read = false,
                 current = true, readingOnly = false,
             ),
         )
@@ -433,7 +439,7 @@ class ChapterImagesTest {
             ChapterImages.autoApplies(
                 novelOn = false, globalOn = true,
                 stars = 8, minStars = 7,
-                read = false, unreadOnly = true,
+                read = false,
                 current = false, readingOnly = false,
             ),
         )

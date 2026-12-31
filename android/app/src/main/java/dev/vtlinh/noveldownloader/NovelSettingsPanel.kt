@@ -82,8 +82,8 @@ class NovelSettingsPanel(
     private val autoImageHelp =
         "When this is on, the app makes pictures for some chapters of this novel. " +
             "It keeps going while you are in the app or while it is reading aloud. " +
-            "That includes a novel you marked as read or one " +
-            "with fewer stars than Settings asks for.\n\n" +
+            "That includes a novel with fewer stars than Settings asks for, but not " +
+            "one you marked as read: marking it removes its pictures.\n\n" +
             "Every and Starting from chapter pick which ones. For example, every 20 " +
             "starting from chapter 0 means chapters 1, 20, 40, and so on, and " +
             "starting from chapter 1 means chapters 1, 21, 41. " +
