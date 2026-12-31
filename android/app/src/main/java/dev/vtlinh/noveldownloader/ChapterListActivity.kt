@@ -62,6 +62,11 @@ class ChapterListActivity : AppCompatActivity() {
             else -> Saf.exists(cr, treeUri, ref)
         }
 
+        /* this screen, for the novel in the folder `dir` */
+        fun intent(ctx: android.content.Context, dir: String, title: String, slug: String): Intent =
+            Intent(ctx, ChapterListActivity::class.java)
+                .putExtra("dir", dir).putExtra("title", title).putExtra("slug", slug)
+
         /* The chapters of one novel dir, with refs for both languages —
            loose .txt files and/or their compressed .gz form (loose wins,
            so chapters downloaded after compressing still show up).

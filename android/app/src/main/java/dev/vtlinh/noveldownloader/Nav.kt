@@ -15,6 +15,13 @@ object Nav {
 
     enum class Screen { LIBRARY, DOCUMENTS }
 
+    /* The Library already open further down comes to the front, rather than a
+       second one on top of it. REORDER_TO_FRONT, not CLEAR_TOP: clearing would
+       destroy a reader that's reading aloud. */
+    fun openLibrary(from: Activity) = from.startActivity(
+        Intent(from, NovelListActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+    )
+
     fun bindDrawer(activity: AppCompatActivity, here: Screen) {
         val drawer = activity.findViewById<DrawerLayout>(R.id.drawerLayout)
         activity.findViewById<TextView>(R.id.menuBtn).setOnClickListener {
@@ -32,10 +39,9 @@ object Nav {
         bind(R.id.navBrowser) { open(BrowserActivity::class.java) }
         bind(R.id.navNovels) {
             if (here != Screen.LIBRARY) {
-                open(NovelListActivity::class.java, Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                /* Leave the documents list rather than stacking another
-                   top-level screen on it. REORDER_TO_FRONT, not CLEAR_TOP:
-                   clearing would destroy a reader that's reading aloud. */
+                openLibrary(activity)
+                /* leave the documents list rather than stacking another
+                   top-level screen on it */
                 activity.finish()
             }
         }
