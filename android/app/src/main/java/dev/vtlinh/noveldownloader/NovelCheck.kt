@@ -174,7 +174,7 @@ object NovelCheck {
             if (url != rec.url) store.recordNovelUrl(folder, rec.slug, url, display, 0L)
             store.setNovelInfo(
                 folder, rec.slug,
-                author = res.info.author ?: res.author,
+                author = res.info.author,
                 altNames = res.info.altNames,
                 genres = res.info.genres,
                 source = res.info.source,
@@ -184,8 +184,8 @@ object NovelCheck {
             )
             /* index the site's chapter order for the reader — skipped when
                already indexed and unchanged */
-            if (store.chapterOrderCount(folder, rec.slug) != res.orderedFilenames.size) {
-                store.setChapterOrder(folder, rec.slug, res.orderedFilenames)
+            if (store.chapterOrderCount(folder, rec.slug) != res.total) {
+                store.setChapterOrder(folder, rec.slug, List(res.total, ChapterName::at))
             }
             store.updateNovelCheck(folder, rec.slug, res.total, complete)
         } catch (e: Exception) {

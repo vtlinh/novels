@@ -21,6 +21,10 @@ object ChapterName {
        NOT accept a ".part" name — a half-written file must stay invisible. */
     val RE = Regex("Chapter (\\d+)(?:-(\\d+))?.*\\.txt")
 
+    /* The name of the chapter at listing position `pos`, counted from 0: a
+       chapter's position in the site's list is its number on disk. */
+    fun at(pos: Int) = "Chapter ${pos + 1}.txt"
+
     fun isStored(name: String) = RE.matches(name.removeSuffix(".gz"))
 
     /* two filenames are the same chapter when their Chapter numbers
