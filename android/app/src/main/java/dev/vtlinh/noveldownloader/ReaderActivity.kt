@@ -1433,10 +1433,7 @@ class ReaderActivity : AppCompatActivity() {
 
     /* Put the notification up, or bring it up to date. It is about the chapter
        being SPOKEN: the one at the top of the screen is still the previous one
-       for the first screenful, and is any other once the reader scrolls away.
-
-       Only once there is something to say, or something was said: a stop
-       straight after this, before the service has run, is a crash. */
+       for the first screenful, and is any other once the reader scrolls away. */
     private fun notifyReading() {
         val lc = spokenChapter()
         notifiedFor = lc
@@ -1617,6 +1614,7 @@ class ReaderActivity : AppCompatActivity() {
         pendingSpeakContinue = false
         val body = loadedChapters.getOrNull(place.row)?.spoken ?: return
         speakAt = ReaderPlace(place.row, ReaderText.sentStartOf(body, place.off))
+        resumeAt = speakAt   // a pause before the first sentence comes back here
         val slug = slug
         if (!speaking && !asDocument() && slug != null) {
             SleepCrumbs.clear(prefs, slug)
@@ -1640,8 +1638,9 @@ class ReaderActivity : AppCompatActivity() {
         updateKeepAwake()
         updatePlayBtn()
         speakNext()
-        /* waiting for the next chapters to load: hold the process meanwhile */
-        if (loading && notifiedFor == null) notifyReading()
+        /* waiting for the next chapters, to load or to be found: hold the
+           process meanwhile */
+        if (speaking && notifiedFor == null) notifyReading()
     }
 
     /* The ❮/❯ footer buttons and a headset's skip keys: move the reading
@@ -2773,7 +2772,7 @@ class ReaderActivity : AppCompatActivity() {
         val refs = listOfNotNull(ch.source[name], ch.translated[name])
         if (refs.isEmpty()) return emptyList()
         return withContext(Dispatchers.IO) {
-            refs.mapNotNull { readRef(it)?.lineSequence()?.first()?.trim()?.ifEmpty { null } }
+            refs.mapNotNull { readRef(it)?.let(::headingOf)?.ifEmpty { null } }
         }
     }
 

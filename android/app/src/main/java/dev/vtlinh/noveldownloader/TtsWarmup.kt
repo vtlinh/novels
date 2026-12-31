@@ -55,6 +55,7 @@ object TtsWarmup {
     private fun hasVoices(): Boolean = GoogleTts.offlineVoices(engine).any()
 
     private fun bind() {
+        handler.removeCallbacks(retry)   // this is it
         if (ReaderActivity.isOpen()) return
         val ctx = app ?: return
         connecting = true

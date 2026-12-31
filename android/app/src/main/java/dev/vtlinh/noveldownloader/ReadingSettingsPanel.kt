@@ -53,11 +53,17 @@ class ReadingSettingsPanel(
 
     /* Persist the timer + shake settings and stop the shake tester. */
     fun close() {
+        val before = sleepSettings()
         saveSleep()
         saveShake()
         stopShakeTest?.invoke()
-        ReaderActivity.sleepSettingsChanged()
+        /* restarts a running countdown, so only for a real change */
+        if (sleepSettings() != before) ReaderActivity.sleepSettingsChanged()
     }
+
+    private fun sleepSettings() = Triple(
+        prefs.getInt(SLEEP_KEY, 0), prefs.getBoolean(Shake.ENABLED_KEY, false), Shake.level(prefs),
+    )
 
     private fun card(): LinearLayout {
         val c = LinearLayout(host).apply {

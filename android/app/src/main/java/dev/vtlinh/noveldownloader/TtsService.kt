@@ -50,8 +50,17 @@ class TtsService : Service() {
             speaking = now
         }
 
+        /* Starts asked for that the service has not run yet, and whether it was
+           to stop meanwhile. Stopping a foreground service before it has put
+           its notification up is a crash, so a stop then waits for the start.
+           Main thread only. */
+        private var starting = 0
+        private var stopWhenStarted = false
+
         fun start(ctx: Context, title: String, speaking: Boolean, token: MediaSessionCompat.Token?, slug: String?) {
             setSpeaking(speaking)
+            starting++
+            stopWhenStarted = false
             ctx.startForegroundService(
                 Intent(ctx, TtsService::class.java)
                     .putExtra("title", title)
@@ -63,7 +72,8 @@ class TtsService : Service() {
 
         fun stop(ctx: Context) {
             setSpeaking(false)
-            ctx.stopService(Intent(ctx, TtsService::class.java))
+            if (starting > 0) stopWhenStarted = true
+            else ctx.stopService(Intent(ctx, TtsService::class.java))
         }
 
         /* coverBitmap's last result, keyed "slug|lastModified|length";
@@ -85,6 +95,11 @@ class TtsService : Service() {
         val token = intent?.getParcelableExtra<MediaSessionCompat.Token>("token")
 
         postNotification(intent?.getStringExtra("title"), speaking, token, intent?.getStringExtra("slug"))
+        starting--
+        if (stopWhenStarted) {
+            stopSelf(startId)   // only once no later start is still to come
+            return START_NOT_STICKY
+        }
         /* The player notification already holds the process. Picture
            work starts here so a second notification is not needed. */
         try { ImageService.startIfNeeded(applicationContext) } catch (e: Exception) {}
