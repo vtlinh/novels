@@ -87,9 +87,8 @@ class SchemaTest {
 
     /* Refused, never rebuilt: rebuilding would drop the paid-for glossary. */
     @Test
-    fun `a database older than the oldest supported one is refused`() {
-        assertThrows(IllegalStateException::class.java) { Schema.upgrade(Schema.OLDEST - 1) }
-        Schema.upgrade(Schema.OLDEST)
+    fun `a database there is no step for is refused`() {
+        assertThrows(IllegalStateException::class.java) { Schema.upgrade(Schema.VERSION - 1) }
     }
 
     /* The statement every chapter save and every listing clear runs to drop

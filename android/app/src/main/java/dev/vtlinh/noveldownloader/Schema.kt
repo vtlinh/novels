@@ -9,12 +9,6 @@ object Schema {
 
     const val VERSION = 30
 
-    /* The oldest database this build can bring up to date. The app has one
-       reader, and that phone has been on 30 for a long time, so the steps from
-       4 to 30 are gone. A step added here from now on needs its old shape kept
-       in test/resources/schema — see SchemaTest. */
-    const val OLDEST = 30
-
     const val CHAPTERS_TABLE =
         "CREATE TABLE chapters (" +
             "folder TEXT, slug TEXT, filename TEXT, uri TEXT, url TEXT DEFAULT '', " +
@@ -155,10 +149,12 @@ object Schema {
         db.exec(CHAPTER_PICTURE_TABLE)
     }
 
-    /* Refuses a database it has no steps for rather than rebuild it: the names
+    /* No steps: the app has one reader, whose phone has been on 30 for a long
+       time, so the ones from 4 to 30 are gone. Raising VERSION means writing
+       the step here first, with the old shape kept in test/resources/schema.
+
+       A database with no step is refused rather than rebuilt: the names
        glossary is paid for and cannot be rebuilt. SQLiteOpenHelper runs this
        in a transaction, so refusing leaves the file as it was. */
-    fun upgrade(oldVersion: Int) {
-        check(oldVersion >= OLDEST) { "database version $oldVersion is older than $OLDEST" }
-    }
+    fun upgrade(oldVersion: Int): Unit = error("no step from database version $oldVersion to $VERSION")
 }

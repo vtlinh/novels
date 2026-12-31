@@ -707,7 +707,7 @@ class Translator(
                    never contained. Only the first is worth keeping the batch
                    record for, and the two were counted as one thing. */
                 var writeFailed = 0
-                var misnumbered = 0
+                val refused = HashSet<String>()   // in the reply, but not saved
                 status("Translating bundle $bundleNo (${bundle.size} chapter(s))…")
 
                 val run = runBatch(
@@ -764,8 +764,8 @@ class Translator(
                             }
                         ) {
                             Filed.SAVED -> saved++
-                            Filed.MISNUMBERED -> misnumbered++
-                            Filed.WRITE_FAILED -> writeFailed++
+                            Filed.MISNUMBERED -> refused.add(ch.first)
+                            Filed.WRITE_FAILED -> { writeFailed++; refused.add(ch.first) }
                             Filed.SKIPPED -> {}
                         }
                     }
@@ -775,9 +775,9 @@ class Translator(
                    Counting only what came back reported "N ok, 0 failed" on a
                    short bundle and talked the user out of the re-run that
                    would have fixed it. Reconcile against what we submitted. */
-                val unsaved = bundle.count { it.first !in done }
-                failed += unsaved
-                val missing = unsaved - writeFailed - misnumbered
+                val unsaved = bundle.map { it.first }.filter { it !in done }
+                failed += unsaved.size
+                val missing = unsaved.count { it !in refused }
                 if (missing > 0) {
                     log("! bundle $bundleNo: $missing chapter(s) missing from the reply — left for a re-run")
                 }
