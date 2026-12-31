@@ -7,6 +7,7 @@ import android.widget.Button
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -76,11 +77,6 @@ class LogsActivity : AppCompatActivity() {
             }
         }
 
-        render(DownloadService.logFlow.value)
-        status.text = DownloadService.statusFlow.value
-        stop.visibility =
-            if (DownloadService.runningFlow.value) View.VISIBLE else View.GONE
-
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
@@ -91,7 +87,7 @@ class LogsActivity : AppCompatActivity() {
                 }
                 launch {
                     DownloadService.runningFlow.collectLatest { running ->
-                        stop.visibility = if (running) View.VISIBLE else View.GONE
+                        stop.isVisible = running
                         if (running) stop.text = "Stop"
                     }
                 }
