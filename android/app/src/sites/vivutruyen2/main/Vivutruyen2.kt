@@ -1,6 +1,7 @@
 package dev.vtlinh.noveldownloader.sites
 
 import dev.vtlinh.noveldownloader.Site
+import dev.vtlinh.noveldownloader.SiteHelp
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URI
@@ -119,18 +120,15 @@ object Vivutruyen2 : Site {
        values the corpus holds are "Đang ra" and "Tạm ngưng", neither of
        which is finished. The listings print the same fact as a "Full" badge,
        so accept both spellings. */
-    override fun isCompleted(doc: Document): Boolean {
-        val t = infoValue(doc, "Trạng Thái") ?: return false
-        return t.contains("Hoàn", true) || t.equals("Full", true)
-    }
+    override fun isCompleted(doc: Document) =
+        statusLabel(doc)?.let { SiteHelp.saysFinished(it) } == true
 
     /* h1 > a.title-truyen carries the bare name on every captured page. The
        shared og:title chain is wrong here: this host wraps its og:title in
        " - vivutruyen2.net" site furniture, which would have become the
        novel's folder name for good. */
     override fun title(doc: Document) =
-        doc.selectFirst("h1 a.title-truyen")?.text()?.trim()?.ifEmpty { null }
-            ?: doc.selectFirst("h1")?.text()?.trim()?.ifEmpty { null }
+        SiteHelp.textOf(doc, "h1 a.title-truyen") ?: SiteHelp.textOf(doc, "h1")
 
     /* <li><b>Tác giả:</b> …</li> — filled on 54 of the 116 captured pages
        and genuinely blank on the rest, so null is a common and correct
@@ -143,17 +141,8 @@ object Vivutruyen2 : Site {
 
     /* div.noi-dung, paragraphs kept — the synopsis on this host is often a
        whole opening scene rather than a one-line blurb. */
-    override fun description(doc: Document): String? {
-        val el = doc.selectFirst("div.noi-dung") ?: return null
-        val paras = el.select("p").map { it.text().replace('\u00a0', ' ').trim() }
-            .filter { it.isNotEmpty() }
-        val t = if (paras.isNotEmpty()) {
-            paras.joinToString("\n\n")
-        } else {
-            el.text().replace('\u00a0', ' ').replace(Regex("\\s+"), " ").trim()
-        }
-        return t.ifEmpty { null }
-    }
+    override fun description(doc: Document): String? =
+        doc.selectFirst("div.noi-dung")?.let { SiteHelp.paragraphs(it) }
 
     /* div.reading holds clean <p> prose — except its LAST paragraph, on any
        chapter with a successor: a "read on" pointer at the next chapter's
@@ -184,18 +173,6 @@ object Vivutruyen2 : Site {
     /* The info block is <ul class="info-truyen"><li><b>Label:</b> value</li> —
        not the .info/h3 shape SiteHelp.infoField reads. Genre values are <a>
        links, the rest plain text after the <b>. */
-    private fun infoValue(doc: Document, label: String): String? {
-        val want = label.trim().trimEnd(':').lowercase()
-        for (li in doc.select("ul.info-truyen li")) {
-            val b = li.selectFirst("b") ?: continue
-            if (b.text().trim().trimEnd(':').lowercase() != want) continue
-            val links = li.select("a").map { it.text().trim() }.filter { it.isNotEmpty() }
-            if (links.isNotEmpty()) return links.joinToString(", ")
-            val clone = li.clone()
-            clone.select("b").remove()
-            val v = clone.text().trim()
-            if (v.isNotEmpty()) return v
-        }
-        return null
-    }
+    private fun infoValue(doc: Document, label: String): String? =
+        SiteHelp.labelled(doc.select("ul.info-truyen li > b"), label)
 }

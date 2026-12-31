@@ -78,22 +78,24 @@ class DownloadService : Service() {
         private fun prefs(ctx: android.content.Context) =
             ctx.getSharedPreferences("app", android.content.Context.MODE_PRIVATE)
 
-        private fun queueArr(ctx: android.content.Context): org.json.JSONArray =
-            try { org.json.JSONArray(prefs(ctx).getString(QUEUE_KEY, "[]")) } catch (e: Exception) { org.json.JSONArray() }
+        private fun queued(ctx: android.content.Context): List<org.json.JSONObject> = try {
+            val arr = org.json.JSONArray(prefs(ctx).getString(QUEUE_KEY, "[]"))
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+        } catch (e: Exception) { emptyList() }
 
-        fun queueSize(ctx: android.content.Context): Int = queueArr(ctx).length()
+        private fun saveQueue(ctx: android.content.Context, queue: List<org.json.JSONObject>) {
+            prefs(ctx).edit().putString(QUEUE_KEY, org.json.JSONArray(queue).toString()).apply()
+            publishQueue(ctx)
+        }
+
+        fun queueSize(ctx: android.content.Context): Int = queued(ctx).size
 
         /* mirror the persisted queue into queuedSlugsFlow — called after
            every change to it, and on startup so a queue that outlived the
            process is reflected too */
         private fun publishQueue(ctx: android.content.Context) {
-            val arr = queueArr(ctx)
-            val out = LinkedHashSet<String>()
-            for (i in 0 until arr.length()) {
-                val u = arr.optJSONObject(i)?.optString("url") ?: continue
-                if (u.isNotEmpty()) out.add(Sites.slugKey(u))
-            }
-            queuedSlugsFlow.value = out
+            queuedSlugsFlow.value = queued(ctx).map { it.optString("url") }
+                .filter { it.isNotEmpty() }.mapTo(LinkedHashSet()) { Sites.slugKey(it) }
         }
 
         /* The queue lives in prefs and is read-modify-written from two
@@ -110,9 +112,8 @@ class DownloadService : Service() {
            and changed together with the queue. */
         private var running: org.json.JSONObject? = null
 
-        private fun queueItem(url: String, translate: Boolean, force: Boolean) =
-            org.json.JSONObject().put("url", url)
-                .put("translate", translate).put("force", force)
+        private fun queueItem(url: String, translate: Boolean) =
+            org.json.JSONObject().put("url", url).put("translate", translate)
 
         /* Assigning a StateFlow's value is atomic; reading it, appending, and
            assigning back is not — and this is called from up to fifty fetch
@@ -129,27 +130,18 @@ class DownloadService : Service() {
             ctx: android.content.Context,
             url: String,
             translate: Boolean,
-            force: Boolean,
         ): Boolean = synchronized(queueLock) {
             if (url == currentUrl) return false
-            val arr = queueArr(ctx)
-            for (i in 0 until arr.length()) {
-                if (arr.optJSONObject(i)?.optString("url") == url) return false
-            }
-            arr.put(queueItem(url, translate, force))
-            prefs(ctx).edit().putString(QUEUE_KEY, arr.toString()).apply()
-            publishQueue(ctx)
+            val queue = queued(ctx)
+            if (queue.any { it.optString("url") == url }) return false
+            saveQueue(ctx, queue + queueItem(url, translate))
             return true
         }
 
         private fun popQueue(ctx: android.content.Context): org.json.JSONObject? = synchronized(queueLock) {
-            val arr = queueArr(ctx)
-            if (arr.length() == 0) return null
-            val first = arr.optJSONObject(0) ?: return null
-            val rest = org.json.JSONArray()
-            for (i in 1 until arr.length()) rest.put(arr.getJSONObject(i))
-            prefs(ctx).edit().putString(QUEUE_KEY, rest.toString()).apply()
-            publishQueue(ctx)
+            val queue = queued(ctx)
+            val first = queue.firstOrNull() ?: return null
+            saveQueue(ctx, queue.drop(1))
             return first
         }
 
@@ -157,21 +149,12 @@ class DownloadService : Service() {
            Never twice: a refused start may be for a novel already waiting. */
         private fun unpopQueue(ctx: android.content.Context, item: org.json.JSONObject) =
             synchronized(queueLock) {
-                val arr = queueArr(ctx)
-                val out = org.json.JSONArray()
-                out.put(item)
-                for (i in 0 until arr.length()) {
-                    arr.optJSONObject(i)
-                        ?.takeIf { it.optString("url") != item.optString("url") }
-                        ?.let { out.put(it) }
-                }
-                prefs(ctx).edit().putString(QUEUE_KEY, out.toString()).apply()
-                publishQueue(ctx)
+                val others = queued(ctx).filter { it.optString("url") != item.optString("url") }
+                saveQueue(ctx, listOf(item) + others)
             }
 
         private fun clearQueue(ctx: android.content.Context) = synchronized(queueLock) {
-            prefs(ctx).edit().remove(QUEUE_KEY).apply()
-            publishQueue(ctx)
+            saveQueue(ctx, emptyList())
         }
 
         /* Ask the service to download a novel — the one shape of that
@@ -185,14 +168,12 @@ class DownloadService : Service() {
             tree: String,
             translate: Boolean,
             apiKey: String,
-            forceTranslate: Boolean = false,
         ) {
             ctx.startForegroundService(
                 Intent(ctx, DownloadService::class.java)
                     .putExtra("url", url)
                     .putExtra("tree", tree)
                     .putExtra("translate", translate)
-                    .putExtra("forceTranslate", forceTranslate)
                     .putExtra("apiKey", apiKey),
             )
         }
@@ -212,7 +193,6 @@ class DownloadService : Service() {
                     tree = tree,
                     translate = next.optBoolean("translate"),
                     apiKey = p.getString("apiKey", "") ?: "",
-                    forceTranslate = next.optBoolean("force"),
                 )
             } catch (e: Exception) {
                 /* Popped, then the start refused — put it back. From API 31 a
@@ -266,11 +246,10 @@ class DownloadService : Service() {
         val url = intent?.getStringExtra("url")
         val tree = intent?.getStringExtra("tree")
         val translate = intent?.getBooleanExtra("translate", false) ?: false
-        val forceTranslate = intent?.getBooleanExtra("forceTranslate", false) ?: false
         val apiKey = intent?.getStringExtra("apiKey") ?: ""
         if (url == null || tree == null) return START_NOT_STICKY
 
-        val item = queueItem(url, translate, forceTranslate)
+        val item = queueItem(url, translate)
 
         /* A download is already running → line this novel up next.
 
@@ -287,7 +266,7 @@ class DownloadService : Service() {
            side enters first, the other sees a consistent world. */
         val myRun = synchronized(runFlags) {
             if (runningFlow.value) {
-                if (enqueue(this, url, translate, forceTranslate)) {
+                if (enqueue(this, url, translate)) {
                     appendLog("Queued next: $url")
                     maybeNotify(statusFlow.value, 0, 0)   // refresh the "+N queued" hint
                 }
@@ -335,7 +314,6 @@ class DownloadService : Service() {
         lastRun = scope.launch {
             var curUrl = firstUrl
             var curTranslate = translate
-            var curForce = forceTranslate
             var curKey = apiKey
             try {
             previous?.join()
@@ -356,16 +334,9 @@ class DownloadService : Service() {
                     progress = { done, total -> maybeNotify(statusFlow.value, done, total) },
                 )
                 engine = eng
-                /* The per-novel override yields to `force`: that flag only
-                   exists on the "already in English — translate anyway?"
-                   dialog, which is the user answering THIS download in the
-                   moment. The stored setting is the older instruction, and
-                   letting it win made the dialog's answer silently do
-                   nothing. */
-                val doTranslate =
-                    if (curForce) curTranslate else translateFor(treePath, curUrl, curTranslate)
+                val doTranslate = translateFor(treePath, curUrl, curTranslate)
                 try {
-                    eng.run(curUrl, Uri.parse(treePath), doTranslate, curKey, curForce)
+                    eng.run(curUrl, Uri.parse(treePath), doTranslate, curKey)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     /* The service is going away. Cancellation is an Exception,
                        so the catch below would swallow it and the loop would
@@ -392,7 +363,6 @@ class DownloadService : Service() {
                 val p = prefs(applicationContext)
                 curUrl = next.optString("url")
                 curTranslate = next.optBoolean("translate")
-                curForce = next.optBoolean("force")
                 curKey = p.getString("apiKey", "") ?: ""
             }
             } finally {
