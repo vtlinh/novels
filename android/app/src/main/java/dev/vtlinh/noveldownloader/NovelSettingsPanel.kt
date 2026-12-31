@@ -39,6 +39,10 @@ class NovelSettingsPanel(
             "Tick this when the story is finished but the website does not say so. " +
                 "The app then treats it like any finished novel: it stops looking for " +
                 "new chapters. Untick it to undo."
+        private const val AUTO_DOWNLOAD_HELP =
+            "Automatically download new chapters of this novel when they come out."
+        private const val TRANSLATE_HELP =
+            "Translate this novel into English. This costs money, charged to your Anthropic account."
     }
 
     private val prefs = host.getSharedPreferences("app", android.content.Context.MODE_PRIVATE)
@@ -56,8 +60,7 @@ class NovelSettingsPanel(
     var allowRedownload: Boolean = true
         set(v) {
             field = v
-            val fromFile = rec?.url?.let { ImportedBook.fromFile(it) } == true
-            find<View>(R.id.redownloadRow).visibility = if (v && !fromFile) View.VISIBLE else View.GONE
+            showSiteActions()
         }
 
     private fun <T : View> find(id: Int): T = view.findViewById(id)
@@ -75,10 +78,8 @@ class NovelSettingsPanel(
        for what the reader will see — no Slack, API, selector, cadence, or
        formula talk. */
     private var markCompleteHelp = MARK_COMPLETE_HELP
-    private var autoDownloadHelp =
-        "Automatically download new chapters of this novel when they come out."
-    private var translateHelp =
-        "Translate this novel into English. This costs money, charged to your Anthropic account."
+    private var autoDownloadHelp = AUTO_DOWNLOAD_HELP
+    private var translateHelp = TRANSLATE_HELP
     private val autoImageHelp =
         "When this is on, the app makes pictures for some chapters of this novel. " +
             "It keeps going while you are in the app or while it is reading aloud. " +
@@ -115,17 +116,8 @@ class NovelSettingsPanel(
         bindHelp(R.id.redownloadHelp, "Re-download all chapters") { redownloadHelp }
     }
 
-    /* Keep `message` in everyday words. What the reader will see, not how
-       the machine does it — bindHelp is how a new string reaches the user. */
-    private fun bindHelp(id: Int, title: String, message: () -> String) {
-        find<View>(id).setOnClickListener {
-            AlertDialog.Builder(host)
-                .setTitle(title)
-                .setMessage(message())
-                .setPositiveButton("OK", null)
-                .show()
-        }
-    }
+    private fun bindHelp(id: Int, title: String, message: () -> String) =
+        find<View>(id).showsHelp(title, message)
 
     /* Reload every time the tab comes into view: a download started from
        here changes the counts, and so does one started anywhere else. */
@@ -134,7 +126,7 @@ class NovelSettingsPanel(
     }
 
     fun hidden() {
-        try { saveAutoImage() } catch (e: Exception) {}
+        saveAutoImage()
     }
 
     private fun status(s: String) {
@@ -159,13 +151,12 @@ class NovelSettingsPanel(
                 return@launch
             }
             if (!keepStatus) status(state.summary)
-            showSiteActions(got.url)
+            showSiteActions()
             bindMarkComplete(folder, state)
             bindAutoDownload(folder, state)
             bindTranslate(folder, state)
             bindTtsLang(folder, state)
-            find<Button>(R.id.recheckBtn).isEnabled = !busy
-            find<Button>(R.id.redownloadBtn).isEnabled = !busy
+            syncBusy()
         }
     }
 
@@ -253,34 +244,23 @@ class NovelSettingsPanel(
            can be set before anything is posted. */
         autoCheck.setOnCheckedChangeListener { _, checked ->
             saveAutoImage()
-            if (checked) {
-                if (ChapterImages.slackCredentials(host) == null) {
-                    status("Set Slack in Settings, or no images will be generated.")
-                }
+            if (checked && ChapterImages.slackCredentials(host) == null) {
+                status("Set Slack in Settings, or no images will be generated.")
             }
         }
-        everyInput.setOnFocusChangeListener { _, hasFocus ->
-            if (!hasFocus) saveAutoImage()
-        }
-        fromInput.setOnFocusChangeListener { _, hasFocus ->
-            if (!hasFocus) saveAutoImage()
-        }
+        everyInput.onLeft { saveAutoImage() }
+        fromInput.onLeft { saveAutoImage() }
     }
 
     private fun saveAutoImage() {
         val everyInput = find<EditText>(R.id.autoImageEveryInput)
         val fromInput = find<EditText>(R.id.autoImageFromInput)
-        val every = everyInput.text.toString().trim().toIntOrNull()?.coerceAtLeast(1)
-            ?: ChapterImages.AUTO_EVERY_DEFAULT
-        val from = fromInput.text.toString().trim().toIntOrNull()?.coerceAtLeast(0)
-            ?: ChapterImages.AUTO_FROM_DEFAULT
         ChapterImages.setAuto(
             host, slug,
             find<CheckBox>(R.id.autoImageCheck).isChecked,
-            every, from,
+            everyInput.settleNumber(ChapterImages.AUTO_EVERY_DEFAULT, 1..Int.MAX_VALUE),
+            fromInput.settleNumber(ChapterImages.AUTO_FROM_DEFAULT, 0..Int.MAX_VALUE),
         )
-        if (everyInput.text.toString() != every.toString()) everyInput.setText(every.toString())
-        if (fromInput.text.toString() != from.toString()) fromInput.setText(from.toString())
     }
 
     /* Both checkbox writes run NonCancellable: lifecycleScope dies with the
@@ -332,13 +312,11 @@ class NovelSettingsPanel(
         box.setOnCheckedChangeListener(null)
         box.isChecked = state.rec?.autoDownload == true
         val finished = state.rec?.complete == true
-        /* Busy also greys this out (setBusy); don't fight it here. */
-        box.isEnabled = !finished && !busy
         box.alpha = if (finished) 0.5f else 1f
         autoDownloadHelp = if (finished) {
             "This novel is finished, so there are no new chapters to download."
         } else {
-            "Automatically download new chapters of this novel when they come out."
+            AUTO_DOWNLOAD_HELP
         }
         box.setOnCheckedChangeListener { _, checked ->
             persist { store.setAutoDownload(folder, slug, checked) }
@@ -382,8 +360,7 @@ class NovelSettingsPanel(
             allTranslated ->
                 "Every chapter is already translated. New chapters will be translated " +
                     "too while this is on. This costs money, charged to your Anthropic account."
-            else ->
-                "Translate this novel into English. This costs money, charged to your Anthropic account."
+            else -> TRANSLATE_HELP
         }
         box.setOnCheckedChangeListener { _, checked ->
             /* the one translate toggle with no key gate: ticking it with no
@@ -430,24 +407,24 @@ class NovelSettingsPanel(
 
     /* ---- check for new chapters ---- */
 
-    private fun showSiteActions(url: String) {
-        val show = if (ImportedBook.fromFile(url)) View.GONE else View.VISIBLE
-        find<View>(R.id.autoDownloadRow).visibility = show
-        find<View>(R.id.recheckRow).visibility = show
-        find<View>(R.id.redownloadRow).visibility =
-            if (show == View.VISIBLE && allowRedownload) View.VISIBLE else View.GONE
+    /* A book saved from a file has no website to go back to, so nothing that
+       asks one is offered for it. */
+    private fun showSiteActions() {
+        val fromSite = !ImportedBook.fromFile(rec?.url.orEmpty())
+        fun show(id: Int, on: Boolean) {
+            find<View>(id).visibility = if (on) View.VISIBLE else View.GONE
+        }
+        show(R.id.autoDownloadRow, fromSite)
+        show(R.id.recheckRow, fromSite)
+        show(R.id.redownloadRow, fromSite && allowRedownload)
     }
 
     private fun recheck() {
         val folder = this.folder ?: return
         val rec = this.rec ?: return
-        if (ImportedBook.fromFile(rec.url)) {
-            status("This book was saved from a book file, so there is nothing new to check.")
-            return
-        }
         if (busy) return
         if (DownloadService.isBusy(Ownership.normKey(slug))) {
-                    status("This novel is downloading — wait until it finishes, then check again.")
+            status("This novel is downloading — wait until it finishes, then check again.")
             return
         }
         setBusy(true)
@@ -500,7 +477,6 @@ class NovelSettingsPanel(
 
     private fun confirmRedownload() {
         if (busy) return
-        if (ImportedBook.fromFile(rec?.url.orEmpty())) return
         AlertDialog.Builder(host)
             .setTitle("Re-download this novel?")
             .setMessage(
@@ -677,11 +653,14 @@ class NovelSettingsPanel(
 
     private fun setBusy(b: Boolean) {
         busy = b
-        find<Button>(R.id.recheckBtn).isEnabled = !b
-        find<Button>(R.id.redownloadBtn).isEnabled = !b
-        /* A finished novel stays untouchable even when nothing is in flight —
-           setBusy used to flip this back on and undid bindAutoDownload. */
-        val finished = rec?.complete == true
-        find<CheckBox>(R.id.autoDownloadCheck).isEnabled = !b && !finished
+        syncBusy()
+    }
+
+    /* A finished novel's auto-download stays untouchable even when nothing is
+       in flight. */
+    private fun syncBusy() {
+        find<Button>(R.id.recheckBtn).isEnabled = !busy
+        find<Button>(R.id.redownloadBtn).isEnabled = !busy
+        find<CheckBox>(R.id.autoDownloadCheck).isEnabled = !busy && rec?.complete != true
     }
 }

@@ -487,11 +487,7 @@ class BrowserActivity : AppCompatActivity() {
         val input = view.findViewById<EditText>(R.id.dialogApiKey)
         input.setText(prefs.getString("apiKey", ""))
         view.findViewById<TextView>(R.id.dialogApiKeyLink).setOnClickListener {
-            try {
-                startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse("https://console.anthropic.com/settings/keys")),
-                )
-            } catch (e: Exception) {}
+            openLink(ANTHROPIC_KEYS_URL)
         }
         AlertDialog.Builder(this)
             .setTitle("Anthropic API key")

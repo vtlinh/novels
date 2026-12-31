@@ -2,7 +2,6 @@ package dev.vtlinh.noveldownloader
 
 import android.content.Intent
 import android.graphics.Typeface
-import android.net.Uri
 import android.os.Bundle
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -48,11 +47,7 @@ class AboutActivity : AppCompatActivity() {
         bindReleaseNotes(versionName)
 
         findViewById<TextView>(R.id.aboutRepo).setOnClickListener {
-            try {
-                startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/vtlinh/novels")),
-                )
-            } catch (e: Exception) {}
+            openLink("https://github.com/vtlinh/novels")
         }
 
         btn.setOnClickListener {
