@@ -100,51 +100,35 @@ object Readnovel : Site {
        novel name — measured at a median 0.7x the length of its slug, so
        nothing is wrapped around it. */
     override fun title(doc: Document) =
-        doc.selectFirst("h1")?.text()?.trim()?.ifEmpty { null }
-            ?: SiteHelp.metaTitle(doc)
+        SiteHelp.textOf(doc, "h1") ?: SiteHelp.metaTitle(doc)
 
-    override fun author(doc: Document) =
-        doc.selectFirst("a[itemprop=author]")?.text()?.trim()?.ifEmpty { null }
+    override fun author(doc: Document) = SiteHelp.textOf(doc, "a[itemprop=author]")
 
     /* Genre links are bare <a itemprop=genre> — joining their text restores
        the commas the site's own whitespace collapses away. */
-    override fun genres(doc: Document): String? {
-        val g = doc.select("a[itemprop=genre]").map { it.text().trim() }.filter { it.isNotEmpty() }
-        return g.joinToString(", ").ifEmpty { null }
-    }
+    override fun genres(doc: Document) = SiteHelp.joined(doc.select("a[itemprop=genre]"))
 
     /* The field titled "Source" on this host is the alternate-title line
        ("Martial Peak, Wǔ Liàn Diān Fēng, 武炼巅峰"), not a publisher. Map it
        to alternativeNames so the info screen shows the right label. */
     override fun alternativeNames(doc: Document): String? {
         val el = doc.selectFirst(".info-chitiet[title=Source]")
-            ?: doc.select(".info-chitiet").firstOrNull {
-                it.selectFirst("span.glyphicon-copy") != null
-            }
+            ?: row(doc, "glyphicon-copy")
             ?: return null
-        val clone = el.clone()
-        clone.select("h3").remove()
-        return clone.text().trim().ifEmpty { null }
+        return SiteHelp.without(el, "h3")
     }
 
     override fun statusLabel(doc: Document): String? =
-        doc.select(".info-chitiet").firstOrNull {
-            it.selectFirst("span.glyphicon-time") != null
-        }?.let { el ->
-            val clone = el.clone()
-            clone.select("h3").remove()
-            clone.text().trim().ifEmpty { null }
-        }
+        row(doc, "glyphicon-time")?.let { SiteHelp.without(it, "h3") }
+
+    /* the line of the info block whose icon is `icon` */
+    private fun row(doc: Document, icon: String): Element? =
+        doc.select(".info-chitiet").firstOrNull { it.selectFirst("span.$icon") != null }
 
     override fun description(doc: Document) =
         SiteHelp.descriptionText(doc)
-            ?: doc.selectFirst("[itemprop=description]")?.let { el ->
-                var t = el.text().replace('\u00a0', ' ').replace(Regex("\\s+"), " ").trim()
-                if (t.startsWith("SUMMARY", ignoreCase = true)) {
-                    t = t.removePrefix("SUMMARY").removePrefix("summary").trim()
-                }
-                t.ifEmpty { null }
-            }
+            ?: doc.selectFirst("[itemprop=description]")
+                ?.let { SiteHelp.withoutSummaryLabel(SiteHelp.plainText(it)) }
 
     override fun rating(doc: Document) = SiteHelp.schemaRating(doc)
 
