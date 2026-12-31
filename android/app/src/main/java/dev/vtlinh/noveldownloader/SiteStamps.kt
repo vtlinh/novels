@@ -23,6 +23,8 @@ import java.text.Normalizer
    a word break are never enough. It has to be written as one word, be
    disguised, or run straight on into ".com".
 
+   A whole sentence recommending such a website is one too (SiteAds).
+
    A name may also be misspelled: "ραпdαs `novɐ| сom". That takes more proof,
    see misspelled(). */
 object SiteStamps {
@@ -232,7 +234,7 @@ object SiteStamps {
         if (isLoneTld(plain)) return listOf(line.indices)
         val barred = if (line.any { it in BARS }) Plain(line, bars = true) else null
         /* the surest first: a later one must not take a piece of an earlier */
-        var found = stamps(plain)
+        var found = SiteAds.inLine(line).plusApart(stamps(plain))
         if (barred != null) found = found.plusApart(stamps(barred)).plusApart(misspelled(barred))
         return found.plusApart(misspelled(plain)).plusApart(unlisted(line)).map { withFullStop(line, it) }
     }
