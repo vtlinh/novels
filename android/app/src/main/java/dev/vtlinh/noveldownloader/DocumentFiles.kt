@@ -26,26 +26,21 @@ object DocumentFiles {
     fun list(ctx: Context, treeUri: Uri): List<Documents.Item> {
         val cr = ctx.contentResolver
         val dir = dirEntry(cr, treeUri, create = false) ?: return emptyList()
-        val kids = try {
-            Saf.children(cr, treeUri, dir.docId)
-        } catch (e: Exception) {
-            emptyList()
-        }
-        return Documents.resolve(
-            kids.map { Folder.Item(it.name, it.docId, it.isDir, it.size) },
-        )
+        return try { items(cr, treeUri, dir.docId) } catch (e: Exception) { emptyList() }
     }
 
+    private fun items(cr: ContentResolver, treeUri: Uri, dirId: String): List<Documents.Item> =
+        Documents.resolve(Saf.children(cr, treeUri, dirId).map { Folder.Item(it.name, it.docId, it.isDir, it.size) })
+
+    private fun find(ctx: Context, treeUri: Uri, plainName: String) =
+        list(ctx, treeUri).firstOrNull { it.plainName == plainName }
+
     fun read(ctx: Context, treeUri: Uri, plainName: String): String? {
-        val item = list(ctx, treeUri).firstOrNull { it.plainName == plainName } ?: return null
-        return try {
-            if (Zips.isGzRef(item.ref)) {
-                Zips.readGz(ctx.contentResolver, treeUri, Zips.gzDocId(item.ref))
-            } else {
-                Saf.readText(ctx.contentResolver, treeUri, item.ref)
-            }
-        } catch (e: Exception) {
-            null
+        val item = find(ctx, treeUri, plainName) ?: return null
+        return if (item.compressed) {
+            Zips.readGz(ctx.contentResolver, treeUri, Zips.gzDocId(item.ref))
+        } else {
+            Saf.readText(ctx.contentResolver, treeUri, item.ref)
         }
     }
 
@@ -54,15 +49,8 @@ object DocumentFiles {
         treeUri: Uri,
         plainName: String,
     ): ChapterListActivity.Companion.Chapters {
-        val item = list(ctx, treeUri).firstOrNull { it.plainName == plainName }
-            ?: return ChapterListActivity.Companion.Chapters(
-                emptyList(), emptyMap(), emptyMap(),
-            )
-        return ChapterListActivity.Companion.Chapters(
-            listOf(item.plainName),
-            mapOf(item.plainName to item.ref),
-            emptyMap(),
-        )
+        val refs = listOfNotNull(find(ctx, treeUri, plainName)).associate { it.plainName to it.ref }
+        return ChapterListActivity.Companion.Chapters(refs.keys.toList(), refs, emptyMap())
     }
 
     /* Returns the .txt name actually written (may be numbered if the title
@@ -78,22 +66,20 @@ object DocumentFiles {
     ): String? {
         val cr = ctx.contentResolver
         val dir = dirEntry(cr, treeUri, create = true) ?: return null
-        val currentStem = replacing?.let { Documents.stemOf(it) }
-        val taken = try {
-            list(ctx, treeUri).map { it.title }.toSet() - setOfNotNull(currentStem)
-        } catch (e: Exception) {
-            emptySet()
-        }
-        val stem = Documents.uniqueStem(Documents.stem(title), taken)
-        val name = Documents.plainName(stem)
-        val compress = Compression.enabled(ctx)
-        val same = name == replacing || currentStem == stem
         return try {
-            val written = writeFile(cr, treeUri, dir, name, text, compress, replace = same)
-            if (replacing != null && replacing != written) {
-                deleteNamed(cr, treeUri, dir.docId, replacing)
+            val current = replacing?.let { Documents.stemOf(it) }
+            val taken = items(cr, treeUri, dir.docId).map { it.title }.toSet()
+            val stem = Documents.stemFor(title, current, taken)
+            val name = Documents.plainName(stem)
+            val parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, dir.docId)
+            val compress = Compression.enabled(ctx)
+            /* the same file even when only the case of the title changed */
+            if (replacing != null && stem.equals(current, ignoreCase = true)) {
+                return overwrite(cr, treeUri, dir, parent, replacing, name, text, compress)
             }
-            written
+            writeText(cr, parent, name, text, compress)
+            if (replacing != null) deleteNamed(cr, treeUri, dir.docId, replacing)
+            name
         } catch (e: Exception) {
             null
         }
@@ -123,7 +109,8 @@ object DocumentFiles {
             val f = kids.firstOrNull { !it.isDir && it.name == n } ?: continue
             val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, f.docId)
             val ok = try { DocumentsContract.deleteDocument(cr, uri) } catch (e: Exception) { false }
-            if (!ok) failed = true
+            /* a refusal also comes back for a file that went on its own */
+            if (!ok && Saf.exists(cr, treeUri, f.docId)) failed = true
         }
         return !failed
     }
@@ -157,100 +144,44 @@ object DocumentFiles {
         return Saf.Entry(id, got ?: Documents.DIR, true)
     }
 
-    /* Same write-under-a-part-name-then-rename protection as a chapter.
-       A kill mid-write must not leave a truncated file that the next open
-       treats as the whole document.
+    /* Saves `text` as `name`, or as "`name`.gz" when `compress` is on and the
+       compressed file can be written. Half a file never carries the name;
+       see Zips.writeUnder. Throws IOException when neither can be written. */
+    internal fun writeText(cr: ContentResolver, parent: Uri, name: String, text: String, compress: Boolean) {
+        if (compress && Zips.writeGzDoc(cr, parent, "$name.gz", text) != null) return
+        Zips.writeUnder(cr, parent, Zips.partName(name), name, "text/plain") {
+            it.write(text.toByteArray(Charsets.UTF_8))
+        }
+    }
 
-       Same-name replace writes a sidecar first. Deleting the original
-       before the new bytes were down meant a failed create/open/rename
-       (or a kill between the delete and the write) erased the only copy
-       and then told the user the save had failed. */
-    private fun writeFile(
+    /* Saves over `old`, under `name`: the same name, or the same but for its
+       case. The new text is written to a sidecar first. Deleting the original
+       before the new bytes were down meant a failed create/open/rename (or a
+       kill between the delete and the write) erased the only copy and then
+       told the user the save had failed. Returns the name the text is under. */
+    private fun overwrite(
         cr: ContentResolver,
         treeUri: Uri,
         dir: Saf.Entry,
+        parent: Uri,
+        old: String,
         name: String,
         text: String,
         compress: Boolean,
-        replace: Boolean,
     ): String {
-        val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, dir.docId)
-        fun find(n: String): Saf.Entry? = try {
-            Saf.children(cr, treeUri, dir.docId, includeSize = false)
-                .firstOrNull { !it.isDir && it.name == n }
+        fun names() = Saf.children(cr, treeUri, dir.docId, includeSize = false)
+        val sidecar = Documents.savingPlainName(name, names().map { it.name }.toSet())
+        writeText(cr, parent, sidecar, text, compress)
+        if (!deleteNamed(cr, treeUri, dir.docId, old)) {
+            deleteNamed(cr, treeUri, dir.docId, sidecar)
+            throw java.io.IOException("could not replace $old")
+        }
+        /* The original is gone; until the rename takes, the sidecar is the
+           document. */
+        val renamed = try {
+            names().firstOrNull { it.name == sidecar || it.name == "$sidecar.gz" }
+                ?.let { Saf.rename(cr, treeUri, it.docId, name + it.name.removePrefix(sidecar)) }
         } catch (e: Exception) { null }
-        fun clear(n: String) {
-            val f = find(n) ?: return
-            val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, f.docId)
-            val ok = try { DocumentsContract.deleteDocument(cr, uri) } catch (e: Exception) { false }
-            if (ok) return
-            if (find(n) != null) throw RuntimeException("could not replace $n")
-        }
-        fun writeFresh(dest: String) {
-            if (compress) {
-                Zips.writeGzDoc(cr, parentUri, "$dest.gz", text)?.let { return }
-                val squatterEmpty = listOf(dest, "$dest.gz").any { n ->
-                    val f = find(n) ?: return@any false
-                    val bytes = try {
-                        Saf.readBytes(cr, treeUri, f.docId)
-                    } catch (e: Exception) { null }
-                    bytes != null && bytes.isEmpty()
-                }
-                if (squatterEmpty) {
-                    try { clear(dest); clear("$dest.gz") } catch (e: Exception) {}
-                    Zips.writeGzDoc(cr, parentUri, "$dest.gz", text)?.let { return }
-                }
-            }
-            try {
-                Zips.writeUnder(cr, parentUri, Zips.partName(dest), dest, "text/plain") {
-                    it.write(text.toByteArray(Charsets.UTF_8))
-                }
-            } catch (e: java.io.IOException) {
-                throw RuntimeException(e.message)
-            }
-        }
-        fun promote(fromPlain: String, toPlain: String) {
-            val src = find("$fromPlain.gz") ?: find(fromPlain)
-                ?: throw RuntimeException("could not find saved $fromPlain")
-            val destName = if (src.name.endsWith(".gz")) "$toPlain.gz" else toPlain
-            val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, src.docId)
-            val done = DocumentsContract.renameDocument(cr, uri, destName)
-                ?: throw RuntimeException("could not name $toPlain")
-            val got = Zips.docName(cr, done)
-            /* Leave the bytes where they landed. Deleting a minted rename
-               after the original was already cleared would drop the only
-               copy of the edit. */
-            if (got != null && Zips.isMinted(destName, got)) {
-                val back = if (src.name.endsWith(".gz")) "$fromPlain.gz" else fromPlain
-                try { DocumentsContract.renameDocument(cr, done, back) } catch (e: Exception) {}
-                throw RuntimeException("$toPlain is taken")
-            }
-        }
-        if (!replace) {
-            writeFresh(name)
-            return name
-        }
-        val taken = try {
-            Saf.children(cr, treeUri, dir.docId, includeSize = false).map { it.name }.toSet()
-        } catch (e: Exception) {
-            emptySet()
-        }
-        val sidecar = Documents.savingPlainName(name, taken)
-        writeFresh(sidecar)
-        var originalGone = false
-        try {
-            clear(name)
-            clear("$name.gz")
-            originalGone = true
-            promote(sidecar, name)
-            return name
-        } catch (e: Exception) {
-            if (!originalGone) {
-                try { clear(sidecar); clear("$sidecar.gz") } catch (e2: Exception) {}
-                throw e
-            }
-            /* Original is gone; the sidecar still holds the new text. */
-            return sidecar
-        }
+        return if (renamed != null) name else sidecar
     }
 }

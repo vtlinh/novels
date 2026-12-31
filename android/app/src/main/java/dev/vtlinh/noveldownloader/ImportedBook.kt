@@ -133,13 +133,6 @@ object ImportedBook {
         return "$base-$n"
     }
 
-    fun uniqueName(wanted: String, taken: Set<String>): String {
-        if (wanted !in taken) return wanted
-        var n = 2
-        while ("$wanted ($n)" in taken) n++
-        return "$wanted ($n)"
-    }
-
     /* "Chapter 12 - The Storm.txt". The number is the reading order — that
        is what the reader sorts on — and the title rides along after it. */
     fun chapterFileName(index: Int, title: String): String {
