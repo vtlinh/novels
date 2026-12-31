@@ -170,6 +170,21 @@ class SiteStampsTest {
         unchanged("Quyển tiểu thuyết này rất hay, 世界 привет.")
     }
 
+    /* as it was on screen, its name nowhere on the page */
+    @Test
+    fun `a disguised ending without its name goes and the dialogue after it stays`() {
+        val speech = "\"Meat? Meat? I haven't had one for years.\""
+        for (ending in listOf(".cоm", ".ᴄom", ".𝐜𝐨𝐦", ".c0m", ".nеt")) {
+            assertEquals(ending, "\"You brought food?\"\n$speech", SiteStamps.strip("\"You brought food?\"\n$ending $speech"))
+        }
+        assertEquals(speech, SiteStamps.strip(".cоm$speech"))
+        assertEquals("He ran. She hid.", SiteStamps.strip("He ran. .cоm She hid."))
+        unchanged("The .com boom made him rich, and .net and .org came later.")
+        unchanged("He typed .Com and waited.")
+        unchanged("Ăn .cơm đi.")
+        unchanged("Wait. . . come here . . .")
+    }
+
     @Test
     fun `quotes close up around a stamp`() {
         assertEquals("“Run!”", SiteStamps.strip("“pan,d a-n0vel,c-o-m Run!”"))
