@@ -38,11 +38,12 @@ object TtsPlay {
     const val LOAD_REBIND_EVERY = 5
     const val LOAD_MAX_TICKS = 30
 
-    fun shouldRebind(ticks: Int, hasVoices: Boolean, connecting: Boolean): Boolean =
-        !hasVoices && !connecting && ticks > 0 && ticks % LOAD_REBIND_EVERY == 0
+    fun shouldRebind(ticks: Int, connecting: Boolean): Boolean =
+        !connecting && ticks > 0 && ticks % LOAD_REBIND_EVERY == 0
 
-    fun shouldKeepPolling(ticks: Int, hasVoices: Boolean): Boolean =
-        !hasVoices && ticks < LOAD_MAX_TICKS
+    /* and how long, once there are voices, for the saved one to be among them
+       or for enough of a chapter to tell its language by */
+    const val RESTORE_MAX_TICKS = 15
 
     enum class Poll { REBIND, WAIT, GIVE_UP }
 
@@ -52,8 +53,8 @@ object TtsPlay {
        play that only kept the tick count frozen never reached a rebind tick,
        so a play pressed on a cold engine did nothing until the wait ran out. */
     fun pollStep(ticks: Int, connecting: Boolean, waitingPlay: Boolean): Poll = when {
-        shouldRebind(ticks, hasVoices = false, connecting) -> Poll.REBIND
-        waitingPlay || shouldKeepPolling(ticks, hasVoices = false) -> Poll.WAIT
+        shouldRebind(ticks, connecting) -> Poll.REBIND
+        waitingPlay || ticks < LOAD_MAX_TICKS -> Poll.WAIT
         else -> Poll.GIVE_UP
     }
 
@@ -66,4 +67,37 @@ object TtsPlay {
        even if the reader later closes. */
     fun shouldContinueWarmup(readerOpen: Boolean, generation: Int, current: Int): Boolean =
         !readerOpen && generation == current
+}
+
+/* The two waits an engine that has just connected can need, counted apart.
+
+   THE DEFECT. They shared one count, and voices being there reset it, which
+   every poll of the second wait then did to its own count. A saved voice that
+   was no longer on the phone was looked for every 800 ms for as long as the
+   reader was open, screen off included, instead of for 12 seconds. */
+class VoiceWait {
+    private var loadTicks = 0
+    private var restoreTicks = 0
+
+    /* something new to wait for: a play pressed, the reader come back to */
+    fun restart() {
+        loadTicks = 0
+        restoreTicks = 0
+    }
+
+    /* A poll that found no voices at all. The count advances while a play
+       waits too, or the rebind tick would never come. One that gives up does
+       not advance it, so an idle count stops at the budget. */
+    fun loadStep(connecting: Boolean, waitingPlay: Boolean): TtsPlay.Poll {
+        val step = TtsPlay.pollStep(loadTicks + 1, connecting, waitingPlay)
+        if (step != TtsPlay.Poll.GIVE_UP) loadTicks++
+        return step
+    }
+
+    fun loaded() {
+        loadTicks = 0
+    }
+
+    /* A poll that found voices, but not the saved one: look again? */
+    fun keepRestoring(): Boolean = restoreTicks++ < TtsPlay.RESTORE_MAX_TICKS
 }

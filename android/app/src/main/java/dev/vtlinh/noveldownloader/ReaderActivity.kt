@@ -89,6 +89,16 @@ class ReaderActivity : AppCompatActivity() {
            owns an engine — two binds at once is how a play went silent. */
         fun isOpen(): Boolean = active != null
 
+        /* The sleep timer or the shake was set, on any screen: whichever
+           reader is reading aloud goes by it from now on. */
+        fun sleepSettingsChanged() {
+            active?.takeIf { it.speaking }?.run {
+                scheduleSleepTimer()
+                stopShakeDetection()
+                startShakeDetection()
+            }
+        }
+
         /* Which chapter to reopen for this novel: the one TTS stopped in when
            there is one, else the last chapter the reader showed.
 
@@ -240,11 +250,6 @@ class ReaderActivity : AppCompatActivity() {
                no saved spot and stayed at the top. */
             if (!speaking) saveLastChapter(cur.idx)
             bindPictureButton()
-        }
-        /* keep the reading notification on the current chapter */
-        if (speaking && heading.isNotEmpty() && heading != lastNotifHeading) {
-            lastNotifHeading = heading
-            TtsService.start(this, heading, true, mediaSession?.sessionToken, slug)
         }
         /* Scroll position is deliberately NOT tracked: the only position worth
            returning to is where TTS stopped (saveTtsPos). Scrolling around a
@@ -483,6 +488,8 @@ class ReaderActivity : AppCompatActivity() {
     private val ownsTts get() = active === this
     private var speakAt = ReaderPlace(0, 0)   // where the NEXT sentence starts
     private var resumeAt: ReaderPlace? = null // sentence being/last spoken
+    private val cursor get() = resumeAt ?: speakAt
+    private fun spokenChapter(): LoadedChapter? = loadedChapters.getOrNull(cursor.row)
     private var pendingSpeakContinue = false
     private var pendingSpeakAfterOpen = false
     /* true while playSilentUtterance is the current utterance: its onDone
@@ -511,7 +518,7 @@ class ReaderActivity : AppCompatActivity() {
     private val sleepRunnable = Runnable {
         if (!speaking) return@Runnable
         val slug = slug
-        val stoppedIn = chapterNameAt(resumeAt ?: speakAt)
+        val stoppedIn = chapterNameAt(cursor)
         if (!asDocument() && slug != null && stoppedIn != null) {
             SleepCrumbs.save(prefs, slug, sleepArmedIn ?: stoppedIn, stoppedIn)
         }
@@ -524,8 +531,7 @@ class ReaderActivity : AppCompatActivity() {
     private var sleepArmedIn: String? = null
     /* rows of chapters.ordered the sleep timer read through, for the drawer */
     private var drawerSleepRows: IntRange? = null
-    private var sensorManager: android.hardware.SensorManager? = null
-    private var shakeListener: android.hardware.SensorEventListener? = null
+    private var stopShakeWatch: (() -> Unit)? = null
 
     private fun chapterNameAt(place: ReaderPlace): String? {
         val idx = loadedChapters.getOrNull(place.row)?.idx ?: return null
@@ -534,10 +540,10 @@ class ReaderActivity : AppCompatActivity() {
 
     /* (re)arm the sleep timer for the configured minutes; 0 = off. Called on
        every play and whenever a shake resets it, with the spot being spoken. */
-    private fun scheduleSleepTimer(at: ReaderPlace? = resumeAt) {
+    private fun scheduleSleepTimer(at: ReaderPlace = cursor) {
         sleepHandler.removeCallbacks(sleepRunnable)
-        sleepArmedIn = chapterNameAt(at ?: speakAt)
-        val mins = prefs.getInt("sleepMinutes", 0)
+        sleepArmedIn = chapterNameAt(at)
+        val mins = prefs.getInt(ReadingSettingsPanel.SLEEP_KEY, 0)
         if (mins > 0) sleepHandler.postDelayed(sleepRunnable, mins * 60_000L)
     }
 
@@ -549,31 +555,14 @@ class ReaderActivity : AppCompatActivity() {
        timer and flashes "shaking" for 2s. Only active while reading and
        when the option is on. */
     private fun startShakeDetection() {
-        if (shakeListener != null) return
-        if (!prefs.getBoolean("shakeEnabled", false)) return
-        val sm = getSystemService(SENSOR_SERVICE) as? android.hardware.SensorManager ?: return
-        val accel = sm.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER) ?: return
-        /* stored as a 1–10 level; the physical accel threshold is level / 5
-           (so level 5 ≈ the old raw threshold of 1) */
-        val threshold = prefs.getInt("shakeLevel", 5).coerceIn(1, 10) / 5f
-        val listener = object : android.hardware.SensorEventListener {
-            override fun onSensorChanged(e: android.hardware.SensorEvent) {
-                val g = Math.sqrt(
-                    (e.values[0] * e.values[0] + e.values[1] * e.values[1] +
-                        e.values[2] * e.values[2]).toDouble(),
-                ) - android.hardware.SensorManager.GRAVITY_EARTH
-                if (Math.abs(g) > threshold) onShake()
-            }
-            override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) {}
-        }
-        sm.registerListener(listener, accel, android.hardware.SensorManager.SENSOR_DELAY_GAME)
-        sensorManager = sm
-        shakeListener = listener
+        if (stopShakeWatch != null || !prefs.getBoolean(Shake.ENABLED_KEY, false)) return
+        val level = Shake.level(prefs)
+        stopShakeWatch = Shake.watch(this, { level }) { onShake() }
     }
 
     private fun stopShakeDetection() {
-        shakeListener?.let { sensorManager?.unregisterListener(it) }
-        shakeListener = null
+        stopShakeWatch?.invoke()
+        stopShakeWatch = null
     }
 
     /* Re-arm only while a sentence is being read. The stop turns shake
@@ -836,7 +825,7 @@ class ReaderActivity : AppCompatActivity() {
            or voices never arrived */
         findViewById<android.widget.ProgressBar>(R.id.ttsSpinner).setOnClickListener {
             if (!ttsConnecting && !TtsPlay.canSpeak(ttsReady, hasOfferableVoices())) {
-                voiceRestoreTicks = 0
+                voiceWait.restart()
                 rebindTts()
                 updatePlayBtn()
             }
@@ -847,36 +836,15 @@ class ReaderActivity : AppCompatActivity() {
            system's "audio becoming noisy" broadcast — stop reading right there
            instead of continuing out loud on the phone speaker. pauseTts keeps
            the position + notification, so play resumes where it stopped. */
-        noisyReceiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(c: android.content.Context?, i: android.content.Intent?) {
-                if (i?.action == android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-                    runOnUiThread { if (speaking) pauseTts() }
-                }
-            }
+        noisyReceiver = onBroadcast(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+            if (speaking) pauseTts()
         }
-        androidx.core.content.ContextCompat.registerReceiver(
-            this, noisyReceiver,
-            android.content.IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY),
-            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
 
         /* Media volume turned all the way down (or muted) means stop. Reading
            on unheard would only carry the listening spot past what was heard. */
-        volumeReceiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(c: android.content.Context?, i: android.content.Intent?) {
-                runOnUiThread { if (speaking && mediaVolumeOff()) pauseTts() }
-            }
+        volumeReceiver = onBroadcast(VOLUME_CHANGED_ACTION, STREAM_MUTE_CHANGED_ACTION) {
+            if (speaking && mediaVolumeOff()) pauseTts()
         }
-        androidx.core.content.ContextCompat.registerReceiver(
-            this, volumeReceiver,
-            android.content.IntentFilter().apply {
-                addAction(VOLUME_CHANGED_ACTION)
-                addAction(STREAM_MUTE_CHANGED_ACTION)
-            },
-            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-
-        updateMediaSessionState()
 
         findViewById<android.widget.ImageView>(R.id.backBtn).setOnClickListener {
             if (ChapterImages.backFromPictures(PictureGallery.closeIfOpen())) return@setOnClickListener
@@ -912,6 +880,21 @@ class ReaderActivity : AppCompatActivity() {
         if (asDocument()) bindDocumentChrome(drawer)
     }
 
+    private fun onBroadcast(
+        vararg actions: String,
+        then: () -> Unit,
+    ): android.content.BroadcastReceiver {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context?, i: android.content.Intent?) = then()
+        }
+        androidx.core.content.ContextCompat.registerReceiver(
+            this, receiver,
+            android.content.IntentFilter().apply { actions.forEach { addAction(it) } },
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        return receiver
+    }
+
     /* ---- who owns TTS ---- */
 
     /* Take TTS unless another reader is using it: opening a novel must not
@@ -939,19 +922,11 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun releaseTts() {
         if (!ownsTts) return
-        speaking = false
+        silenceSpeech()
         holdsTts = false
-        pendingPlayUntil = 0L
-        awaitingSilence = false
-        speechGen++
-        cancelSleepTimer()
-        stopShakeDetection()
         ttsHandler.removeCallbacks(voicePoll)
         ttsRetry?.let { ttsHandler.removeCallbacks(it) }
-        try { tts?.stop(); tts?.shutdown() } catch (e: Exception) {}
-        tts = null
-        ttsReady = false
-        silence.stop()
+        dropEngine()
         abandonAudioFocus()
         try { mediaSession?.release() } catch (e: Exception) {}
         mediaSession = null
@@ -967,16 +942,9 @@ class ReaderActivity : AppCompatActivity() {
         /* The notification's Pause/Play action broadcasts back to us. It is
            the only sender, and a button labelled with whichever state the
            reader is not in can only mean toggle. */
-        ttsToggleReceiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(c: android.content.Context?, i: android.content.Intent?) {
-                runOnUiThread { applyMediaAction(MediaKeys.Want.TOGGLE) }
-            }
+        ttsToggleReceiver = onBroadcast(TtsService.ACTION_TOGGLE) {
+            applyMediaAction(MediaKeys.Want.TOGGLE)
         }
-        androidx.core.content.ContextCompat.registerReceiver(
-            this, ttsToggleReceiver,
-            android.content.IntentFilter(TtsService.ACTION_TOGGLE),
-            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
 
         /* Bluetooth headset / media-button play & pause control the TTS.
 
@@ -1006,29 +974,19 @@ class ReaderActivity : AppCompatActivity() {
                         ?: return super.onMediaButtonEvent(mediaButtonEvent)
                     val want = MediaKeys.want(ev.keyCode, ev.action, ev.repeatCount)
                         ?: return super.onMediaButtonEvent(mediaButtonEvent)
-                    runOnUiThread { applyMediaAction(want) }
+                    applyMediaAction(want)
                     return true
                 }
                 /* Bluetooth also sends these as transport commands with no key
                    event behind them (AVRCP play/pause), so they still have to
                    work on their own — through the same decision. */
-                override fun onPlay() {
-                    runOnUiThread { applyMediaAction(MediaKeys.Want.PLAY) }
-                }
-                override fun onPause() {
-                    runOnUiThread { applyMediaAction(MediaKeys.Want.PAUSE) }
-                }
-                override fun onStop() {
-                    runOnUiThread { applyMediaAction(MediaKeys.Want.PAUSE) }
-                }
+                override fun onPlay() = applyMediaAction(MediaKeys.Want.PLAY)
+                override fun onPause() = applyMediaAction(MediaKeys.Want.PAUSE)
+                override fun onStop() = applyMediaAction(MediaKeys.Want.PAUSE)
                 /* AVRCP's skip commands (a headset's double/triple tap often
                    arrives as these rather than as key events) */
-                override fun onSkipToNext() {
-                    runOnUiThread { applyMediaAction(MediaKeys.Want.NEXT) }
-                }
-                override fun onSkipToPrevious() {
-                    runOnUiThread { applyMediaAction(MediaKeys.Want.PREV) }
-                }
+                override fun onSkipToNext() = applyMediaAction(MediaKeys.Want.NEXT)
+                override fun onSkipToPrevious() = applyMediaAction(MediaKeys.Want.PREV)
             })
             isActive = true
         }
@@ -1225,10 +1183,9 @@ class ReaderActivity : AppCompatActivity() {
             override fun onDone(utteranceId: String?) {
                 runOnUiThread { if (speaking && Utterance.isCurrent(utteranceId, speechGen)) afterUtterance() }
             }
+            /* a sentence the engine could not say is passed over */
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) {
-                runOnUiThread { if (speaking && Utterance.isCurrent(utteranceId, speechGen)) afterUtterance() }
-            }
+            override fun onError(utteranceId: String?) = onDone(utteranceId)
         })
         tts = t
     }
@@ -1240,10 +1197,14 @@ class ReaderActivity : AppCompatActivity() {
        destroyed reader. */
     private fun rebindTts() {
         if (ttsConnecting || isDestroyed || !ownsTts) return
+        dropEngine()
+        initTts()
+    }
+
+    private fun dropEngine() {
         try { tts?.shutdown() } catch (e: Exception) {}
         tts = null
         ttsReady = false
-        initTts()
     }
 
     /* The chapter on screen. */
@@ -1266,7 +1227,7 @@ class ReaderActivity : AppCompatActivity() {
         }
         val slug = slug ?: return
         lifecycleScope.launch(Dispatchers.IO) {
-            val got = try { store.novel(folder, slug)?.ttsLang } catch (e: Exception) { null }
+            val got = try { store.novel(folder, slug)?.ttsLang?.let(Voices::pin) } catch (e: Exception) { null }
             runOnUiThread {
                 if (got == novelTtsLang) return@runOnUiThread
                 novelTtsLang = got
@@ -1385,7 +1346,7 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    private var voiceRestoreTicks = 0
+    private val voiceWait = VoiceWait()
 
     /* The voice poll and the bind retry, each ONE tracked callback. The poll
        is started from several places; as untracked posts each start began a
@@ -1423,13 +1384,7 @@ class ReaderActivity : AppCompatActivity() {
                and a wait that never rebound left the spinner up until
                the sheet was opened. */
             val waitingPlay = pendingPlayUntil > android.os.SystemClock.elapsedRealtime()
-            /* The count advances on every poll, a waiting play's included —
-               freezing it while a play waited meant the rebind tick never
-               came. A poll that gives up does not advance it, so an idle
-               count stops at the budget as it always has. */
-            val next = voiceRestoreTicks + 1
-            val step = TtsPlay.pollStep(next, ttsConnecting, waitingPlay)
-            if (step != TtsPlay.Poll.GIVE_UP) voiceRestoreTicks = next
+            val step = voiceWait.loadStep(ttsConnecting, waitingPlay)
             if (step == TtsPlay.Poll.REBIND && !speaking) {
                 rebindTts()
             } else if (step != TtsPlay.Poll.GIVE_UP) {
@@ -1438,7 +1393,7 @@ class ReaderActivity : AppCompatActivity() {
             updatePlayBtn()
             return
         }
-        voiceRestoreTicks = 0
+        voiceWait.loaded()
         updatePlayBtn()
         honorPendingPlay()
         /* The engine connects while the chapter is still loading, and this
@@ -1449,22 +1404,16 @@ class ReaderActivity : AppCompatActivity() {
            come back when there is; the retry below is already here. */
         val lang = curTtsLang.ifEmpty { Voices.langFor(novelTtsLang, currentChapterText()) ?: "" }
         if (lang.isEmpty()) {
-            if (voiceRestoreTicks < 15) {
-                voiceRestoreTicks++
-                scheduleVoicePoll(800)
-            }
+            if (voiceWait.keepRestoring()) scheduleVoicePoll(TtsPlay.LOAD_POLL_MS)
             return
         }
         val saved = prefs.getString("ttsVoice:$lang", null) ?: return  // default → nothing to restore
         val present = offerable().any { it.name == saved }
         if (present) {
             applyTtsConfig(lang)   // sets curTtsLang + the saved voice
-            voiceRestoreTicks = 0
-            return
+        } else if (voiceWait.keepRestoring()) {
+            scheduleVoicePoll(TtsPlay.LOAD_POLL_MS)
         }
-        if (voiceRestoreTicks >= 15) return   // ~12s, then give up quietly
-        voiceRestoreTicks++
-        scheduleVoicePoll(800)
     }
 
     /* A play arrived while voices were still loading. startTtsFrom re-checks
@@ -1479,12 +1428,24 @@ class ReaderActivity : AppCompatActivity() {
     private var ttsToggleReceiver: android.content.BroadcastReceiver? = null
     private var noisyReceiver: android.content.BroadcastReceiver? = null
     private var volumeReceiver: android.content.BroadcastReceiver? = null
-    private var lastNotifHeading = ""
 
-    /* the "Chapter N: Title" line the notification shows */
-    private fun currentHeading(): String =
-        currentLoadedChapter()?.let { headingFor(it) }
-            ?: titleBar.text.toString()
+    /* the chapter the reading notification is about; null to post it again */
+    private var notifiedFor: LoadedChapter? = null
+
+    /* Put the notification up, or bring it up to date. It is about the chapter
+       being SPOKEN: the one at the top of the screen is still the previous one
+       for the first screenful, and is any other once the reader scrolls away.
+
+       Only once there is something to say, or something was said: a stop
+       straight after this, before the service has run, is a crash. */
+    private fun notifyReading() {
+        val lc = spokenChapter()
+        notifiedFor = lc
+        TtsService.start(this, headingOrTitle(lc), speaking, mediaSession?.sessionToken, slug)
+    }
+
+    private fun headingOrTitle(lc: LoadedChapter?): String =
+        lc?.let { headingFor(it) } ?: titleBar.text.toString()
 
     private var coverBitmap: android.graphics.Bitmap? = null
     /* the loaded chapter whose title and length the session last published.
@@ -1502,23 +1463,20 @@ class ReaderActivity : AppCompatActivity() {
         } else {
             android.support.v4.media.session.PlaybackStateCompat.STATE_PAUSED
         }
-        val cursor = resumeAt ?: speakAt
-        val lc = loadedChapters.getOrNull(cursor.row)
-        val dur = lc?.body?.length?.toLong() ?: 0L
-        val pos = cursor.off.coerceIn(0, lc?.body?.length ?: 0).toLong()
+        val lc = spokenChapter()
+        val length = lc?.body?.length ?: 0
 
         /* metadata (duration + cover art) only when the chapter changes —
            speed 0 so the bar sits at the reported position between sentences */
         if (lc !== metaFor) {
             metaFor = lc
-            val heading = lc?.let { headingFor(it) } ?: currentHeading()
             val meta = android.support.v4.media.MediaMetadataCompat.Builder()
-                .putString(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_TITLE, heading)
+                .putString(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_TITLE, headingOrTitle(lc))
                 .putString(
                     android.support.v4.media.MediaMetadataCompat.METADATA_KEY_ARTIST,
                     intent.getStringExtra("title") ?: "",
                 )
-                .putLong(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_DURATION, dur)
+                .putLong(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_DURATION, length.toLong())
             coverBitmap?.let {
                 meta.putBitmap(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it)
             }
@@ -1533,7 +1491,7 @@ class ReaderActivity : AppCompatActivity() {
                         android.support.v4.media.session.PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
                         android.support.v4.media.session.PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS,
                 )
-                .setState(state, pos, 0f)
+                .setState(state, cursor.off.coerceIn(0, length).toLong(), 0f)
                 .build(),
         )
     }
@@ -1645,14 +1603,8 @@ class ReaderActivity : AppCompatActivity() {
                succeeded with an empty voice list — connected is not ready.
                Remember the ask and honour it when a voice is actually there. */
             pendingPlayUntil = android.os.SystemClock.elapsedRealtime() + PLAY_WAIT_MS
-            if (!ttsReady && !ttsConnecting) {
-                voiceRestoreTicks = 0
-                initTts()
-            }
-            else {
-                voiceRestoreTicks = 0
-                ensureSavedVoice()
-            }
+            voiceWait.restart()
+            if (!ttsReady && !ttsConnecting) initTts() else ensureSavedVoice()
             updatePlayBtn()
             return
         }
@@ -1685,9 +1637,7 @@ class ReaderActivity : AppCompatActivity() {
         silence.start()
         scheduleSleepTimer(speakAt)  // the timer counts from each play
         startShakeDetection()
-        /* foreground service keeps reading alive with the screen off */
-        lastNotifHeading = currentHeading()
-        TtsService.start(this, lastNotifHeading, true, mediaSession?.sessionToken, slug)
+        notifiedFor = null           // speakNext posts it with the first sentence
         updateKeepAwake()
         updatePlayBtn()
         speakNext()
@@ -1793,36 +1743,26 @@ class ReaderActivity : AppCompatActivity() {
        stays true and the session stays live; the voice just says nothing.
        A Handler delay would drop the engine out of the speaking session. */
     private fun afterUtterance() {
-        if (awaitingSilence) {
-            awaitingSilence = false
-            speakNext()
-            return
-        }
-        playBoundaryPauseOrSpeak()
+        val wasSilence = awaitingSilence
+        awaitingSilence = false
+        if (wasSilence || !pauseAtBoundary()) speakNext()
     }
 
-    private fun playBoundaryPauseOrSpeak() {
-        val t = tts ?: run { speakNext(); return }
-        val next = ReaderText.nextSpoken(spokenBodies(), speakAt) ?: run { speakNext(); return }
+    /* true when a silence was started, whose end carries on the reading */
+    private fun pauseAtBoundary(): Boolean {
+        val t = tts ?: return false
+        val next = ReaderText.nextSpoken(spokenBodies(), speakAt) ?: return false
         val (gap, crosses) = ReaderText.pauseGap(spokenBodies(), speakAt, next.first)
-        val level = TtsPause.level(gap, crosses)
-        val ms = TtsPause.millis(prefs.getFloat(TtsPause.key(level), 0f))
-        if (ms <= 0L) {
-            speakNext()
-            return
-        }
-        awaitingSilence = true
-        val ok = try {
+        val ms = TtsPause.millis(prefs.getFloat(TtsPause.key(TtsPause.level(gap, crosses)), 0f))
+        if (ms <= 0L) return false
+        awaitingSilence = try {
             t.playSilentUtterance(
                 ms,
                 android.speech.tts.TextToSpeech.QUEUE_FLUSH,
                 Utterance.id(++speechGen),
             ) == android.speech.tts.TextToSpeech.SUCCESS
         } catch (e: Exception) { false }
-        if (!ok) {
-            awaitingSilence = false
-            speakNext()
-        }
+        return awaitingSilence
     }
 
     /* speak the next sentence: auto-detect its language (switching the whole
@@ -1889,14 +1829,15 @@ class ReaderActivity : AppCompatActivity() {
         val sentence = lc.spoken.subSequence(s0.off, s1.off).toString().let {
             if (it.contentEquals(lc.body.subSequence(s0.off, s1.off))) it else LeftOut.closeGaps(it)
         }
+        /* the foreground service keeps reading alive with the screen off */
+        if (lc !== notifiedFor) notifyReading()
         /* The chapter this sentence is in, not the sentence. Judging each
            sentence on its own is what let one borrowed word — `d'état` — swap
            the voice to Vietnamese half way down an English novel and leave it
            there. A chapter is written in one language; ask about that.
            Unjudgeable (still loading, or barely any text) keeps the profile
            already in use rather than forcing one. */
-        val lang = Voices.pin(novelTtsLang) ?: loadedChapters.getOrNull(s0.row)?.lang
-            ?: curTtsLang.ifEmpty { "en" }
+        val lang = novelTtsLang ?: lc.lang ?: curTtsLang.ifEmpty { "en" }
         if (lang != curTtsLang) applyTtsConfig(lang)
         setHighlight(s0.row, s0.off, s1.off)
         scrollToSpoken(s0)
@@ -1996,11 +1937,6 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    /* freeze the page where it is so pausing doesn't keep gliding */
-    private fun cancelAutoScroll() {
-        list.stopScroll()
-    }
-
     private fun setHighlight(row: Int, s0: Int, s1: Int) {
         val oldRow = curSentRow
         curSentRow = row
@@ -2024,17 +1960,7 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    private fun clearHighlight() {
-        val oldRow = curSentRow
-        curSentRow = -1
-        curSentStart = -1
-        curSentEnd = -1
-        if (oldRow >= 0) {
-            (list.findViewHolderForAdapterPosition(oldRow) as? ChapterHolder)?.let {
-                applyHighlightTo(it.text, oldRow)
-            }
-        }
-    }
+    private fun clearHighlight() = setHighlight(-1, -1, -1)
 
     /* persist "chapter file | paragraph in chapter" so the next session's
        play button continues from here (paragraphs map 1:1 across EN/VI).
@@ -2044,7 +1970,7 @@ class ReaderActivity : AppCompatActivity() {
         val slug = slug ?: return
         if (!spotWritable()) return
         val ch = loadedChapters.getOrNull(place.row) ?: return
-        val name = chapters?.ordered?.getOrNull(ch.idx) ?: return
+        val name = chapterNameAt(place) ?: return
         val para = ch.paragraphAt(place.off)
         /* Once per paragraph, not per sentence: the spot and the chapter
            saveLastChapter would store are what is already there, so the
@@ -2072,22 +1998,24 @@ class ReaderActivity : AppCompatActivity() {
         e.apply()
     }
 
-    /* pause replays the interrupted sentence on resume */
-    private fun pauseTts() {
+    /* Everything that goes on while a sentence is read, ended. */
+    private fun silenceSpeech() {
         speaking = false
+        /* a play still waiting for the engine must not start speaking later */
         pendingPlayUntil = 0L
         awaitingSilence = false
+        /* stop() discards the utterance, and the discarded one still reports:
+           retire its tag with it */
+        speechGen++
+        try { tts?.stop() } catch (e: Exception) {}
         silence.stop()
-        cancelAutoScroll()
         cancelSleepTimer()
         stopShakeDetection()
-        tts?.stop()
-        /* ...and retire its tag with it: stop() discards the utterance, and
-           the discarded one still reports. */
-        speechGen++
-        /* paused: keep the notification with a Play action (wake lock off) */
-        TtsService.start(this, currentHeading(), false, mediaSession?.sessionToken, slug)
-        resumeAt?.let { speakAt = it }
+    }
+
+    /* the page as it is when nothing is being read */
+    private fun settlePage() {
+        list.stopScroll()      // do not go on gliding to the line
         clearHighlight()
         /* drop any insertion cursor left by a tap (e.g. the start-TTS double
            tap) so it can't bringPointIntoView and yank the scroll up on stop */
@@ -2096,28 +2024,22 @@ class ReaderActivity : AppCompatActivity() {
         updatePlayBtn()
     }
 
+    /* pause replays the interrupted sentence on resume */
+    private fun pauseTts() {
+        silenceSpeech()
+        notifyReading()   // stays up with a Play action, wake lock off
+        resumeAt?.let { speakAt = it }
+        settlePage()
+    }
+
     private fun stopTts() {
-        speaking = false
+        silenceSpeech()
         holdsTts = false
-        /* nothing is waiting on the engine any more — a play remembered from
-           before this stop must not start speaking when the ensureSavedVoice
-           poll's next rebind succeeds */
-        pendingPlayUntil = 0L
-        awaitingSilence = false
-        silence.stop()
-        cancelAutoScroll()
-        cancelSleepTimer()
-        stopShakeDetection()
-        tts?.stop()
-        speechGen++
         /* every open comes through here, and on standby the notification is
            the other novel's */
         if (ownsTts) TtsService.stop(this)
         abandonAudioFocus()
-        clearHighlight()
-        clearTextSelection()   // no tap cursor to yank the scroll up on stop
-        updateKeepAwake()
-        updatePlayBtn()
+        settlePage()
     }
 
     /* Hold audio focus while a TTS session is active (kept through pauses so
@@ -2169,8 +2091,10 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
+    private val audioManager get() = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
+
     private fun inPhoneCall(): Boolean = try {
-        val mode = (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).mode
+        val mode = audioManager.mode
         mode == android.media.AudioManager.MODE_IN_CALL ||
             mode == android.media.AudioManager.MODE_IN_COMMUNICATION ||
             mode == android.media.AudioManager.MODE_RINGTONE
@@ -2181,8 +2105,7 @@ class ReaderActivity : AppCompatActivity() {
     /* USAGE_MEDIA (ttsAudioAttributes) plays on the music stream; a muted
        stream reports 0 here too. */
     private fun mediaVolumeOff(): Boolean = try {
-        (getSystemService(AUDIO_SERVICE) as android.media.AudioManager)
-            .getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == 0
+        audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == 0
     } catch (e: Exception) {
         false
     }
@@ -2197,17 +2120,14 @@ class ReaderActivity : AppCompatActivity() {
        no longer held, and the old "already have a request object" short-circuit
        meant we'd read on without focus for the rest of the session. */
     private fun requestAudioFocus() {
-        val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
         val req = audioFocusReq ?: buildFocusRequest().also { audioFocusReq = it }
-        try { am.requestAudioFocus(req) } catch (e: Exception) {}
+        try { audioManager.requestAudioFocus(req) } catch (e: Exception) {}
     }
 
     private fun abandonAudioFocus() {
         val req = audioFocusReq ?: return
         audioFocusReq = null
-        try {
-            (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).abandonAudioFocusRequest(req)
-        } catch (e: Exception) {}
+        try { audioManager.abandonAudioFocusRequest(req) } catch (e: Exception) {}
     }
 
     /* Hold the screen on while TTS is reading, IF the user opted in
@@ -2271,6 +2191,7 @@ class ReaderActivity : AppCompatActivity() {
         loadNovelTtsLang()    // the novel-settings pin may have changed while away
         claimTtsIfFree()      // the novel being read may have ended since we opened
         updatePlayBtn()
+        updateKeepAwake()     // the setting may have changed while away
         /* On standby the novel being read aloud stays the one to resume, and
            the one automatic pictures follow. */
         if (!ownsTts || !rememberReading()) return
@@ -2279,7 +2200,7 @@ class ReaderActivity : AppCompatActivity() {
            engine dropped while we were away, rebind it (its success path then
            restores the voice); otherwise re-apply straight away. Never rebind
            mid-playback — that would cut the current utterance. */
-        voiceRestoreTicks = 0
+        voiceWait.restart()
         if (!speaking && !ttsConnecting && (tts == null || !ttsReady)) initTts() else ensureSavedVoice()
     }
 
@@ -2331,7 +2252,7 @@ class ReaderActivity : AppCompatActivity() {
        under the reader's eye by the font ratio times the depth into the
        chapter: twenty screens in, one step jumped more than a screen. */
     private fun keepPlace(relaidOut: () -> Boolean, change: () -> Unit) {
-        if (keepingPlace == 0) keptPlace = if (speaking) resumeAt ?: speakAt else viewportPlace()
+        if (keepingPlace == 0) keptPlace = if (speaking) cursor else viewportPlace()
         keepingPlace++
         val anchor = keptPlace
         loadReady = false   // the placement scroll must not trigger a load
@@ -2357,10 +2278,8 @@ class ReaderActivity : AppCompatActivity() {
        the spoken line, so currentChapterIdx can still be the previous
        one for the first screenful of a new chapter. */
     private fun focusChapterName(): String? {
-        val idx = resumeAt?.let { loadedChapters.getOrNull(it.row)?.idx }
-            ?: currentChapterIdx.takeIf { it >= 0 }
-            ?: return null
-        return chapters?.ordered?.getOrNull(idx)
+        resumeAt?.let { at -> chapterNameAt(at)?.let { return it } }
+        return chapters?.ordered?.getOrNull(currentChapterIdx)
     }
 
     /* ≡ : the full chapter list. The right-edge swipe still opens the
@@ -2529,8 +2448,6 @@ class ReaderActivity : AppCompatActivity() {
             },
             toggleLanguage = { toggleLanguage() },
             bindImage = if (asDocument()) null else { gen, card -> bindImageAction(gen, card) },
-            sleepChanged = { if (speaking) scheduleSleepTimer() },
-            shakeChanged = { if (speaking) { stopShakeDetection(); startShakeDetection() } },
         )
         val dir = dir.orEmpty()
         SettingsPage.open(
@@ -2690,9 +2607,7 @@ class ReaderActivity : AppCompatActivity() {
                    reset: drop our connection and launch the engine's
                    own voice-data (re)install flow; the poll loop
                    rebinds when we come back */
-                try { tts?.shutdown() } catch (e: Exception) {}
-                tts = null
-                ttsReady = false
+                dropEngine()
                 updatePlayBtn()
                 try {
                     startActivity(
@@ -3115,9 +3030,7 @@ class ReaderActivity : AppCompatActivity() {
         /* picking the chapter TTS is already reading → keep reading (nothing new
            to load); just bring the spoken line back into view */
         if (speaking) {
-            val cursor = resumeAt ?: speakAt
-            val reading = loadedChapters.getOrNull(cursor.row)?.idx
-            if (reading == pos) {
+            if (spokenChapter()?.idx == pos) {
                 scrollToSpoken(cursor)
                 return
             }

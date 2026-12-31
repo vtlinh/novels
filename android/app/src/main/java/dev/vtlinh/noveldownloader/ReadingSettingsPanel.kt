@@ -24,13 +24,12 @@ class ReadingSettingsPanel(
         val toggleLanguage: () -> Unit,
         /* null hides the picture card (a document has none) */
         val bindImage: ((TextView, LinearLayout) -> Unit)?,
-        val sleepChanged: () -> Unit,
-        val shakeChanged: () -> Unit,
     )
 
     companion object {
         const val FONT_KEY = "readerFontSize"
         const val FONT_DEFAULT = 16f
+        const val SLEEP_KEY = "sleepMinutes"
         fun stepFont(current: Float, delta: Float): Float = (current + delta).coerceIn(12f, 50f)
     }
 
@@ -43,7 +42,7 @@ class ReadingSettingsPanel(
 
     private var saveSleep: () -> Unit = {}
     private var saveShake: () -> Unit = {}
-    private var stopShakeTest: () -> Unit = {}
+    private var stopShakeTest: (() -> Unit)? = null
 
     private fun dp(v: Int): Int = (v * host.resources.displayMetrics.density).toInt()
     private fun color(id: Int) = host.getColor(id)
@@ -54,7 +53,8 @@ class ReadingSettingsPanel(
     fun close() {
         saveSleep()
         saveShake()
-        stopShakeTest()
+        stopShakeTest?.invoke()
+        ReaderActivity.sleepSettingsChanged()
     }
 
     private fun card(): LinearLayout {
@@ -229,7 +229,7 @@ class ReadingSettingsPanel(
             hint = "0 = off"
             setTextColor(color(R.color.fg)); setHintTextColor(color(R.color.muted))
             textSize = 14f
-            val cur = prefs.getInt("sleepMinutes", 0)
+            val cur = prefs.getInt(SLEEP_KEY, 0)
             if (cur > 0) setText(cur.toString())
         }
         sleep.addView(
@@ -242,8 +242,7 @@ class ReadingSettingsPanel(
         hint(sleep, "Stop reading after this many minutes. The timer restarts each time you press play. Blank or 0 turns it off. When it stops reading, an orange dot marks each chapter read since you last moved, on the novel's page and in the list you open while reading.")
         saveSleep = {
             val mins = sleepInput.text.toString().toIntOrNull() ?: 0
-            prefs.edit().putInt("sleepMinutes", mins.coerceAtLeast(0)).apply()
-            reader?.sleepChanged?.invoke()
+            prefs.edit().putInt(SLEEP_KEY, mins.coerceAtLeast(0)).apply()
         }
 
         /* ── Shake to reset ── */
@@ -253,10 +252,10 @@ class ReadingSettingsPanel(
             text = "Reset the sleep timer when I shake the phone"
             textSize = 14f; setTextColor(color(R.color.fg))
             setPadding(dp(6), dp(10), 0, 0)
-            isChecked = prefs.getBoolean("shakeEnabled", false)
+            isChecked = prefs.getBoolean(Shake.ENABLED_KEY, false)
         }
         shake.addView(shakeCheck)
-        val startLevel = prefs.getInt("shakeLevel", 5).coerceIn(1, 10)
+        val startLevel = Shake.level(prefs)
         val shakeLabel = TextView(ctx).apply {
             text = "Shake threshold: $startLevel"; textSize = 13f
             setTextColor(color(R.color.muted)); setPadding(0, dp(12), 0, dp(4))
@@ -277,7 +276,7 @@ class ReadingSettingsPanel(
         shakeBar.setOnSeekBarChangeListener(
             object : android.widget.SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: android.widget.SeekBar, p: Int, u: Boolean) {
-                    shakeLabel.text = "Shake threshold: ${p.coerceAtLeast(1)}"
+                    shakeLabel.text = "Shake threshold: $p"
                 }
                 override fun onStartTrackingTouch(sb: android.widget.SeekBar) {}
                 override fun onStopTrackingTouch(sb: android.widget.SeekBar) {}
@@ -293,39 +292,20 @@ class ReadingSettingsPanel(
             visibility = android.view.View.INVISIBLE   // reserve space, no jump
         }
         shake.addView(shakeStatus)
-        val sm = host.getSystemService(android.content.Context.SENSOR_SERVICE) as? android.hardware.SensorManager
-        val accel = sm?.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER)
-        if (sm != null && accel != null) {
-            var shownAt = 0L
-            val listener = object : android.hardware.SensorEventListener {
-                override fun onSensorChanged(e: android.hardware.SensorEvent) {
-                    val g = Math.sqrt(
-                        (e.values[0] * e.values[0] + e.values[1] * e.values[1] +
-                            e.values[2] * e.values[2]).toDouble(),
-                    ) - android.hardware.SensorManager.GRAVITY_EARTH
-                    val thr = shakeBar.progress.coerceAtLeast(1) / 5f
-                    if (Math.abs(g) > thr) {
-                        val now = System.currentTimeMillis()
-                        if (now - shownAt < 2500) return
-                        shownAt = now
-                        shakeStatus.visibility = android.view.View.VISIBLE
-                        shakeStatus.postDelayed(
-                            { shakeStatus.visibility = android.view.View.INVISIBLE }, 2000,
-                        )
-                    }
-                }
-                override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) {}
+        var shownAt = 0L
+        stopShakeTest = Shake.watch(host, { shakeBar.progress }) {
+            val now = System.currentTimeMillis()
+            if (now - shownAt >= 2500) {
+                shownAt = now
+                shakeStatus.visibility = android.view.View.VISIBLE
+                shakeStatus.postDelayed({ shakeStatus.visibility = android.view.View.INVISIBLE }, 2000)
             }
-            sm.registerListener(listener, accel, android.hardware.SensorManager.SENSOR_DELAY_GAME)
-            stopShakeTest = { sm.unregisterListener(listener) }
         }
         saveShake = {
             prefs.edit()
-                .putBoolean("shakeEnabled", shakeCheck.isChecked)
-                .putInt("shakeLevel", shakeBar.progress.coerceIn(1, 10))
+                .putBoolean(Shake.ENABLED_KEY, shakeCheck.isChecked)
+                .putInt(Shake.LEVEL_KEY, shakeBar.progress)
                 .apply()
-            /* re-arm with the new config if currently reading */
-            reader?.shakeChanged?.invoke()
         }
     }
 }

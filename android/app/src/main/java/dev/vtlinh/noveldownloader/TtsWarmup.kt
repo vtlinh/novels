@@ -20,13 +20,14 @@ object TtsWarmup {
     private val handler = Handler(Looper.getMainLooper())
     private var engine: TextToSpeech? = null
     private var connecting = false
-    private var ticks = 0
+    private val wait = VoiceWait()
     private var app: Context? = null
     /* Bumped on every onBackground so an OnInit / poll from the bind we
        just dropped cannot start another engine beside the reader. */
     private var generation = 0
 
     private val poll = Runnable { tick() }
+    private val retry = Runnable { bind() }
 
     /* Bind (or keep asking) whenever the process is visible. Skip when
        voices are already on this engine — a fresh bind every minute was
@@ -35,10 +36,10 @@ object TtsWarmup {
         app = context.applicationContext
         /* A live reader already binds (and rebinds) for itself. Starting a
            second engine beside it is how a play went silent on one device. */
-        if (!TtsPlay.shouldContinueWarmup(ReaderActivity.isOpen(), generation, generation)) return
+        if (ReaderActivity.isOpen()) return
         if (TtsPlay.canSpeak(!connecting && engine != null, hasVoices())) return
         if (connecting) return
-        ticks = 0
+        wait.restart()
         bind()
     }
 
@@ -47,10 +48,8 @@ object TtsWarmup {
        The next foreground binds again if no reader is open. */
     fun onBackground() {
         generation++
-        handler.removeCallbacks(poll)
         release()
         connecting = false
-        ticks = 0
     }
 
     private fun hasVoices(): Boolean = try {
@@ -58,7 +57,7 @@ object TtsWarmup {
     } catch (e: Exception) { false }
 
     private fun bind() {
-        if (!TtsPlay.shouldContinueWarmup(ReaderActivity.isOpen(), generation, generation)) return
+        if (ReaderActivity.isOpen()) return
         val ctx = app ?: return
         connecting = true
         val myGen = generation
@@ -76,9 +75,9 @@ object TtsWarmup {
                         return@post
                     }
                     release()
-                    if (TtsPlay.shouldKeepPolling(ticks, hasVoices = false)) {
-                        ticks++
-                        handler.postDelayed({ bind() }, TtsPlay.LOAD_POLL_MS)
+                    /* the bind itself failed, so every retry is a new one */
+                    if (wait.loadStep(connecting = true, waitingPlay = false) != TtsPlay.Poll.GIVE_UP) {
+                        handler.postDelayed(retry, TtsPlay.LOAD_POLL_MS)
                     }
                 }
                 return@OnInitListener
@@ -100,32 +99,25 @@ object TtsWarmup {
     }
 
     private fun tick() {
-        if (!TtsPlay.shouldContinueWarmup(ReaderActivity.isOpen(), generation, generation)) {
-            release()
-            connecting = false
-            ticks = 0
-            return
+        /* a reader taking TTS drops this engine itself (onBackground) */
+        if (ReaderActivity.isOpen()) return
+        /* Keep the engine once it has voices. Releasing it is what made them
+           vanish again on the next bind; the next foreground finds them
+           already here. */
+        if (hasVoices()) return
+        when (wait.loadStep(connecting, waitingPlay = false)) {
+            TtsPlay.Poll.REBIND -> {
+                release()
+                bind()
+            }
+            TtsPlay.Poll.WAIT -> handler.postDelayed(poll, TtsPlay.LOAD_POLL_MS)
+            TtsPlay.Poll.GIVE_UP -> {}
         }
-        if (hasVoices()) {
-            /* Keep the engine. Releasing it is what made voices vanish
-               again on the next bind; the next foreground finds them
-               already here. */
-            ticks = 0
-            return
-        }
-        ticks++
-        if (!TtsPlay.shouldKeepPolling(ticks, hasVoices = false)) return
-        if (TtsPlay.shouldRebind(ticks, hasVoices = false, connecting)) {
-            try { engine?.shutdown() } catch (e: Exception) {}
-            engine = null
-            bind()
-            return
-        }
-        handler.postDelayed(poll, TtsPlay.LOAD_POLL_MS)
     }
 
     private fun release() {
         handler.removeCallbacks(poll)
+        handler.removeCallbacks(retry)
         try { engine?.shutdown() } catch (e: Exception) {}
         engine = null
     }

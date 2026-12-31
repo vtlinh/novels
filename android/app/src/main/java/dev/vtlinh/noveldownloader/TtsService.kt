@@ -97,14 +97,13 @@ class TtsService : Service() {
            claiming it was playing. Rolling renewal keeps the backstop (a
            leaked lock still dies within 4h of the last chapter change)
            without the deadline. */
-        if (speaking) {
-            try { wakeLock?.release() } catch (e: Exception) {}
-            wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
+        try { wakeLock?.release() } catch (e: Exception) {}
+        wakeLock = if (speaking) {
+            (getSystemService(POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "novels:tts")
                 .apply { acquire(4 * 60 * 60 * 1000L) }
         } else {
-            try { wakeLock?.release() } catch (e: Exception) {}
-            wakeLock = null
+            null
         }
         return START_NOT_STICKY
     }
