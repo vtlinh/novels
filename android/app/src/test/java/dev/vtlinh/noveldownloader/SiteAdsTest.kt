@@ -74,6 +74,9 @@ class SiteAdsTest {
             "The newest novels at novelnest.com were sold out.",
             "This novel is published on novelnest.com by the author's friend.",
             "Source novelties.co is a shop in the village.",
+            "Go to novelhub.com for Mr. Smith's notes.",
+            "Visit novelhub.com... she wanted to say more.",
+            "Visit novelhub.com. and then she left the room.",
         )) unchanged(line)
     }
 

@@ -16,12 +16,14 @@ internal object SiteAds {
     private const val CAPITAL = "(?-i:[A-Z])"
 
     /* Lengths are bounded, a line can be a whole chapter. "novel" alone is a
-       word with the next sentence stuck to it: "the novel.Me, I…" */
+       word with the next sentence stuck to it: "the novel.Me, I…". A path
+       ends where such a sentence is stuck to it: "/x-12.He ran". */
     private const val ADDRESS =
         "(?:https?://)?(?!novels?\\.)[a-z0-9.-]{0,60}novel[a-z0-9-]{0,40}" +
             "\\.(?:com|net|org|me|info|co|io|cc|vip|xyz|online|site|app|top|live|club|pro|world)" +
             "(?![a-z0-9-])(?:/(?:(?!\\.$CAPITAL)[^\\s“”\"]){0,200}[^\\s“”\".,!?])?"
 
+    /* spelled out, \w knows no "Tiên Hiệp" */
     private const val WORDS = "(?:[\\p{L}\\p{M}\\p{N}’'-]{1,30} +){0,8}?"
 
     private val OPENINGS = listOf(
@@ -40,12 +42,17 @@ internal object SiteAds {
     /* what may still follow the address: "for the best reading experience" */
     private const val PURPOSE = "(?: +(?:for|to) +[^.,;:!?“”\"]{1,80})?"
 
+    /* Its own full stop or the end of the line. Not the one of "Mr. Smith",
+       nor dots the sentence goes on after: "novelhub.com... she began". */
+    private const val SENTENCE_END =
+        "(?: *(?<! (?:mr|ms|dr|st))(?<! mrs)[.!?…]+(?=\\s|$|[“\"]|$CAPITAL)(?!\\s+(?-i:\\p{Ll}))| *$)"
+
     /* From where a sentence starts, which can be straight after the last one,
-       "…him.”I think…", to its own full stop or the end of the line. One that
-       goes on after the address ("… novelhub.com while it lasts, she said.")
-       is left alone, never cut in two. */
+       "…him.”I think…", to where it ends. One that goes on after the
+       address ("… novelhub.com while it lasts, she said.") is left alone,
+       never cut in two. */
     private val AD_RE = Regex(
-        "(?:^|(?<=[.!?…”\"’)\\]]))\\s*($OPENINGS +$ADDRESS$PURPOSE(?: *[.!?…]+(?=\\s|$|[“\"]|$CAPITAL)| *$))(?!\\s*[”’」』'\"])",
+        "(?:^|(?<=[.!?…”\"’)\\]]))\\s*($OPENINGS +$ADDRESS$PURPOSE$SENTENCE_END)(?!\\s*[”’」』'\"])",
         RegexOption.IGNORE_CASE,
     )
 
