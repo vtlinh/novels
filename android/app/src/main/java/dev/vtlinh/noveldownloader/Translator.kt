@@ -3,6 +3,7 @@ package dev.vtlinh.noveldownloader
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -561,6 +562,11 @@ class Translator(
                 }
             } catch (e: StoppedException) {
                 return@withContext null
+            } catch (e: CancellationException) {
+                /* The service is going away (Android's six hours are up),
+                   which is not the batch failing. Taken for a failure, it
+                   retired the record of a paid batch and sent another. */
+                throw e
             } catch (e: Exception) {
                 /* Offline, a rate limit, server trouble or a bad key says
                    nothing about the batch: the paid title is still on the
@@ -607,6 +613,8 @@ class Translator(
             english
         } catch (e: StoppedException) {
             null
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             log("Title translation error — ${e.message}")
             null
@@ -646,6 +654,8 @@ class Translator(
             recoverPendingBatches(tdir, store, folder, slug, glossary, isStopped)
         } catch (e: StoppedException) {
             log("Translation stopped."); return@withContext
+        } catch (e: CancellationException) {
+            throw e   // or the first bundle would still be sent, and paid for
         } catch (e: Exception) {
             log("Batch recovery error: ${e.message}")
         }
@@ -943,6 +953,8 @@ class Translator(
                 store.removePending(rec.batchId)
             } catch (e: StoppedException) {
                 throw e
+            } catch (e: CancellationException) {
+                throw e   // not one of the tries that give a batch up
             } catch (e: Exception) {
                 when (verdictOf(e)) {
                     Translations.RecoveryVerdict.DROP -> {

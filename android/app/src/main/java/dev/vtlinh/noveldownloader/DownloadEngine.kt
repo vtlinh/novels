@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -1494,6 +1495,8 @@ class DownloadEngine(
             val t = translator ?: Translator(context, apiKey, log, status).also { translator = it }
             val english = try {
                 t.ensureEnglishTitle(title, store, folderKey, slug) { stopRequested || !mayTranslate() }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) { log("Title translation failed — ${e.message}"); null }
             if (!english.isNullOrBlank()) {
                 /* Pick a folder; never rename one. See Ownership.translatedFolder
@@ -2055,6 +2058,8 @@ class DownloadEngine(
                 t.translate(dir, store, folderKey, slug, toTranslate) {
                     stopRequested || (!collectOnly && !mayTranslate())
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 log("TRANSLATION FAILED — ${e.message}")
             }
