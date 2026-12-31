@@ -14,9 +14,12 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 /* New or existing document. X discards; Save writes under the pasted-text
    folder (gzipped when that setting is on) and opens reading mode. */
@@ -28,11 +31,14 @@ class DocumentEditActivity : AppCompatActivity() {
     private lateinit var body: EditText
 
     private var defaultTitle: String = ""
-    private var isNew: Boolean = true
     private var replacing: String? = null
+    private val isNew get() = replacing == null
     private var currentTitle: String = ""
     private var saving = false
     private var bodyReady = false
+
+    /* what is typed, kept across a rebuild of this screen */
+    private lateinit var draft: File
     private lateinit var saveBtn: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -43,7 +49,6 @@ class DocumentEditActivity : AppCompatActivity() {
         saveBtn = findViewById(R.id.saveBtn)
 
         replacing = intent.getStringExtra(Documents.EXTRA_FILE)
-        isNew = replacing == null
         defaultTitle = savedInstanceState?.getString(STATE_DEFAULT)
             ?: Documents.defaultTitle(
                 SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
@@ -57,16 +62,19 @@ class DocumentEditActivity : AppCompatActivity() {
         titleView.setOnClickListener { showTitleDialog { applyTitle(it) } }
         saveBtn.setOnClickListener { onSaveClicked() }
 
-        /* Rotation (or process death) must not skip the read: the editor
+        /* The view must not keep the text itself: it goes in the state Android
+           hands back, and a long story there closes the app. */
+        body.isSaveEnabled = false
+        draft = File(cacheDir, savedInstanceState?.getString(STATE_DRAFT) ?: "draft-${UUID.randomUUID()}")
+
+        /* Coming back after a rebuild must not skip the read: the editor
            starts empty, and Save of that empty string would replace the
-           file. Restore the body only when the previous instance had
-           actually loaded it. */
-        val restoredReady = savedInstanceState?.getBoolean(STATE_BODY_READY) == true
-        if (isNew) {
-            bodyReady = true
-            savedInstanceState?.getString(STATE_BODY)?.let { body.setText(it) }
-        } else if (restoredReady) {
-            body.setText(savedInstanceState?.getString(STATE_BODY) ?: "")
+           file. The draft is there only when the previous instance had
+           actually loaded the document. */
+        val typed = if (savedInstanceState == null) null else readDraft()
+        if (typed != null || isNew) {
+            body.setText(typed.orEmpty())
+            body.setSelection((savedInstanceState?.getInt(STATE_CURSOR) ?: 0).coerceIn(0, body.length()))
             bodyReady = true
         } else {
             saveBtn.isEnabled = false
@@ -78,9 +86,21 @@ class DocumentEditActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_TITLE, currentTitle)
         outState.putString(STATE_DEFAULT, defaultTitle)
-        outState.putString(STATE_BODY, body.text?.toString() ?: "")
-        outState.putBoolean(STATE_BODY_READY, bodyReady)
+        outState.putInt(STATE_CURSOR, body.selectionStart)
+        if (bodyReady && writeDraft()) outState.putString(STATE_DRAFT, draft.name)
     }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing) draft.delete()
+    }
+
+    private fun readDraft(): String? = try { draft.readText() } catch (e: IOException) { null }
+
+    private fun writeDraft(): Boolean = try {
+        draft.writeText(body.text.toString())
+        true
+    } catch (e: IOException) { false }
 
     private fun applyTitle(title: String) {
         currentTitle = title
@@ -99,16 +119,15 @@ class DocumentEditActivity : AppCompatActivity() {
                 Toast.makeText(this@DocumentEditActivity, "Could not read that document", Toast.LENGTH_LONG).show()
                 return@launch
             }
-            /* Always fill from the file on first arrival. Keystrokes into the
-               empty editor while it was loading are not the document. */
-            if (!bodyReady) body.setText(text)
+            /* Keystrokes into the empty editor while it was loading are not
+               the document. */
+            body.setText(text)
             bodyReady = true
             saveBtn.isEnabled = true
         }
     }
 
     private fun onSaveClicked() {
-        if (saving || !Documents.maySave(isNew, bodyReady)) return
         /* A new document still wearing the date stamp has not been named yet
            — ask before writing, so the folder is not full of Document 2026-08-20. */
         if (isNew && currentTitle == defaultTitle) {
@@ -119,7 +138,9 @@ class DocumentEditActivity : AppCompatActivity() {
     }
 
     private fun save() {
-        if (saving || !Documents.maySave(isNew, bodyReady)) return
+        /* An existing document still being read has an empty editor, and
+           saving that would replace the only copy. */
+        if (saving || !bodyReady) return
         val tree = prefs.getString("tree", null)
         if (tree == null) {
             Toast.makeText(this, "Pick a download folder first — it's in Settings", Toast.LENGTH_LONG).show()
@@ -188,7 +209,7 @@ class DocumentEditActivity : AppCompatActivity() {
     companion object {
         private const val STATE_TITLE = "title"
         private const val STATE_DEFAULT = "defaultTitle"
-        private const val STATE_BODY = "body"
-        private const val STATE_BODY_READY = "bodyReady"
+        private const val STATE_DRAFT = "draft"
+        private const val STATE_CURSOR = "cursor"
     }
 }

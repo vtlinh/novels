@@ -2,7 +2,6 @@ package dev.vtlinh.noveldownloader
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -59,7 +58,7 @@ object CoverPicks {
         optional {
             for (picture in ImportedBook.pdfPictures(bytes)) {
                 if (saved >= MAX_PICKS) break
-                decode(picture)?.let { keep(it); it.recycle() }
+                Covers.decodeFitted(picture, MIN_SIDE)?.let { keep(it); it.recycle() }
             }
         }
         if (saved == 0) return false
@@ -70,7 +69,7 @@ object CoverPicks {
     /* Choices for a cover are an extra: the book is already in the library
        when they are looked for, so no broken or huge file may turn that into
        a failed import, whose retry would add the book twice. */
-    private inline fun optional(step: () -> Unit) {
+    internal inline fun optional(step: () -> Unit) {
         try { step() } catch (e: Exception) {} catch (e: OutOfMemoryError) {}
     }
 
@@ -104,14 +103,5 @@ object CoverPicks {
         bmp.eraseColor(Color.WHITE)
         page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
         return bmp
-    }
-
-    private fun decode(picture: ByteArray): Bitmap? {
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(picture, 0, picture.size, opts)
-        if (minOf(opts.outWidth, opts.outHeight) < MIN_SIDE) return null
-        opts.inJustDecodeBounds = false
-        opts.inSampleSize = maxOf(1, maxOf(opts.outWidth, opts.outHeight) / Covers.MAX_SIDE)
-        return BitmapFactory.decodeByteArray(picture, 0, picture.size, opts)?.let { Covers.shrink(it) }
     }
 }

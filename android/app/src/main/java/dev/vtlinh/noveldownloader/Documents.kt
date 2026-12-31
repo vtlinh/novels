@@ -62,25 +62,30 @@ object Documents {
     fun isPlain(name: String): Boolean =
         stemOf(name) != null && name.endsWith(".txt")
 
-    fun uniqueStem(wanted: String, taken: Set<String>): String {
-        val base = wanted.ifEmpty { UNTITLED }
-        if (base !in taken) return base
+    /* `wanted`, or the same with a number after it when a folder already has
+       that name. Case does not tell names apart: phone storage takes "notes"
+       and "Notes" for one file. */
+    fun freeName(wanted: String, taken: Set<String>): String {
+        fun free(name: String) = taken.none { it.equals(name, ignoreCase = true) }
+        if (free(wanted)) return wanted
         var n = 2
-        while ("$base ($n)" in taken) n++
-        return "$base ($n)"
+        while (!free("$wanted ($n)")) n++
+        return "$wanted ($n)"
     }
 
-    /* An existing document's Save must not run while the editor is still
-       empty waiting for the file. That empty string would replace the only
-       copy. A new document has no original to protect. */
-    fun maySave(isNew: Boolean, bodyReady: Boolean): Boolean = isNew || bodyReady
+    /* The stem a document is saved under. One saved over keeps its own, or
+       takes the new title, and only the other documents are in the way. */
+    fun stemFor(title: String, current: String?, taken: Set<String>): String {
+        val wanted = stem(title)
+        return if (wanted == current) wanted else freeName(wanted, taken - setOfNotNull(current))
+    }
 
     /* Same-name replace writes here first so a failed write cannot erase
        the original. The stem is never the one being replaced. */
     fun savingPlainName(plainName: String, takenNames: Set<String>): String {
         val stem = stemOf(plainName) ?: UNTITLED
         val taken = takenNames.mapNotNull { stemOf(it) }.toSet()
-        return plainName(uniqueStem("$stem.saving", taken))
+        return plainName(freeName("$stem.saving", taken))
     }
 
     data class Item(

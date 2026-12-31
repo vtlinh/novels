@@ -12,8 +12,6 @@ import java.util.concurrent.TimeUnit
    novel page and read-aloud display. */
 object SiteCover {
 
-    private const val MAX_BYTES = 6_000_000
-
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -58,7 +56,7 @@ object SiteCover {
             .build()
         client.newCall(request).execute().use { r ->
             if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-            return r.body?.byteStream()?.let { BookCoverFetch.readLimited(it, MAX_BYTES) }
+            return r.body?.byteStream()?.let { BookBytes.readLimited(it, BookBytes.MAX_PICTURE) }
                 ?: throw IOException("the picture is too large")
         }
     }
