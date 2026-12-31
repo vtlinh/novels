@@ -84,15 +84,6 @@ class DownloadEngine(
 
         internal const val UA =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
-
-        /* already English? more than half the characters are English-alphabet
-           letters (Vietnamese's diacritics push its ratio below that). */
-        private fun looksEnglish(text: String): Boolean {
-            if (text.isEmpty()) return false
-            var eng = 0
-            for (c in text) if (c in 'a'..'z' || c in 'A'..'Z') eng++
-            return eng.toDouble() / text.length > 0.5
-        }
     }
 
     private val client = SiteHttp.newClient()
@@ -1353,8 +1344,6 @@ class DownloadEngine(
             return@withContext
         }
         val doc = Jsoup.parse(first.body, base)
-        /* language of the SOURCE, judged from the novel page's own text */
-        val sourceEnglish = looksEnglish(doc.text())
         val author = site.author(doc)
         /* sites often append "- {author}" to the title — folder names and the
            novels list carry the bare title, the author is stored separately */
@@ -1495,12 +1484,12 @@ class DownloadEngine(
         val vietName = Extractor.folderName(title, slug)
         var folderName = vietName
         /* ...and only when there is anything to translate. The chapter pass
-           skips a source that is already English (`sourceEnglish` below), but
+           skips a source that is already English (`site.english` below), but
            this ran before it and unconditionally: resuming an English novel
            with the translate preference left on spent an API call on an
            English title and could then RENAME the whole folder to the
            round-tripped result, which the user never asked for. */
-        if (mayTranslate() && apiKey.isNotBlank() && !stopRequested && !sourceEnglish) {
+        if (mayTranslate() && apiKey.isNotBlank() && !stopRequested && !site.english) {
             status("Translating title…")
             val t = translator ?: Translator(context, apiKey, log, status).also { translator = it }
             val english = try {
@@ -2054,7 +2043,7 @@ class DownloadEngine(
         val collectOnly = EnglishOnly.enabled(context) && try {
             store.pendingFor(folderKey, slug, System.currentTimeMillis()).any { it.wantTitle == null }
         } catch (e: Exception) { false }
-        if (mayTranslate() && sourceEnglish) {
+        if (mayTranslate() && site.english) {
             log("Source is already in English — skipping translation.")
         } else if ((mayTranslate() || collectOnly) && apiKey.isNotBlank() && !stopRequested) {
             try {

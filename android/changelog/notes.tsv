@@ -3,6 +3,7 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
+	Novels from Vietnamese sites are translated again when translation is on. They were being taken for English and skipped
 	Books added from a file use the cover inside the file, keep pictures that used to go missing, and show the right picture in Kindle books. More PDFs can be read, and very long pasted documents no longer close the app
 	Reading aloud: the notification names the chapter being read, ❮ no longer sticks below a picture, and a sleep timer or font size set from the novel page works right away.
 	Marking a novel as read now removes its chapter pictures and stops new ones. Chapters, covers and pictures that came inside a book stay
