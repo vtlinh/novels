@@ -456,14 +456,12 @@ object Updater {
                 stream.use { input -> part.outputStream().use { out -> input.copyTo(out) } }
             }
             if (part.length() <= 0L) return null
-            /* Not before the new one is complete. An older build may be
-               waiting here, one tap from installed, and a refused or dropped
-               download must not take it away. The marker goes first, so a
-               half-made swap is never mistaken for a finished one. */
-            prefs(context).edit().remove(CACHED_VERSION_KEY).apply()
+            /* Only now, and in one step: an older build may be waiting here,
+               one tap from installed, and a refused or dropped download must
+               not take it away. */
             if (!part.renameTo(f)) {
-                part.copyTo(f, overwrite = true)
                 part.delete()
+                return null
             }
             prefs(context).edit().putLong(CACHED_VERSION_KEY, versionCode).apply()
             f
