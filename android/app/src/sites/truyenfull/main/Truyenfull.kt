@@ -41,8 +41,20 @@ object Truyenfull : Site {
     override fun isChapterInList(path: String, slug: String) =
         SiteHelp.under(path, slug) != null && !trangRe.containsMatchIn(path)
 
-    override fun maxPage(doc: Document, slug: String) =
-        SiteHelp.highestLink(doc, Regex("/" + Regex.escape(slug) + "/trang-(\\d+)"))
+    /* The numbered links run past the end: an 18-page novel links page 21, a
+       404, and the check then waits for pages that were never there. So the
+       count is what the page states, or where its "last" and "next" links go
+       if that is further. "Next" matters when the stated count is behind:
+       every page read then still leads to the one after it, and a real page
+       is never passed over. */
+    override fun maxPage(doc: Document, slug: String): Int {
+        val pageLink = Regex("/" + Regex.escape(slug) + "/trang-(\\d+)")
+        val stated = doc.selectFirst("input#total-page")?.attr("value")?.trim()?.toIntOrNull()
+        val linked = doc.select("a[href]")
+            .filter { a -> listOf("Cuối", "Trang tiếp").any { it in a.text() } }
+            .mapNotNull { pageLink.find(it.attr("href"))?.groupValues?.get(1)?.toIntOrNull() }
+        return (linked + listOfNotNull(stated)).maxOrNull() ?: SiteHelp.highestLink(doc, pageLink)
+    }
 
     override fun chapterNumFromUrl(url: String) = SiteHelp.lastNumber(url, chuongNumRe)
 

@@ -26,8 +26,13 @@ class ListingWalkTest {
 
     private val pageLink = Regex("trang-(\\d+)")
 
+    private val statedCount = Regex("(id=\"total-page\"[^>]*value=\")\\d+")
+
+    /* the pages say their count twice: in the links and in a hidden field */
     private fun counted(html: String, pages: Int) =
-        pageLink.replace(html) { "trang-${minOf(it.groupValues[1].toInt(), pages)}" }
+        statedCount.replace(
+            pageLink.replace(html) { "trang-${minOf(it.groupValues[1].toInt(), pages)}" },
+        ) { "${it.groupValues[1]}$pages" }
 
     private fun page(p: Int, pages: Int): String {
         val html = if (p == 1) page1 else Regex("chuong-(\\d+)").replace(page2) {
