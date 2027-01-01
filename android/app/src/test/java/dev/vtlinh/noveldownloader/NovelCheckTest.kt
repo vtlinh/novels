@@ -60,15 +60,12 @@ class NovelCheckTest {
         )
     }
 
-    /* Opened in airplane mode, the app used to put off its next check by the
-       whole interval, and the manual one reported the library as checked. */
+    /* Opened in airplane mode, the app used to put off its next automatic
+       check by the whole interval. */
     @Test
     fun `a check that reached no site is due again in an hour, not in days`() {
         val hour = 60L * 60 * 1000
         val now = 1_000 * 24 * hour
-        assertTrue(NovelCheck.SweepResult(5, 5, emptyList(), 0).reachedNothing)
-        assertFalse(NovelCheck.SweepResult(5, 4, emptyList(), 0).reachedNothing)
-        assertFalse(NovelCheck.SweepResult(0, 0, emptyList(), 0).reachedNothing)
         for (days in 1..7) {
             val stamp = StatusAutoCheck.retryStamp(now, days)
             assertFalse(StatusAutoCheck.due(now + hour - 1, stamp, days))

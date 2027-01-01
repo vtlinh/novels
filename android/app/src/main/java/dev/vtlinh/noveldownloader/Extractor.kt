@@ -151,7 +151,11 @@ object Extractor {
     fun cleanEncoding(s: String): String {
         var t = s
         var rounds = 0
-        while (rounds++ < 4 && ENTITY_RE.containsMatchIn(t)) t = Parser.unescapeEntities(t, false)
+        while (rounds++ < 4 && ENTITY_RE.containsMatchIn(t)) {
+            val decoded = Parser.unescapeEntities(t, false)
+            if (decoded == t) break   // "&foo;" is no entity
+            t = decoded
+        }
         return t.replace('\u00A0', ' ')
             .replace(ZERO_WIDTH_RE, "")
             .replace('\u2028', '\n').replace('\u2029', '\n')
