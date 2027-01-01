@@ -534,7 +534,7 @@ class NovelSettingsPanel(
                        aside. */
                     val owner = try { store.slugOwningName(folder, dirNow) } catch (e: Exception) { null }
                     if (recorded != null || owner == null ||
-                        Ownership.normKey(owner) == Ownership.normKey(slug)
+                        Ownership.sameSlug(owner, slug)
                     ) {
                         try { store.setDirName(folder, slug, dirNow) } catch (e: Exception) {}
                         try { store.claimFolderNameIfFree(folder, dirNow, slug) } catch (e: Exception) {}

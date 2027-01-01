@@ -314,7 +314,7 @@ object SpeechEdits {
         if (readable.contains(q, ignoreCase = true)) return true
         val head = leadingLiteral(readable)
         if (head.isNotEmpty() && q.contains(head, ignoreCase = true)) return true
-        val said = spokenReplacement(edit.replace)
+        val said = spokenReplacement(edit)
         return said.isNotEmpty() && q.contains(said, ignoreCase = true)
     }
 
@@ -346,8 +346,10 @@ object SpeechEdits {
     private val GROUP_REF = Regex("\\$\\d+")
     private val SPACES = Regex("\\s+")
 
-    private fun spokenReplacement(replace: String): String {
-        val said = replace.replace(GROUP_REF, " ").replace(SPACES, " ").trim()
+    private fun spokenReplacement(edit: SpeechEdit): String {
+        /* only a regex rule means a group by "$1" */
+        val text = if (edit.type == 2) edit.replace.replace(GROUP_REF, " ") else edit.replace
+        val said = text.replace(SPACES, " ").trim()
         return if (said.count { it.isLetterOrDigit() } >= 2) said else ""
     }
 

@@ -36,6 +36,9 @@ object NovelCheck {
        would not answer" — the two deserve different messages */
     fun isChecking(slug: String): Boolean = Ownership.normKey(slug) in checking
 
+    /* any check at all, whichever screen asked for it */
+    fun anyRunning(): Boolean = StatusAutoCheck.isRunning() || checking.isNotEmpty()
+
     /* Chapters of this novel on this device.
 
        The cached resolved listing when there is one — it is a real directory
@@ -171,6 +174,8 @@ object NovelCheck {
     ): Result {
         val complete = res.completed && local >= res.total
         try {
+            /* deleted while its page was being read: saving would bring it back */
+            if (rec.url.isNotEmpty() && store.novel(folder, rec.slug) == null) return Result(url, res.total, complete, 0)
             /* record the URL that answered, so the next sweep doesn't start by
                asking the host that no longer has it */
             if (url != rec.url) store.recordNovelUrl(folder, rec.slug, url, display, 0L)
@@ -225,14 +230,22 @@ object NovelCheck {
        genuinely done: the site has finished it AND every chapter is here.
        The stored flag alone isn't that, since it can be set on a novel still
        missing chapters. One whose chapter order was never indexed is visited
-       regardless, so the reader gets its ordering.
+       regardless, so the reader gets its ordering, and so is one whose files
+       have no pages on record, which the check tells apart by their headings,
+       once: a book whose headings say nothing would be visited for good.
 
        A busy novel is left to its download: a check renames and dedupes, and
        two passes would be moving the same files. */
-    fun due(store: DownloadStore, folder: String, rec: NovelRec, local: Int): Boolean =
+    fun due(context: Context, store: DownloadStore, folder: String, rec: NovelRec, local: Int): Boolean =
         !ImportedBook.fromFile(rec.url) &&
             !DownloadService.isBusy(Ownership.normKey(rec.slug)) &&
-            (!LibraryRow.settled(rec.complete, rec.total, local) || store.chapterOrderCount(folder, rec.slug) == 0)
+            (!LibraryRow.settled(rec.complete, rec.total, local) ||
+                store.chapterOrderCount(folder, rec.slug) == 0 || headingsUntried(context, store, folder, rec.slug))
+
+    const val HEADINGS_TRIED = "headingsTried:"
+
+    private fun headingsUntried(context: Context, store: DownloadStore, folder: String, slug: String): Boolean =
+        !context.appPrefs.getBoolean(HEADINGS_TRIED + slug, false) && store.mostlyUnlinked(folder, slug)
 
     /* Visit every target, up to three at a time, and queue a download for
        each novel whose setting says to fetch what is missing — the moment
@@ -314,11 +327,13 @@ object NovelCheck {
        snapshotted its targets — the busy test got a re-ask for the same
        reason, and a sweep runs for minutes: un-ticking auto-download mid-sweep
        must stick, because with translation pinned on it is money. Either the
-       app-wide switch or the novel's own box is enough. */
-    private fun wantsDownload(context: Context, store: DownloadStore, folder: String, row: Target): Boolean =
-        StatusAutoCheck.downloadAll(context) || try {
-            store.novel(folder, row.rec.slug)?.autoDownload == true
-        } catch (e: Exception) { false }
+       app-wide switch or the novel's own box is enough, and neither for a
+       novel deleted or marked as garbage meanwhile. */
+    private fun wantsDownload(context: Context, store: DownloadStore, folder: String, row: Target): Boolean = try {
+        val now = store.novel(folder, row.rec.slug)
+        now != null && !Garbage.isMarked(context.appPrefs, Ownership.normKey(row.rec.slug)) &&
+            (now.autoDownload || StatusAutoCheck.downloadAll(context))
+    } catch (e: Exception) { false }
 
     /* Queue this novel for download. The service lines it up behind whatever
        is already running, so calling this for several novels in a sweep just
@@ -340,7 +355,6 @@ object NovelCheck {
                 /* the app-wide switch; the service asks the novel's own
                    setting whether to follow it — see DownloadStore.translateFor */
                 translate = p.getBoolean("translate", false),
-                apiKey = p.getString("apiKey", "") ?: "",
             )
             true
         } catch (e: Exception) {

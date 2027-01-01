@@ -63,7 +63,7 @@ object Freewebnovel : Site {
        wrong on 7% of chapters.
 
        That is not a harmless 7%: the number goes into the saved file's
-       heading and is the sole input to the legacy rename guess. Null is a
+       heading and is what tells a saved file's chapter. Null is a
        supported answer and the right one, and the caller then names the
        chapter by its POSITION in the listing, which is what the url was
        telling us in the first place. */

@@ -33,7 +33,7 @@ class App : Application() {
                     AutoInstall.cancel(applicationContext)
                     scope.launch(Dispatchers.IO) {
                         UpdateLog.send(applicationContext)
-                        OldFormats.countOnce(applicationContext)
+                        OldFormats.countOncePerVersion(applicationContext)
                         UpdateLog.send(applicationContext)   // sends nothing unless a line was added
                     }
                     Updater.autoCheck(applicationContext, scope)

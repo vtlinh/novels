@@ -167,21 +167,19 @@ class DocumentsTest {
         /* CompressWalk uses isReservedDir, so the store folder stays
            out of the novel gzip pass even if it is on the owned list. */
         assertFalse(CompressWalk.includeNovelDir(Documents.DIR, setOf(Documents.DIR)))
-        assertFalse(CompressWalk.includeNovelDir(Documents.LEGACY_DIR, setOf(Documents.LEGACY_DIR)))
     }
 
     /* THE DEFECT. isReservedDir is also true of Android's Documents folder,
        so the compress pass and the writer treated that directory as the
        pasted-text store. A shared download tree that already had one —
        notes, schoolwork, exports — had every .txt gzipped and the original
-       deleted. The store is only the folder we create, plus an exact
-       "documents" leftover from the first builds. */
+       deleted. The store is only the folder we create. */
     @Test
     fun `Android Documents is not the pasted-text store`() {
         assertFalse(Documents.isStoreDir("Documents"))
         assertFalse(Documents.isStoreDir("DOCUMENTS"))
         assertFalse(Documents.isStoreDir("document"))
-        assertTrue(Documents.isStoreDir("documents"))
+        assertFalse(Documents.isStoreDir("documents"))
         assertTrue(Documents.isStoreDir(Documents.DIR))
         assertTrue(Documents.isStoreDir("Novel-Documents"))
         assertNotEquals(

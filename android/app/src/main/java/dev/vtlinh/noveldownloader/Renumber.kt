@@ -313,7 +313,7 @@ object Ownership {
        two must not drift apart. */
     fun normKey(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
 
-    private fun sameSlug(a: String?, b: String) = a != null && normKey(a) == normKey(b)
+    fun sameSlug(a: String?, b: String) = a != null && normKey(a) == normKey(b)
 
     fun ours(
         slug: String,
@@ -501,7 +501,10 @@ object Renumber {
             .firstOrNull { !taken(it) } ?: "$stem (unlisted 99).txt"
     }
 
-    /* The saved reading and read-aloud spots of one novel that `moves` (old
+    private val CHAPTER_MARKS =
+        listOf(ReadingSpot.LAST_CH, ReadingSpot.TTS_POS, ReadingSpot.SLEEP_FROM, ReadingSpot.SLEEP_TO)
+
+    /* The saved reading, read-aloud and sleep spots of one novel that `moves` (old
        filename -> new) touches, with the value each should have now. `prefs`
        is every stored preference: see remapSavedSpot for why every spelling
        of the slug counts. The paragraph half is carried over as stored. */
@@ -509,7 +512,7 @@ object Renumber {
         val key = Ownership.normKey(slug)
         val out = HashMap<String, String>()
         for ((k, v) in prefs) {
-            val prefix = listOf(ReadingSpot.LAST_CH, ReadingSpot.TTS_POS).firstOrNull { k.startsWith(it) }
+            val prefix = CHAPTER_MARKS.firstOrNull { k.startsWith(it) }
             if (prefix == null || v !is String || Ownership.normKey(k.removePrefix(prefix)) != key) continue
             val name = v.substringBefore('|')
             moves[name]?.let { out[k] = it + v.removePrefix(name) }
@@ -517,57 +520,104 @@ object Renumber {
         return out
     }
 
+    /* A chapter as the site lists it: its number and the text of its link. */
+    class Listed(val url: String, val want: String, val num: Int, linkText: String) {
+        val title = titleKey(Extractor.cleanEncoding(linkText))
+    }
+
+    private fun titleKey(heading: String): String =
+        Extractor.parseHeading(SiteStamps.strip(heading)).second.trim().lowercase()
+
+    /* Which listed chapter each file holds, page -> filename, for files with
+       no page on record: a library from before pages were recorded, one
+       rebuilt after a reinstall, or a folder copied in. `firstLines` is each
+       such file's heading.
+
+       A file's NAME proves nothing. The site's own numbers and the positions
+       files are named by look alike, and trusting one for the other recorded
+       every file's neighbour. So the heading has to say it: by its title, with
+       the same number, or 0, which is how an unnumbered chapter used to be
+       written. Chapters that share a title are taken in order, and only when
+       as many files hold it as the list has, each with its number. A heading
+       without a title needs a number that one chapter alone has. What is left
+       counts only for the file already standing in that chapter's place. */
+    fun byHeading(listed: List<Listed>, firstLines: Map<String, String>): Map<String, String> {
+        class Held(val name: String, val num: Int, val title: String) {
+            val place = PLACE.matchEntire(name)?.groupValues?.get(1)?.toIntOrNull()
+        }
+        val held = firstLines.map { (name, line) ->
+            Held(name, Extractor.parseHeading(SiteStamps.strip(line)).first ?: 0, titleKey(line))
+        }
+        val heldAs = held.groupBy { it.title }
+        val perNum = listed.groupingBy { it.num }.eachCount()
+        val out = HashMap<String, String>()
+        for ((title, chapters) in listed.groupBy { it.title }) {
+            val files = heldAs[title].orEmpty()
+            if (title.isEmpty()) {
+                val byNum = files.groupBy { it.num }
+                for (ch in chapters) {
+                    if (perNum[ch.num] == 1) byNum[ch.num]?.singleOrNull()?.let { out[ch.url] = it.name }
+                }
+                continue
+            }
+            if (files.size != chapters.size || (files.size > 1 && files.any { it.place == null })) continue
+            val pairs = chapters.zip(files.sortedBy { it.place })
+            if (pairs.all { (ch, f) -> f.num == ch.num || (f.num == 0 && files.size == 1) }) {
+                for ((ch, f) in pairs) out[ch.url] = f.name
+            }
+        }
+        val taken = out.values.toHashSet()
+        val byName = held.associateBy { it.name }
+        val listedByNum = listed.groupBy { it.num }
+        for (ch in listed) {
+            if (ch.url in out) continue
+            val there = byName[ch.want]?.takeIf { it.name !in taken && it.num == ch.num } ?: continue
+            /* a run of unnumbered extras all carry the number before them */
+            val could = listedByNum.getValue(ch.num)
+                .filter { it.title == there.title || it.title.isEmpty() || there.title.isEmpty() }
+            if (could.singleOrNull() === ch) out[ch.url] = there.name
+        }
+        return out
+    }
+
+    private val PLACE = Regex("""Chapter (\d+)\.txt""")
+
+    /* `found` (page -> filename) without the moves that would push out a file
+       in `unplaced`, or one that has to stay for that reason. Such a file is
+       most likely a chapter nobody could name, and pushed out of the numbering
+       it would be downloaded, and paid for, again. */
+    fun withoutPushing(found: Map<String, String>, wants: Map<String, String>, unplaced: Set<String>): Map<String, String> {
+        val out = HashMap(found)
+        val mover = found.keys.associateBy { wants[it] }
+        val staying = ArrayDeque(unplaced)
+        while (staying.isNotEmpty()) {
+            val url = mover[staying.removeFirst()] ?: continue
+            val name = out[url] ?: continue
+            if (name == wants[url]) continue
+            out.remove(url)
+            staying.add(name)
+        }
+        return out
+    }
+
     /* Work out what has to move.
 
-       `byUrl` is page -> filename for every file whose page we recorded;
-       `onRecord` is every filename the index knows; `legacy` is page ->
-       the name the SITE's own chapter numbering would have given it, which
-       is how files saved before pages were recorded get recognised.
+       `byUrl` is page -> filename for every file whose page we recorded, and
+       `recognised` the same for files known by their heading (see byHeading).
 
        Walked last chapter first, so a shift upwards frees each target before
        the chapter below it needs it. */
-    fun plan(
-        inSiteOrder: List<Slot>,
-        byUrl: Map<String, String>,
-        onRecord: Set<String>,
-        legacy: Map<String, String>,
-    ): Plan {
+    fun plan(inSiteOrder: List<Slot>, byUrl: Map<String, String>, recognised: Map<String, String> = emptyMap()): Plan {
         val pending = LinkedHashMap<String, String>()
-        /* Files that already answer for a chapter. The legacy fallback guesses
-           a name from the site's numbering, and the two schemes share one
-           namespace — so where the site's number and the listing position
-           differ, that guess can land on a file another chapter has already
-           proved is its own. A recorded page beats a guess. */
-        val spokenFor = byUrl.values.toHashSet()
-        /* Every name the POSITION scheme gives out. `spokenFor` only protects
-           files whose page we recorded, and that set is empty in the one state
-           where the fallback runs on the whole book at once: a library adopted
-           by the folder scan, or rebuilt after a reinstall, is indexed by name
-           with no page against any row. There the guess fired on every chapter
-           and quietly shifted the entire novel — one slot for a listing whose
-           first entry is an unnumbered extra, twenty-six for a site that skips
-           a block of numbers — and then wrote each file's NEIGHBOUR's page
-           against it, so nothing could ever notice.
-
-           A file already sitting at some other chapter's position name is
-           evidence of the position scheme, not of the legacy one. Refuse the
-           guess there; the slot simply goes unmatched, which costs nothing —
-           an unclaimed file still counts as present, so nothing is
-           re-downloaded and nothing is deleted. */
-        val positionNames = inSiteOrder.mapTo(HashSet()) { it.want }
         val claimedUrl = HashMap<String, String>()
         val linkNow = ArrayList<Pair<String, String>>()
         for (ch in inSiteOrder.asReversed()) {
-            val want = ch.want
-            val have = byUrl[ch.url]
-                ?: legacy[ch.url]?.takeIf {
-                    it in onRecord && it !in spokenFor && (it == want || it !in positionNames)
-                }
-                ?: continue
-            if (have != want) {
-                pending[have] = want
-                if (ch.url !in byUrl) claimedUrl[have] = ch.url
-            } else if (ch.url !in byUrl) {
+            val recorded = byUrl[ch.url]
+            val have = recorded ?: recognised[ch.url] ?: continue
+            if (have != ch.want) {
+                pending[have] = ch.want
+                if (recorded == null) claimedUrl[have] = ch.url
+            } else if (recorded == null) {
                 linkNow.add(have to ch.url)
             }
         }

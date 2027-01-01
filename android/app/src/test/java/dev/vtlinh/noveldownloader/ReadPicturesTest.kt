@@ -149,6 +149,6 @@ class ReadPicturesTest {
 
     @Test
     fun `an erased novel added again starts with nothing asked for`() {
-        assertTrue(ReadPictures.ASKED_PREFIX + "s" in NovelErase.prefKeys("s"))
+        assertTrue(ReadPictures.ASKED_PREFIX + "s" in NovelErase.prefKeys("s", emptySet()))
     }
 }

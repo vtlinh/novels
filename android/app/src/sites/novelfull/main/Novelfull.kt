@@ -65,7 +65,7 @@ object Novelfull : Site {
        than one match and 32 of those disagree; in all 32 the first is the
        site's printed number and the last is part of the title. A wrong number
        here is written into the saved file's heading and is the sole input to
-       legacyNames, which is what turns it into a rename. */
+       Renumber.byHeading, which is what turns it into a rename. */
     override fun chapterNumFromUrl(url: String): Int? {
         val seg = WebAddress.lastSegment(url).removeSuffix(".html")
         return chapterNumRe

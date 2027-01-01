@@ -342,11 +342,8 @@ class SettingsActivity : AppCompatActivity() {
         )
         val byName = HashMap<String, Saf.Entry>()
         for (e in root) if (e.isDir) byName[e.name] = e
-        fun kids(docId: String) = try {
-            Saf.children(contentResolver, treeUri, docId).map { it.toItem() }
-        } catch (e: Exception) {
-            emptyList()
-        }
+        fun kids(docId: String) = Saf.children(contentResolver, treeUri, docId).map { it.toItem() }
+        fun remembered(bytes: Long) = Storage.Total(bytes, if (bytes == 0L) 0 else 1, 0)
         var acc = Storage.Total(0L, 0, 0)
         for (row in caches) {
             if (gen != storageGen || isDestroyed) return null
@@ -354,16 +351,22 @@ class SettingsActivity : AppCompatActivity() {
             val now = ChapterListActivity.stampNow(contentResolver, treeUri, dir.docId, row.stamp?.trId ?: "")
             val hit = Storage.remembered(row.bytes, row.stamp, now)
             if (hit != null) {
-                acc += Storage.Total(hit, if (hit == 0L) 0 else 1, 0)
+                acc += remembered(hit)
                 onPartial(acc)
                 continue
             }
-            /* mtime BEFORE the listing, same race Folder.Stamp documents */
-            val listing = kids(dir.docId)
-            val translated = listing.firstOrNull { it.isDir && it.name == Translations.DIR }
-            val trNow = translated?.let { Saf.modified(contentResolver, treeUri, it.ref) } ?: 0L
-            val stamp = Folder.Stamp(dir.docId, now.dirMod, translated?.ref ?: "", trNow)
-            val got = Storage.ofNovel(listing, ::kids)
+            /* mtime BEFORE the listing, same race Folder.Stamp documents. A
+               folder that would not list keeps its last size: taken for an
+               empty one, it was remembered as 0 bytes until it next changed. */
+            val (stamp, got) = try {
+                val listing = kids(dir.docId)
+                val translated = listing.firstOrNull { it.isDir && it.name == Translations.DIR }
+                val trNow = translated?.let { Saf.modified(contentResolver, treeUri, it.ref) } ?: 0L
+                Folder.Stamp(dir.docId, now.dirMod, translated?.ref ?: "", trNow) to Storage.ofNovel(listing, ::kids)
+            } catch (e: Exception) {
+                acc += remembered(row.bytes.coerceAtLeast(0L))
+                continue
+            }
             acc += got
             if (got.files == 0 || got.files != got.unknown) {
                 try { store.setDiskBytes(tree, row.slug, got.bytes, stamp) } catch (e: Exception) {}

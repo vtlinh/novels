@@ -15,6 +15,7 @@ object NovelErase {
         LibraryUnread.ADDED_PREFIX,
         /* a string set too, and not in SlugMerge's list for the same reason */
         ReadPictures.ASKED_PREFIX,
+        NovelCheck.HEADINGS_TRIED,
         /* so a book added again can be looked up; a miss belongs to the copy that was deleted */
         BookCover.MISS_PREFIX,
         /* a string set; the erase removes each key whole, whatever its type.
@@ -24,10 +25,11 @@ object NovelErase {
         ChapterImages.CAPTION_LOOKED_PREFIX,
     )
 
-    fun prefKeys(slug: String): List<String> = PREF_PREFIXES.map { it + slug }
-
-    /* Empty when the folder is still there — the caller must leave the
-       saved place and marks alone. */
-    fun prefKeysIfDeleted(folderDeleted: Boolean, slug: String): List<String> =
-        if (folderDeleted) prefKeys(slug) else emptyList()
+    /* `stored` is every key there is: the chapters already tried for a picture
+       have one each, and left behind they kept a novel added again from ever
+       getting any. */
+    fun prefKeys(slug: String, stored: Set<String>): List<String> =
+        PREF_PREFIXES.map { it + slug } +
+            listOf(ChapterImages.autoEnabledKey(slug), ChapterImages.autoEveryKey(slug), ChapterImages.autoFromKey(slug)) +
+            stored.filter { it.startsWith(ChapterImages.autoTriedKey(slug, "")) }
 }

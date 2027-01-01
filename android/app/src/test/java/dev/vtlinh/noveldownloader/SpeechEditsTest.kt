@@ -213,6 +213,12 @@ class SpeechEditsTest {
     }
 
     @Test
+    fun `a price in a plain edit is found by its text`() {
+        val price = SpeechEdit("p", "", 0, false, "forty", "\$40", true, false)
+        assertTrue(SpeechEdits.matchesSearch(price, "He paid \$40 for it."))
+    }
+
+    @Test
     fun `book text finds the edit that would speak it`() {
         fun patterns(q: String) =
             SpeechEdits.defaults.filter { SpeechEdits.matchesSearch(it, q) }.map { it.pattern }

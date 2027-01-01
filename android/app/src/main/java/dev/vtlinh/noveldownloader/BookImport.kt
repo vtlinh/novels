@@ -65,10 +65,7 @@ object BookImport {
             writeChapters(ctx, tree, dirId, folder, slug, dirName, book, onProgress)
         } catch (e: Exception) {
             Saf.delete(cr, made)
-            try { store.setChapterOrder(folder, slug, emptyList()) } catch (ex: Exception) {}
-            try { store.clear(folder, slug) } catch (ex: Exception) {}
-            try { store.removeNovel(folder, slug) } catch (ex: Exception) {}
-            try { store.releaseFolderName(folder, slug) } catch (ex: Exception) {}
+            store.forget(folder, slug)
             throw ImportedBook.CannotRead(ImportedBook.SAVE)
         }
     }
@@ -99,6 +96,7 @@ object BookImport {
             } catch (e: OutOfMemoryError) {
                 /* a picture too big for the phone to open costs the book
                    that chapter's pictures, not the whole import */
+                DownloadService.appendLog("${book.title}: the pictures of $file are too big to open, left out")
             }
         }
         store.setNovelInfo(

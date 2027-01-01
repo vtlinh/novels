@@ -41,9 +41,12 @@ object StatusAutoCheck {
     }
 
     /* Remember that a status sweep just ran (manual or automatic), so the
-       next foreground auto-check waits the configured minimum days. */
-    fun markChecked(context: Context) {
-        context.appPrefs.edit().putLong(LAST_KEY, System.currentTimeMillis()).apply()
+       next foreground auto-check waits the configured minimum days, or an
+       hour when this one reached no site. */
+    fun markChecked(context: Context, reachedNothing: Boolean = false) {
+        val now = System.currentTimeMillis()
+        val at = if (reachedNothing) retryStamp(now, days(context)) else now
+        context.appPrefs.edit().putLong(LAST_KEY, at).apply()
     }
 
     internal fun due(now: Long, last: Long, days: Int): Boolean =
@@ -66,9 +69,7 @@ object StatusAutoCheck {
         val app = context.applicationContext
         scope.launch {
             try {
-                if (runSweep(app, folder)) {
-                    prefs.edit().putLong(LAST_KEY, retryStamp(System.currentTimeMillis(), days)).apply()
-                }
+                if (runSweep(app, folder)) markChecked(app, reachedNothing = true)
             } finally {
                 running.set(false)
             }
@@ -117,7 +118,7 @@ object StatusAutoCheck {
         for (rec in store.novels(folder)) {
             if (Ownership.normKey(rec.slug) in garbage) continue
             val local = NovelCheck.localCount(store, folder, rec)
-            if (!NovelCheck.due(store, folder, rec, local)) continue
+            if (!NovelCheck.due(context, store, folder, rec, local)) continue
             val display = Extractor.stripAuthor(
                 store.getTitle(folder, rec.slug) ?: rec.title.ifEmpty { rec.slug },
                 rec.author,

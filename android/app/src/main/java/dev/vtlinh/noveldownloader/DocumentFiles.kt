@@ -124,11 +124,8 @@ object DocumentFiles {
         return !failed
     }
 
-    private fun storeId(cr: ContentResolver, treeUri: Uri): String? {
-        val stores = children(cr, treeUri, Saf.rootId(treeUri)).filter { it.isDir && Documents.isStoreDir(it.name) }
-        /* the current name before the one of the first builds */
-        return (stores.firstOrNull { it.name != Documents.LEGACY_DIR } ?: stores.firstOrNull())?.docId
-    }
+    private fun storeId(cr: ContentResolver, treeUri: Uri): String? =
+        children(cr, treeUri, Saf.rootId(treeUri)).firstOrNull { it.isDir && Documents.isStoreDir(it.name) }?.docId
 
     private fun createStore(cr: ContentResolver, treeUri: Uri): String? {
         val made = createDir(cr, treeUri, Documents.DIR) ?: return null

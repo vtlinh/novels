@@ -379,18 +379,6 @@ class DownloadStore private constructor(context: Context) :
         return out
     }
 
-    /* For OldFormats: record the folder a novel was found in. False when a
-       download has recorded one since, or another novel has claimed it. */
-    fun recordFoundDir(folder: String, slug: String, name: String): Boolean = writableDatabase.transaction {
-        val owner = slugOwningName(folder, name) ?: slug
-        val free = dirNameFor(folder, slug) == null && Ownership.normKey(owner) == Ownership.normKey(slug)
-        if (free) {
-            claimFolderNameIfFree(folder, name, slug)
-            setDirName(folder, slug, name)
-        }
-        free
-    }
-
     /* For OldFormats: how many rows still lack what older builds did not
        record. Books that came from a file are left out, since no site page
        stands behind their chapters. */
@@ -601,7 +589,7 @@ class DownloadStore private constructor(context: Context) :
        scan the normKey match needs. */
     fun novel(folder: String, slug: String): NovelRec? =
         rows("novels", novelColumns, NOVEL, arrayOf(folder, slug)) { readNovel(it) }.firstOrNull()
-            ?: novels(folder).firstOrNull { Ownership.normKey(it.slug) == Ownership.normKey(slug) }
+            ?: novels(folder).firstOrNull { Ownership.sameSlug(it.slug, slug) }
 
     /* ---- per-novel settings ---- */
 
@@ -963,11 +951,6 @@ class DownloadStore private constructor(context: Context) :
     fun dirNameOrGuess(folder: String, slug: String, title: String): String =
         Ownership.recordedDir(dirNameFor(folder, slug), getTitle(folder, slug), title, slug)
 
-    /* The library folder and the novel's own, for resuming a wait for a picture. */
-    fun imageResumeDir(folder: String, slug: String): Pair<String, String>? =
-        if (folder.isEmpty() || slug.isEmpty()) null
-        else folder to dirNameOrGuess(folder, slug, novel(folder, slug)?.title.orEmpty())
-
     fun setDirName(folder: String, slug: String, name: String) =
         updateNovel(folder, slug, "dir_name=?", name)
 
@@ -992,6 +975,17 @@ class DownloadStore private constructor(context: Context) :
        sanitises to it is pushed into a "Title (slug)" folder for nothing. */
     fun releaseFolderName(folder: String, slug: String) {
         writableDatabase.delete("folder_owner", "folder=? AND slug=?", arrayOf(folder, slug))
+    }
+
+    /* Everything on record about a novel whose folder is gone. Each step runs
+       even if another fails, so one bad table does not keep the rest. */
+    fun forget(folder: String, slug: String) {
+        for (step in listOf<() -> Unit>(
+            { removeNovel(folder, slug) },
+            { clear(folder, slug) },
+            { setChapterOrder(folder, slug, emptyList()) },
+            { releaseFolderName(folder, slug) },
+        )) try { step() } catch (e: Exception) {}
     }
 
     /* ---- pending Message Batches (orphaned-batch recovery) ---- */
@@ -1084,6 +1078,11 @@ class DownloadStore private constructor(context: Context) :
             "chapters", arrayOf("filename", "url"),
             "$NOVEL AND url IS NOT NULL AND url<>''", arrayOf(folder, slug),
         ) { it.getString(0) to it.getString(1) }
+
+    /* More than half of this novel's chapters have no page on record: a
+       library from before pages were recorded, or a folder copied in. */
+    fun mostlyUnlinked(folder: String, slug: String): Boolean =
+        int("SELECT COUNT(*) - 2*COUNT(NULLIF(url,'')) FROM chapters WHERE $NOVEL AND uri<>''", folder, slug) > 0
 
     /* a chapter's file moved to a new name (the listing shifted under it) */
     fun renameChapter(folder: String, slug: String, from: String, to: String, uri: String) {

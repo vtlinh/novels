@@ -164,14 +164,12 @@ class DownloadService : Service() {
             url: String,
             tree: String,
             translate: Boolean,
-            apiKey: String,
         ) {
             ctx.startForegroundService(
                 Intent(ctx, DownloadService::class.java)
                     .putExtra("url", url)
                     .putExtra("tree", tree)
-                    .putExtra("translate", translate)
-                    .putExtra("apiKey", apiKey),
+                    .putExtra("translate", translate),
             )
         }
 
@@ -189,7 +187,6 @@ class DownloadService : Service() {
                     url = next.optString("url"),
                     tree = tree,
                     translate = next.optBoolean("translate"),
-                    apiKey = p.getString("apiKey", "") ?: "",
                 )
             } catch (e: Exception) {
                 /* Popped, then the start refused — put it back. From API 31 a
@@ -243,7 +240,6 @@ class DownloadService : Service() {
         val url = intent?.getStringExtra("url")
         val tree = intent?.getStringExtra("tree")
         val translate = intent?.getBooleanExtra("translate", false) ?: false
-        val apiKey = intent?.getStringExtra("apiKey") ?: ""
         if (url == null || tree == null) return START_NOT_STICKY
 
         val item = queueItem(url, translate)
@@ -311,7 +307,6 @@ class DownloadService : Service() {
         lastRun = scope.launch {
             var curUrl = firstUrl
             var curTranslate = translate
-            var curKey = apiKey
             try {
             previous?.join()
             /* Stop was pressed during that wait */
@@ -333,7 +328,7 @@ class DownloadService : Service() {
                 engine = eng
                 val doTranslate = translateFor(treePath, curUrl, curTranslate)
                 try {
-                    eng.run(curUrl, Uri.parse(treePath), doTranslate, curKey)
+                    eng.run(curUrl, Uri.parse(treePath), doTranslate, appPrefs.getString("apiKey", "") ?: "")
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     /* The service is going away. Cancellation is an Exception,
                        so the catch below would swallow it and the loop would
@@ -357,10 +352,8 @@ class DownloadService : Service() {
                         .also { running = it }
                 }
                 if (next == null) break
-                val p = appPrefs
                 curUrl = next.optString("url")
                 curTranslate = next.optBoolean("translate")
-                curKey = p.getString("apiKey", "") ?: ""
             }
             } finally {
                 /* Must run even when the loop leaves by cancellation. Skipping

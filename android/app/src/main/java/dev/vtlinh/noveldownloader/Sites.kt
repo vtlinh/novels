@@ -28,6 +28,19 @@ object Sites {
 
     fun forUrl(url: String): Site? = all.firstOrNull { it.matches(url) }
 
+    /* The address of the novel a page belongs to, null when it names none. A
+       site answers that way for a listing page, and truyenfullmoi for a chapter
+       url too, whose path carries no novel id and so cannot be turned into one.
+       Starting a download on that would fetch a redirect to the site's home page
+       and read it as a chapter list. */
+    fun novelUrl(url: String): String? {
+        val site = forUrl(url) ?: return null
+        return try {
+            val (base, slug) = site.normalize(url)
+            base.takeIf { it.isNotEmpty() && slug.isNotEmpty() }
+        } catch (e: Exception) { null }
+    }
+
     /* Host the novel was downloaded from, for the info screen. Not the
        publisher line the site prints as "Source" — that is a different
        field, and collapsing them would hide that a book on novelfull.net

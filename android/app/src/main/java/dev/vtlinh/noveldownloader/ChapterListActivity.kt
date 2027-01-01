@@ -220,7 +220,7 @@ class ChapterListActivity : AppCompatActivity() {
                     intent.getBooleanExtra(EXTRA_SHOW_INFO, false) ||
                         ChapterListFocus.opensOnInfo(
                             intent.getStringExtra("current"),
-                            ReaderActivity.resumeChapter(this, slugForSettings),
+                            ReadingSpot.latest(appPrefs, slugForSettings),
                         )
                     )
             },
@@ -295,7 +295,7 @@ class ChapterListActivity : AppCompatActivity() {
             }
             val start = ChapterImages.indexOfSaved(items, chapter)
             if (start < 0 || isFinishing || isDestroyed) return@launch
-            ChapterImagePreview.show(this@ChapterListActivity, items[start], null, auto = false)
+            ChapterImagePreview.show(this@ChapterListActivity, items[start], auto = false)
         }
     }
 
@@ -305,15 +305,7 @@ class ChapterListActivity : AppCompatActivity() {
         /* If the reader for this novel is still alive behind us (e.g.
            reading aloud), THAT instance comes forward and jumps to the
            chapter; another novel being read aloud keeps reading. */
-        ReaderActivity.open(
-            this,
-            Intent(this, ReaderActivity::class.java)
-                .putExtra("dir", dirName)
-                .putExtra("title", title)
-                .putExtra("slug", intent.getStringExtra("slug"))
-                .putExtra("start", name)
-                .putExtra(ReaderActivity.EXTRA_PLAY, play),
-        )
+        ReaderActivity.openNovel(this, dirName, title, intent.getStringExtra("slug"), name, play)
         /* Leave so Back from the reader hits Library, not this screen. */
         finish()
     }
@@ -824,7 +816,7 @@ class ChapterListActivity : AppCompatActivity() {
                source — see ChapterListFocus. */
             val lastName = ChapterListFocus.currentName(
                 intent.getStringExtra("current"),
-                slug?.let { ReaderActivity.resumeChapter(this@ChapterListActivity, it) },
+                slug?.let { ReadingSpot.latest(appPrefs, it) },
             )
             val newCurrent = ChapterListFocus.indexIn(ordered, lastName)
             val continueBtn = findViewById<android.widget.Button>(R.id.continueBtn)
