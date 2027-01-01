@@ -568,7 +568,7 @@ object Renumber {
         }
         val heldAs = held.groupBy { it.title }
         val perNum = listed.groupingBy { it.num }.eachCount()
-        val firstWithNum = listed.asReversed().associateBy { it.num }
+        val listedByNum = listed.groupBy { it.num }
         val titles = listed.mapTo(HashSet()) { it.title }
         /* a title that is some chapter's own says more than a number does */
         fun saysNoChapter(f: Held) = f.title.isEmpty() || f.title !in titles
@@ -583,7 +583,7 @@ object Renumber {
             if (f.place != f.num) return f.title.isEmpty() && perNum[ch.num] == 1 && ch.url !in linked
             val own = TITLE_NUM.find(f.title)?.groupValues?.get(1)?.toIntOrNull()
             if (own != null && own != ch.num) return false
-            return if (f.title.isEmpty()) perNum[ch.num] == 1 else firstWithNum[ch.num] === ch
+            return if (f.title.isEmpty()) perNum[ch.num] == 1 else listedByNum[ch.num]?.first() === ch
         }
         val out = HashMap<String, String>()
         for ((title, chapters) in listed.groupBy { it.title }) {
@@ -605,7 +605,6 @@ object Renumber {
         }
         val taken = out.values.toHashSet()
         val byName = held.associateBy { it.name }
-        val listedByNum = listed.groupBy { it.num }
         /* nine in ten */
         val numbersAgree = 10 * listed.count { (linked[it.url] ?: out[it.url]) == it.want } >= 9 * listed.size
         for (ch in listed) {

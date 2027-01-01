@@ -46,11 +46,13 @@ object FolderScan {
         return homes.any { it.title == folderName || Ownership.sameSlug(it.slug, slug) }
     }
 
-    /* A slug no novel has yet. Two folders can hold the same book, one under
-       its translated name, so the whole name is the second choice. */
+    /* A slug no novel has yet. Once the short one is taken, by another folder
+       of the same book or by a novel marked as garbage, it is one no site uses:
+       a check guesses a novel's page from its slug, and "title-2" is another
+       book there. */
     fun freeSlug(folderName: String, takenNorms: Set<String>): String {
         val short = slugOf(folderName)
         if (short.isNotEmpty() && Ownership.normKey(short) !in takenNorms) return short
-        return ImportedBook.uniqueSlug(slugFrom(folderName).ifEmpty { "novel" }, takenNorms)
+        return ImportedBook.uniqueSlug("folder-" + slugFrom(folderName).ifEmpty { "novel" }, takenNorms)
     }
 }

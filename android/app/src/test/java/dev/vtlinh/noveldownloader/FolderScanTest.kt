@@ -49,10 +49,10 @@ class FolderScanTest {
         val taken = HashSet<String>()
         fun next(name: String) = FolderScan.freeSlug(name, taken).also { taken.add(Ownership.normKey(it)) }
         assertEquals("freud-cua-anh-ay-mong-tieu-nhi", next(viet))
-        assertEquals("his-freud-the-dream-of-xiao-er-freud-cua-anh-ay-mong-tieu-nhi", next(english))
-        assertEquals("freud-cua-anh-ay-mong-tieu-nhi-2", next("Freud Cua Anh Ay - Mong Tieu Nhi"))
+        assertEquals("folder-his-freud-the-dream-of-xiao-er-freud-cua-anh-ay-mong-tieu-nhi", next(english))
+        assertEquals("folder-freud-cua-anh-ay-mong-tieu-nhi", next("Freud Cua Anh Ay - Mong Tieu Nhi"))
         /* a name without a single Latin letter still has to show */
-        assertEquals("novel", next("凡人修仙传"))
-        assertEquals("novel-2", next("仙逆"))
+        assertEquals("folder-novel", next("凡人修仙传"))
+        assertEquals("folder-novel-2", next("仙逆"))
     }
 }

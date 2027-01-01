@@ -475,8 +475,10 @@ class NovelListActivity : AppCompatActivity() {
                    the folder unclaimed, unrecorded and (the scan writes no
                    chapter rows) invisible to every ownership test — so the next
                    novel whose title sanitises to the same name moves straight
-                   in and adopts this book's chapters as its own. Not a name
-                   a novel on record may still go by: taken from it, its next
+                   in and adopts this book's chapters as its own.
+
+                   Except a name that a novel on record may still go by. That
+                   novel IS the next one in, and with the name taken its next
                    download would start over in a fresh folder. */
                 if (!FolderScan.wanted(name, homes)) {
                     try { store.claimFolderNameIfFree(folder, name, slug) } catch (e: Exception) {}
@@ -1026,13 +1028,16 @@ class NovelListActivity : AppCompatActivity() {
                    danger was being tried alongside the recorded name, where
                    the provider's enumeration order decided which of two
                    colliding novels got deleted. */
-                fun othersFolder(name: String) =
-                    store.novels(folder).any { it.slug != slug && store.dirNameFor(folder, it.slug) == name }
+                val others = store.novels(folder).filter { it.slug != slug }
+                    .mapTo(HashSet()) { store.dirNameOrGuess(folder, it.slug, it.title) }
                 val dir = kids.firstOrNull { it.isDir && it.name == dirName }
                     ?: kids.firstOrNull {
-                        it.isDir && FolderScan.slugOf(it.name) == slug && !othersFolder(it.name)
+                        it.isDir && FolderScan.slugOf(it.name) == slug && it.name !in others
                     }
-                if (dir != null) {
+                if (dir != null && dir.name in others) {
+                    /* Another novel has moved into this folder since, so only
+                       this row goes. */
+                } else if (dir != null) {
                     deleted = Saf.delete(contentResolver, treeUri, dir.docId)
                 } else if (row.local > 0 && filesStillThere(folder, slug)) {
                     /* Not found by name, but its chapters still open — so the
