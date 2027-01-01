@@ -116,7 +116,7 @@ object ImportedBook {
 
     fun slugFor(title: String, fileName: String): String {
         val raw = Extractor.sanitize(title).ifEmpty { Extractor.sanitize(fallbackTitle(fileName)) }
-        val stem = raw.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "book" }
+        val stem = FolderScan.slugFrom(raw).ifEmpty { "book" }
         return "import-$stem"
     }
 

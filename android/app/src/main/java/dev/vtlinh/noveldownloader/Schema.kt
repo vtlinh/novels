@@ -84,7 +84,8 @@ object Schema {
     const val FOLDER_OWNER_TABLE =
         "CREATE TABLE IF NOT EXISTS folder_owner (" +
             "folder TEXT, name TEXT, slug TEXT, PRIMARY KEY(folder, name))"
-    /* folders whose one-time root scan has been folded into the registry */
+    /* Nothing uses this any more. It stays because dropping it would take a
+       migration for no gain. */
     const val SCANNED_TABLE =
         "CREATE TABLE IF NOT EXISTS scanned (folder TEXT PRIMARY KEY, at INTEGER)"
     /* the site's exact chapter order (listing-page sequence), per novel */
