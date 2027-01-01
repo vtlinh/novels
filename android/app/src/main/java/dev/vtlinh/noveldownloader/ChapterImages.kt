@@ -899,7 +899,7 @@ object ChapterImages {
                 val dir = PictureFolder.open(ctx, folder, dirName, slug)
                     ?: throw IOException("the novel's folder could not be opened")
                 /* paid for, so one that cannot be made smaller is kept as it came */
-                val small = SmallPictures.encode(png)
+                val small = SmallPictures.encodeOrNull(png)
                 val id = if (small != null) dir.write(chapter, small)
                 else dir.write(chapter, png, ext = ".png", mime = "image/png")
                 store.setChapterImage(folder, slug, chapter, id, alt)
@@ -1459,13 +1459,16 @@ object ChapterImages {
         val used = HashSet<String>()
         val saved = ArrayList<Pair<String, String>>()
         for ((bytes, alt) in images) {
-            val small = importedPicture(bytes)
-            if (small == null) {
+            if (!isUsable(bytes)) {
                 log("${describe(dirName, chapter)} — a picture in the file could not be saved")
                 continue
             }
             try {
-                saved.add(dir.write(chapter, small, used) to alt)
+                /* the book's own, so one that cannot be made smaller is kept as it came */
+                val small = SmallPictures.encodeOrNull(bytes)
+                val id = if (small != null) dir.write(chapter, small, used)
+                else dir.write(chapter, bytes, used, ext = ".png", mime = "image/png")
+                saved.add(id to alt)
             } catch (e: Exception) {
                 log("${describe(dirName, chapter)} — could not save a picture (${e.message})")
             }
@@ -1481,13 +1484,11 @@ object ChapterImages {
         try { DownloadStore.of(ctx).forgetDiskBytes(folder, slug) } catch (e: Exception) {}
     }
 
-    private fun importedPicture(bytes: ByteArray): ByteArray? {
-        if (bytes.size < 32) return null
+    private fun isUsable(bytes: ByteArray): Boolean {
+        if (bytes.size < 32) return false
         val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
         android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth < 1 || bounds.outHeight < 1) return null
-        if (bounds.outWidth > 8000 || bounds.outHeight > 8000) return null
-        return SmallPictures.encode(bytes)
+        return bounds.outWidth in 1..8000 && bounds.outHeight in 1..8000
     }
 
     /* From one picture file being deleted or named to the record that

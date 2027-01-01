@@ -170,7 +170,7 @@ object ReadPictures {
 
     /* A novel can take the folder name an earlier one gave up, and its
        files then have the very ids the earlier one's old records hold. */
-    private fun isAnothers(store: DownloadStore, folder: String, slug: String, picturesId: String): Boolean {
+    internal fun isAnothers(store: DownloadStore, folder: String, slug: String, picturesId: String): Boolean {
         val dir = picturesId.substringBeforeLast('/').substringAfterLast('/')
         val me = Ownership.normKey(slug)
         /* a novel known only by its chapters has no folder name at all */

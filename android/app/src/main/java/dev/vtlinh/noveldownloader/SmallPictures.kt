@@ -65,18 +65,23 @@ object SmallPictures {
         return sample
     }
 
-    /* The picture as it is kept, or null when it cannot be read or made. */
-    fun encode(bytes: ByteArray): ByteArray? = try {
+    /* The picture as it is kept, or null when it cannot be read or made, or
+       the phone is short of memory. */
+    fun encodeOrNull(bytes: ByteArray): ByteArray? = try { encode(bytes) } catch (e: OutOfMemoryError) { null }
+
+    /* Like encodeOrNull, but throws when the phone is short of memory, for
+       a caller that can try another time. */
+    fun encode(bytes: ByteArray): ByteArray? {
         val maxW = shownWidth()
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         opts.inSampleSize = sampleFor(opts.outWidth, maxW)
         opts.inJustDecodeBounds = false
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             ?.let { scaled(it, maxW) }
             ?.let { small -> webp(small).also { small.recycle() } }
             ?.takeIf { BitmapFactory.decodeByteArray(it, 0, it.size)?.recycle() != null }
-    } catch (e: OutOfMemoryError) { null }
+    }
 
     /* Halved until one more step is less than half: a single larger step
        leaves out pixels. */
@@ -132,6 +137,11 @@ object SmallPictures {
         for ((novel, images) in picturesByFolder(store, folder)) {
             val (slug, dirName) = novel
             if (dirName !in dirs) continue
+            /* the other novel's own records may name these files in a way
+               that this one's do not show */
+            if (dirName != store.dirNameFor(folder, slug) &&
+                ReadPictures.isAnothers(store, folder, slug, ChapterImages.imageDocId(Saf.rootId(root), dirName, ""))
+            ) continue
             try {
                 val shelf = ChapterImages.PictureFolder.open(ctx, folder, dirName, slug, make = false)
                 if (shelf == null) { settled = false; continue }
