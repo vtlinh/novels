@@ -378,6 +378,41 @@ class DownloadStore private constructor(context: Context) :
         return out
     }
 
+    /* For OldFormats: how many rows still lack what older builds did not
+       record. Books that came from a file are left out, since no site page
+       stands behind their chapters. */
+    fun oldFormatRows(folder: String): List<Pair<String, Int>> {
+        val (books, novels) = novels(folder).partition { ImportedBook.fromFile(it.url) }
+        val blankPage = novels.map { n ->
+            int("SELECT COUNT(*) FROM chapters WHERE $NOVEL AND COALESCE(url,'')=''", folder, n.slug)
+        }
+        return listOf(
+            "novels" to novels.size,
+            "books" to books.size,
+            "rows" to int("SELECT COUNT(*) FROM chapters WHERE folder=?", folder),
+            "noPage" to blankPage.sum(),
+            "noPageNovels" to blankPage.count { it > 0 },
+            "noSite" to novels.count { it.url.isEmpty() },
+            "noFolderName" to (novels + books).count { it.diskCount > 0 && dirNameFor(folder, it.slug) == null },
+            "noOwner" to int(
+                "SELECT COUNT(*) FROM novels n WHERE n.folder=? AND COALESCE(n.dir_name,'')<>'' AND NOT EXISTS " +
+                    "(SELECT 1 FROM folder_owner o WHERE o.folder=n.folder AND o.name=n.dir_name)",
+                folder,
+            ),
+            "noOrder" to novels.count { it.diskCount > 0 && chapterOrderCount(folder, it.slug) == 0 },
+            "noStamp" to int(
+                "SELECT COUNT(DISTINCT slug) FROM chlist c WHERE folder=? AND NOT EXISTS " +
+                    "(SELECT 1 FROM chlist s WHERE s.folder=c.folder AND s.slug=c.slug AND s.pos=$STAMP_POS)",
+                folder,
+            ),
+            "batches" to int("SELECT COUNT(*) FROM pending_batches WHERE folder=?", folder),
+            "batchesNoPage" to int(
+                "SELECT COUNT(*) FROM pending_batches WHERE folder=? AND want_title IS NULL AND COALESCE(urls,'') IN ('','[]')",
+                folder,
+            ),
+        )
+    }
+
     fun getChapterOrder(folder: String, slug: String): Map<String, Int> =
         rows("chapter_order", arrayOf("filename", "ord"), NOVEL, arrayOf(folder, slug)) {
             it.getString(0) to it.getInt(1)
