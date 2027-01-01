@@ -311,9 +311,11 @@ object LibraryFile {
                 try {
                     GZIPOutputStream(packed.outputStream()).use { zip -> file.inputStream().use { it.copyTo(zip) } }
                     val size = packed.length().toString()
-                    prefs.edit().putString(SIZE_KEY, listOfNotNull(shelf.entry(Kept.RECORDS)?.size, size).joinToString(" ")).commitOrThrow()
+                    prefs.edit().putString(SIZE_KEY, listOfNotNull(shelf.entry(Kept.RECORDS)?.size?.toString(), size).joinToString(" ")).commitOrThrow()
                     shelf.replace(Kept.RECORDS) { out -> packed.inputStream().use { it.copyTo(out) } }
-                    prefs.edit().putString(HASH_KEY, made).putString(SIZE_KEY, size).commitOrThrow()
+                    prefs.edit().putString(HASH_KEY, made)
+                        /* as the folder tells it, which is what it is compared with */
+                        .putString(SIZE_KEY, shelf.entry(Kept.RECORDS)?.size?.toString() ?: size).commitOrThrow()
                 } finally {
                     packed.delete()
                 }

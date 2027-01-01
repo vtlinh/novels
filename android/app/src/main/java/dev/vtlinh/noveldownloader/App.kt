@@ -54,7 +54,11 @@ class App : Application() {
                         /* Before any of the work below, which writes the very
                            records a folder copied in would replace. */
                         val replaced = withContext(Dispatchers.IO) {
-                            try { LibraryFile.sync(applicationContext) } catch (e: Exception) { false }
+                            try { LibraryFile.sync(applicationContext) } catch (e: Exception) {
+                                /* the folder in use stays in use, so the work goes on */
+                                DownloadService.appendLog("library: could not look at the folder (${e.message})")
+                                false
+                            }
                         }
                         if (replaced) NovelListActivity.startAgain(applicationContext)
                         goOnWithWork()
