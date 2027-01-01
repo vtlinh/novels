@@ -3,7 +3,8 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
-	Chapter pictures that take long to make now arrive by themselves, and a chapter with several pictures shows each one
+	Deleted novels no longer come back by themselves, and older saved chapters are matched to their pages on the site
+1.53.35	Chapter pictures that take long to make now arrive by themselves, and a chapter with several pictures shows each one
 1.53.34	Novels with no cover get one when you open the Library, finished ones too
 1.53.33	Reading aloud keeps going when new chapters are found or the voice stops for a moment, and speech edits can say a dollar sign.
 1.53.32	Downloads say when a site asked them to wait, and the app stays quick meanwhile; no more doubled chapter headings; an automatic check for new chapters made offline is tried again after an hour
