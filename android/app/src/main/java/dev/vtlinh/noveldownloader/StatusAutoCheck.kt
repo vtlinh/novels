@@ -118,7 +118,7 @@ object StatusAutoCheck {
         for (rec in store.novels(folder)) {
             if (Ownership.normKey(rec.slug) in garbage) continue
             val local = NovelCheck.localCount(store, folder, rec)
-            if (!NovelCheck.due(store, folder, rec, local)) continue
+            if (!NovelCheck.due(context, store, folder, rec, local)) continue
             val display = Extractor.stripAuthor(
                 store.getTitle(folder, rec.slug) ?: rec.title.ifEmpty { rec.slug },
                 rec.author,

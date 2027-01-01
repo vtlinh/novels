@@ -174,6 +174,8 @@ object NovelCheck {
     ): Result {
         val complete = res.completed && local >= res.total
         try {
+            /* deleted while its page was being read: saving would bring it back */
+            if (rec.url.isNotEmpty() && store.novel(folder, rec.slug) == null) return Result(url, res.total, complete, 0)
             /* record the URL that answered, so the next sweep doesn't start by
                asking the host that no longer has it */
             if (url != rec.url) store.recordNovelUrl(folder, rec.slug, url, display, 0L)
@@ -229,15 +231,21 @@ object NovelCheck {
        The stored flag alone isn't that, since it can be set on a novel still
        missing chapters. One whose chapter order was never indexed is visited
        regardless, so the reader gets its ordering, and so is one whose files
-       have no pages on record, which the check tells apart by their headings.
+       have no pages on record, which the check tells apart by their headings,
+       once: a book whose headings say nothing would be visited for good.
 
        A busy novel is left to its download: a check renames and dedupes, and
        two passes would be moving the same files. */
-    fun due(store: DownloadStore, folder: String, rec: NovelRec, local: Int): Boolean =
+    fun due(context: Context, store: DownloadStore, folder: String, rec: NovelRec, local: Int): Boolean =
         !ImportedBook.fromFile(rec.url) &&
             !DownloadService.isBusy(Ownership.normKey(rec.slug)) &&
             (!LibraryRow.settled(rec.complete, rec.total, local) ||
-                store.chapterOrderCount(folder, rec.slug) == 0 || store.mostlyUnlinked(folder, rec.slug))
+                store.chapterOrderCount(folder, rec.slug) == 0 || headingsUntried(context, store, folder, rec.slug))
+
+    const val HEADINGS_TRIED = "headingsTried:"
+
+    private fun headingsUntried(context: Context, store: DownloadStore, folder: String, slug: String): Boolean =
+        !context.appPrefs.getBoolean(HEADINGS_TRIED + slug, false) && store.mostlyUnlinked(folder, slug)
 
     /* Visit every target, up to three at a time, and queue a download for
        each novel whose setting says to fetch what is missing — the moment

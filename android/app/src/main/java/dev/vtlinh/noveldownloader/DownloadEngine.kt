@@ -295,16 +295,20 @@ class DownloadEngine(
            can be tested directly — this is the logic that decides which file
            becomes which chapter, and reasoning about it in place is what kept
            getting it wrong. */
+        val recognised = recognise(treeUri, dir, inSiteOrder, byUrl, onRecord.keys)
         val plan = Renumber.plan(
             inSiteOrder.map { Renumber.Slot(it.url, it.filename) },
             byUrl,
-            recognise(treeUri, dir, inSiteOrder, byUrl, onRecord.keys),
+            recognised.orEmpty(),
         )
         val pending = plan.pending
         val claimedUrl = plan.claimedUrl
         /* files already in place whose page simply wasn't recorded yet */
         for ((name, url) in plan.linkNow) store.linkUrl(folderKey, slug, name, url)
-        if (pending.isEmpty()) return
+        fun headingsTried() {
+            if (recognised != null) context.appPrefs.edit().putBoolean(NovelCheck.HEADINGS_TRIED + slug, true).apply()
+        }
+        if (pending.isEmpty()) return headingsTried()
 
         val dirId = try { DocumentsContract.getDocumentId(dir.uri) } catch (e: Exception) { return }
         val files = HashMap<String, String>()                // name -> docId
@@ -456,6 +460,7 @@ class DownloadEngine(
             claimedUrl[orig]?.let { store.linkUrl(folderKey, slug, finalName, it) }
         }
         remapSavedSpot(slug, applied)
+        if (!stopRequested) headingsTried()
         /* ...and a pass whose ONLY effect was moving translations still
            changed the listing, so the cache of it has to go. */
         if (applied.isEmpty() && movedTranslationOnly) {
@@ -918,7 +923,7 @@ class DownloadEngine(
     }
 
     /* Files the index knows with no page on record, told apart by their
-       headings. Empty, and nothing read, for a novel that has none.
+       headings. Null, and nothing read, for a novel that has none.
 
        A few are tried first: on a library whose headings say nothing this
        site's list agrees with, reading thousands more would say no more. */
@@ -928,13 +933,14 @@ class DownloadEngine(
         inSiteOrder: List<Chapter>,
         byUrl: Map<String, String>,
         onRecord: Set<String>,
-    ): Map<String, String> {
+    ): Map<String, String>? {
         val claimed = byUrl.values.toHashSet()
         val unknown = onRecord.filterTo(HashSet()) { it !in claimed && ChapterName.RE.matches(it) }
-        if (unknown.isEmpty() || inSiteOrder.all { it.url in byUrl }) return emptyMap()
+        if (unknown.isEmpty() || inSiteOrder.all { it.url in byUrl }) return null
         val cr = context.contentResolver
         val dirId = DocumentsContract.getDocumentId(dir.uri)
-        val files = Folder.resolve(Saf.children(cr, treeUri, dirId).map { it.toItem() }, emptyList())
+        /* a folder that will not list now is left for the next pass */
+        val files = Folder.resolve(Saf.childrenOrNull(cr, treeUri, dirId).orEmpty().map { it.toItem() }, emptyList())
             .source.filterKeys { it in unknown }.toList()
         val listed = inSiteOrder.map { Renumber.Listed(it.url, it.filename, it.num, it.text) }
         fun match(of: List<Pair<String, String>>): Map<String, String> {
@@ -945,12 +951,18 @@ class DownloadEngine(
             }
             return Renumber.byHeading(listed, firstLines).filterKeys { it !in byUrl }
         }
+        if (files.isEmpty()) return null
         if (files.size > 2 * HEADING_SAMPLE) {
             status("Matching saved chapters to the site's list…")
             val step = files.size / HEADING_SAMPLE
-            if (match(files.filterIndexed { i, _ -> i % step == 0 }).isEmpty()) return emptyMap()
+            if (match(files.filterIndexed { i, _ -> i % step == 0 }).isEmpty()) return if (stopRequested) null else emptyMap()
         }
-        val found = match(files)
+        val matched = match(files)
+        if (stopRequested) return null
+        val found = Renumber.withoutPushing(
+            matched, inSiteOrder.associate { it.url to it.filename },
+            files.mapTo(HashSet()) { it.first } - matched.values.toSet(),
+        )
         if (found.isNotEmpty()) log("recognised ${found.size} of ${files.size} chapter file(s) by their headings")
         return found
     }

@@ -1179,7 +1179,7 @@ class NovelListActivity : AppCompatActivity() {
                bare launch with no handler: a locked or full database took the
                whole app down before the sweep had visited a single novel. */
             val targets = try { withContext(Dispatchers.IO) {
-                rows().filter { NovelCheck.due(store, folder, it.rec, it.local) }
+                rows().filter { NovelCheck.due(this@NovelListActivity, store, folder, it.rec, it.local) }
                     .map { NovelCheck.Target(it.rec, it.display, it.local) }
             } } catch (e: Exception) {
                 status.text = "Couldn't read the library — ${e.message}"

@@ -535,32 +535,67 @@ object Renumber {
 
        A file's NAME proves nothing. The site's own numbers and the positions
        files are named by look alike, and trusting one for the other recorded
-       every file's neighbour. So the heading has to say it: the same number
-       and a title that no other chapter has, or the title alone when the file
-       says 0, which is how an unnumbered chapter used to be written. A heading
-       that many share, or one without a title, counts only for the file already
-       standing in that chapter's place. */
+       every file's neighbour. So the heading has to say it: by its title, with
+       the same number, or 0, which is how an unnumbered chapter used to be
+       written. Chapters that share a title are taken in order, and only when
+       as many files hold it as the list has. A heading without a title needs
+       a number that one chapter alone has. What is left counts only for the
+       file already standing in that chapter's place. */
     fun byHeading(listed: List<Listed>, firstLines: Map<String, String>): Map<String, String> {
-        class Held(val name: String, val num: Int, val title: String)
+        class Held(val name: String, val num: Int, val title: String) {
+            val place = PLACE.matchEntire(name)?.groupValues?.get(1)?.toIntOrNull()
+        }
         val held = firstLines.map { (name, line) ->
             Held(name, Extractor.parseHeading(SiteStamps.strip(line)).first ?: 0, titleKey(line))
         }
-        val listedAs = listed.groupBy { it.title }
         val heldAs = held.groupBy { it.title }
+        val perNum = listed.groupingBy { it.num }.eachCount()
         val out = HashMap<String, String>()
-        for (ch in listed) {
-            val own = heldAs[ch.title].orEmpty().singleOrNull()
-                ?.takeIf { ch.title.isNotEmpty() && listedAs.getValue(ch.title).size == 1 }
-                ?.takeIf { it.num == ch.num || it.num == 0 }
-            if (own != null) out[ch.url] = own.name
+        for ((title, chapters) in listed.groupBy { it.title }) {
+            val files = heldAs[title].orEmpty()
+            if (title.isEmpty()) {
+                val byNum = files.groupBy { it.num }
+                for (ch in chapters) {
+                    if (perNum[ch.num] == 1) byNum[ch.num]?.singleOrNull()?.let { out[ch.url] = it.name }
+                }
+                continue
+            }
+            if (files.size != chapters.size || (files.size > 1 && files.any { it.place == null })) continue
+            val pairs = chapters.zip(files.sortedBy { it.place })
+            if (pairs.all { (ch, f) -> f.num == ch.num || f.num == 0 }) {
+                for ((ch, f) in pairs) out[ch.url] = f.name
+            }
         }
         val taken = out.values.toHashSet()
         val byName = held.associateBy { it.name }
+        val listedByNum = listed.groupBy { it.num }
         for (ch in listed) {
             if (ch.url in out) continue
-            val there = byName[ch.want]?.takeIf { it.name !in taken } ?: continue
-            val agrees = there.title == ch.title || there.title.isEmpty() || ch.title.isEmpty()
-            if (there.num == ch.num && agrees) out[ch.url] = there.name
+            val there = byName[ch.want]?.takeIf { it.name !in taken && it.num == ch.num } ?: continue
+            /* a run of unnumbered extras all carry the number before them */
+            val could = listedByNum.getValue(ch.num)
+                .filter { it.title == there.title || it.title.isEmpty() || there.title.isEmpty() }
+            if (could.singleOrNull() === ch) out[ch.url] = there.name
+        }
+        return out
+    }
+
+    private val PLACE = Regex("""Chapter (\d+)\.txt""")
+
+    /* `found` (page -> filename) without the moves that would push out a file
+       in `unplaced`, or one that has to stay for that reason. Such a file is
+       most likely a chapter nobody could name, and pushed out of the numbering
+       it would be downloaded, and paid for, again. */
+    fun withoutPushing(found: Map<String, String>, wants: Map<String, String>, unplaced: Set<String>): Map<String, String> {
+        val out = HashMap(found)
+        val mover = found.keys.associateBy { wants[it] }
+        val staying = ArrayDeque(unplaced)
+        while (staying.isNotEmpty()) {
+            val url = mover[staying.removeFirst()] ?: continue
+            val name = out[url] ?: continue
+            if (name == wants[url]) continue
+            out.remove(url)
+            staying.add(name)
         }
         return out
     }

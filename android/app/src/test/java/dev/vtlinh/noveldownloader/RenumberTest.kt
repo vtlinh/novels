@@ -125,10 +125,8 @@ class RenumberTest {
     fun `a title many chapters share says nothing by itself`() {
         val list = listed(1 to "Chapter 1: Interlude", 2 to "Chapter 2: Interlude", 3 to "Chapter 3: End")
         /* in place and with the right number: that chapter. Elsewhere: unknown. */
-        assertEquals(
-            mapOf("u2" to "Chapter 2.txt"),
-            Renumber.byHeading(list, mapOf("Chapter 2.txt" to "Chapter 2: Interlude", "Chapter 9.txt" to "Chapter 1: Interlude")),
-        )
+        assertEquals(mapOf("u2" to "Chapter 2.txt"), Renumber.byHeading(list, mapOf("Chapter 2.txt" to "Chapter 2: Interlude")))
+        assertEquals(emptyMap<String, String>(), Renumber.byHeading(list, mapOf("Chapter 9.txt" to "Chapter 1: Interlude")))
     }
 
     @Test
@@ -139,10 +137,36 @@ class RenumberTest {
     }
 
     @Test
-    fun `a chapter with only a number is known in its own place`() {
-        val list = listed(1 to "Chương 1", 2 to "Chương 2")
-        val files = mapOf("Chapter 1.txt" to "Chapter 1", "Chapter 3.txt" to "Chapter 2")
-        assertEquals(mapOf("u1" to "Chapter 1.txt"), Renumber.byHeading(list, files))
+    fun `a chapter with only a number is known by a number no other has`() {
+        val list = listed(1 to "Notice", 1 to "Chương 1", 2 to "Chương 2")
+        val files = mapOf("Chapter 1.txt" to "Chapter 1", "Chapter 2.txt" to "Chapter 2")
+        assertEquals(mapOf("u3" to "Chapter 2.txt"), Renumber.byHeading(list, files))
+    }
+
+    /* Extras carry the number before them, so after a shift the file in one's
+       place can be the next one, with the same number and the same title. */
+    @Test
+    fun `a run of extras is matched in order, or not at all`() {
+        val list = listed(1 to "Notice", 1 to "Chapter 1: A", 1 to "Extra", 1 to "Extra", 2 to "Chapter 2: B")
+        val files = mapOf(
+            "Chapter 1.txt" to "Chapter 1: A", "Chapter 2.txt" to "Chapter 1: Extra",
+            "Chapter 3.txt" to "Chapter 1: Extra", "Chapter 4.txt" to "Chapter 2: B",
+        )
+        val match = Renumber.byHeading(list, files)
+        assertEquals((2..5).associate { "u$it" to "Chapter ${it - 1}.txt" }, match)
+        assertEquals(
+            mapOf("u2" to "Chapter 1.txt", "u5" to "Chapter 4.txt"),
+            Renumber.byHeading(list, files - "Chapter 2.txt"),
+        )
+    }
+
+    @Test
+    fun `a chapter nobody could name is not pushed out of its place`() {
+        val wants = (1..5).associate { "u$it" to "Chapter $it.txt" }
+        val found = mapOf("u1" to "Chapter 1.txt", "u3" to "Chapter 2.txt", "u4" to "Chapter 3.txt", "u2" to "Chapter 9.txt")
+        assertEquals(found, Renumber.withoutPushing(found, wants, emptySet()))
+        /* 3 -> 4 would push out the unknown 4, so 2 -> 3 and 9 -> 2 wait too */
+        assertEquals(mapOf("u1" to "Chapter 1.txt"), Renumber.withoutPushing(found, wants, setOf("Chapter 4.txt")))
     }
 
     /* A plan must never send two files to the same name — that is how one

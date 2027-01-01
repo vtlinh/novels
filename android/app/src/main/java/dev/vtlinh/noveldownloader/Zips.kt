@@ -71,7 +71,8 @@ object Zips {
     fun firstLine(cr: ContentResolver, treeUri: Uri, ref: String): String? = try {
         cr.openInputStream(DocumentsContract.buildDocumentUriUsingTree(treeUri, gzDocId(ref)))?.use { ins ->
             val text = if (isGzRef(ref)) java.util.zip.GZIPInputStream(ins) else ins
-            text.bufferedReader(Charsets.UTF_8).readLine()
+            /* closed here, or the unpacker's memory is held until much later */
+            text.bufferedReader(Charsets.UTF_8).use { it.readLine() }
         }?.trim()?.ifEmpty { null }
     } catch (e: Exception) { null }
 
