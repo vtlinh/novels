@@ -925,7 +925,6 @@ class ReaderActivity : AppCompatActivity() {
         silenceSpeech()
         holdsTts = false
         ttsHandler.removeCallbacks(voicePoll)
-        ttsRetry?.let { ttsHandler.removeCallbacks(it) }
         dropEngine()
         abandonAudioFocus()
         try { mediaSession?.release() } catch (e: Exception) {}
@@ -1126,6 +1125,7 @@ class ReaderActivity : AppCompatActivity() {
     /* live connection state, shown by the settings sheet's diagnostic line */
     private var ttsInitState = "starting"
     private var ttsConnecting = false   // an initTts bind is in flight (avoid double-binds)
+    private var engineGen = 0   // moves with every bind; an answer to an older one is ignored
 
     /* Google TTS ONLY — never fall back to another engine (a voiceless
        default engine is how the voice list went empty before). A failed
@@ -1134,9 +1134,11 @@ class ReaderActivity : AppCompatActivity() {
         /* on standby another reader's engine is bound; never a second one */
         if (isDestroyed || !ownsTts) return
         ttsConnecting = true
+        val gen = ++engineGen
         ttsInitState = "connecting to Google TTS" +
             (if (attempt > 0) " (retry $attempt)" else "")
         val listener = android.speech.tts.TextToSpeech.OnInitListener { st ->
+            if (gen != engineGen) return@OnInitListener
             if (st == android.speech.tts.TextToSpeech.SUCCESS) {
                 ttsReady = true
                 ttsConnecting = false
@@ -1164,10 +1166,10 @@ class ReaderActivity : AppCompatActivity() {
                 /* always post: the failure callback may fire synchronously
                    inside the constructor, before `tts = t` below runs */
                 ttsHandler.post {
+                    if (gen != engineGen) return@post
                     tts?.shutdown()
                     updatePlayBtn()
                     if (attempt < 4) {
-                        ttsRetry?.let { ttsHandler.removeCallbacks(it) }
                         val retry = Runnable { initTts(attempt + 1) }
                         ttsRetry = retry
                         ttsHandler.postDelayed(retry, 1000L * (attempt + 1))
@@ -1202,7 +1204,13 @@ class ReaderActivity : AppCompatActivity() {
         initTts()
     }
 
+    /* Also one that is still connecting. Its answer is not waited for: an
+       engine shut down early may never give one, and the connecting flag then
+       kept every later bind from starting. */
     private fun dropEngine() {
+        engineGen++
+        ttsConnecting = false
+        ttsRetry?.let { ttsHandler.removeCallbacks(it) }
         try { tts?.shutdown() } catch (e: Exception) {}
         tts = null
         ttsReady = false
@@ -2564,7 +2572,9 @@ class ReaderActivity : AppCompatActivity() {
         root.addView(note)
         /* what the sheet says about `lang`: when it opens, when another is
            picked, and when the voices arrive */
+        val sliders = ArrayList<() -> Unit>()
         fun showLang() {
+            sliders.forEach { it() }   // rate and pitch are kept per language too
             heading.text = "TTS — " + Voices.ownNameOf(lang)
             /* nothing for this language → show everything rather than nothing,
                and say so underneath rather than leave the mismatch unexplained */
@@ -2596,8 +2606,8 @@ class ReaderActivity : AppCompatActivity() {
         if (voices.isEmpty()) {
             /* Engine dropped, still connecting, or genuinely broken (e.g. a
                crashed Google TTS). Keep polling while the sheet is open,
-               cycling through every installed engine, with a live status
-               line and a shortcut into Android's own TTS settings. */
+               with a live status line and a shortcut into Android's own TTS
+               settings. */
             val diag = label("No voices yet…")
             root.addView(diag)
             /* the first link sits further below the status line */
@@ -2671,37 +2681,39 @@ class ReaderActivity : AppCompatActivity() {
             spinner.postDelayed({ refresh() }, 800)
         }
 
-        fun sliderRow(title: String, get: () -> Float, set: (Float) -> Unit) {
+        fun sliderRow(title: String, keyOf: (String) -> String) {
             root.addView(label(title))
             val row = android.widget.LinearLayout(ctx).apply {
                 orientation = android.widget.LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER_VERTICAL
             }
-            /* 0.05 steps: SeekBar progress p <-> value 0.5 + p/20 */
             val valueTv = TextView(ctx).apply {
                 textSize = 14f
                 setTextColor(getColor(R.color.fg))
-                text = "%.2f".format(get())
                 minWidth = dp(46)
                 setPadding(dp(8), 0, 0, 0)
             }
+            /* 0.05 steps: SeekBar progress p <-> value 0.5 + p/20 */
             val seek = android.widget.SeekBar(ctx).apply {
                 max = 50
-                progress = ((get() - 0.5f) * 20f + 0.5f).toInt()
                 layoutParams = android.widget.LinearLayout.LayoutParams(
                     0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
                 )
             }
-            fun applyValue(v: Float, fromSeek: Boolean) {
-                val clamped = (Math.round(v * 20f) / 20f).coerceIn(0.5f, 3f)
-                set(clamped)
-                valueTv.text = "%.2f".format(clamped)
-                if (!fromSeek) seek.progress = ((clamped - 0.5f) * 20f + 0.5f).toInt()
+            fun saved() = prefs.getFloat(keyOf(lang), 1f)
+            fun show() {
+                valueTv.text = "%.2f".format(saved())
+                seek.progress = Math.round((saved() - 0.5f) * 20f)
+            }
+            fun save(v: Float) {
+                val value = (Math.round(v * 20f) / 20f).coerceIn(0.5f, 3f)
+                prefs.edit().putFloat(keyOf(lang), value).apply()
+                show()
                 applyTtsConfig(lang)
             }
             seek.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: android.widget.SeekBar?, pr: Int, fromUser: Boolean) {
-                    if (fromUser) applyValue(0.5f + pr / 20f, true)
+                    if (fromUser) save(0.5f + pr / 20f)
                 }
                 override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
                 override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {}
@@ -2714,20 +2726,18 @@ class ReaderActivity : AppCompatActivity() {
                 setPadding(dp(12), dp(4), dp(12), dp(4))
                 isClickable = true
                 isFocusable = true
-                setOnClickListener { applyValue(get() + delta, false) }
+                setOnClickListener { save(saved() + delta) }
             }
             row.addView(stepBtn("<", -0.05f))
             row.addView(seek)
             row.addView(stepBtn(">", +0.05f))
             row.addView(valueTv)
             root.addView(row)
+            sliders.add(::show)
+            show()
         }
-        sliderRow("Rate", { prefs.getFloat(ttsRateKey(lang), 1f) }) {
-            prefs.edit().putFloat(ttsRateKey(lang), it).apply()
-        }
-        sliderRow("Pitch", { prefs.getFloat(ttsPitchKey(lang), 1f) }) {
-            prefs.edit().putFloat(ttsPitchKey(lang), it).apply()
-        }
+        sliderRow("Rate", ::ttsRateKey)
+        sliderRow("Pitch", ::ttsPitchKey)
 
         sheet.setContentView(root)
         sheet.show()
