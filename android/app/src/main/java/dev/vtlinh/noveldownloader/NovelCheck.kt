@@ -90,6 +90,7 @@ object NovelCheck {
        folder-scanned row it is derived from the folder NAME, and these sites
        tell same-titled books apart with a numeric suffix. */
     suspend fun one(
+        context: Context,
         engine: DownloadEngine,
         store: DownloadStore,
         folder: String,
@@ -100,13 +101,14 @@ object NovelCheck {
         val key = Ownership.normKey(rec.slug)
         if (!checking.add(key)) return null   // a check is already on it — skip, don't stack
         try {
-            return oneExclusive(engine, store, folder, rec, display, local)
+            return oneExclusive(context, engine, store, folder, rec, display, local)
         } finally {
             checking.remove(key)
         }
     }
 
     private suspend fun oneExclusive(
+        context: Context,
         engine: DownloadEngine,
         store: DownloadStore,
         folder: String,
@@ -125,7 +127,9 @@ object NovelCheck {
             )
         } catch (e: Exception) { emptyList() }
         val point = rec.resume
-        if (point != null && rec.url.isNotEmpty() &&
+        /* a resumed read leaves the files alone, so it would never tell apart
+           those without a page */
+        if (point != null && rec.url.isNotEmpty() && !headingsUntried(context, store, folder, rec.slug) &&
             Resume.mayResume(point, recorded.size, rec.total, local, rec.complete)
         ) {
             val res = try {
@@ -230,9 +234,9 @@ object NovelCheck {
        genuinely done: the site has finished it AND every chapter is here.
        The stored flag alone isn't that, since it can be set on a novel still
        missing chapters. One whose chapter order was never indexed is visited
-       regardless, so the reader gets its ordering, and so is one whose files
-       have no pages on record, which the check tells apart by their headings,
-       once: a book whose headings say nothing would be visited for good.
+       regardless, so the reader gets its ordering, and so is one with files
+       that have no page on record, which the check tells apart by their
+       headings, once: one it cannot tell apart would be visited for good.
 
        A busy novel is left to its download: a check renames and dedupes, and
        two passes would be moving the same files. */
@@ -242,11 +246,11 @@ object NovelCheck {
             (!LibraryRow.settled(rec.complete, rec.total, local) ||
                 store.chapterOrderCount(folder, rec.slug) == 0 || headingsUntried(context, store, folder, rec.slug))
 
-    /* a new key after v1.53.39, whose tries did not say what they left out */
-    const val HEADINGS_TRIED = "headingsMatched:"
+    /* a new key after v1.53.40, which skipped some novels without saying so */
+    const val HEADINGS_TRIED = "headingsRead:"
 
     private fun headingsUntried(context: Context, store: DownloadStore, folder: String, slug: String): Boolean =
-        !context.appPrefs.getBoolean(HEADINGS_TRIED + slug, false) && store.mostlyUnlinked(folder, slug)
+        !context.appPrefs.getBoolean(HEADINGS_TRIED + slug, false) && store.hasUnlinked(folder, slug)
 
     /* Visit every target, up to three at a time, and queue a download for
        each novel whose setting says to fetch what is missing — the moment
@@ -295,7 +299,7 @@ object NovelCheck {
                                    write. Ask again when this novel's turn
                                    actually comes. */
                                 val res = if (DownloadService.isBusy(Ownership.normKey(row.rec.slug))) null
-                                else one(engine, store, folder, row.rec, row.display, row.local)
+                                else one(context, engine, store, folder, row.rec, row.display, row.local)
                                 if (res != null && res.missing > 0) {
                                     if (wantsDownload(context, store, folder, row)) {
                                         fetch.add(res.url)

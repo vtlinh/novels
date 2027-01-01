@@ -306,8 +306,8 @@ class DownloadEngine(
         /* files already in place whose page simply wasn't recorded yet */
         for ((name, url) in plan.linkNow) store.linkUrl(folderKey, slug, name, url)
         fun headingsTried() {
-            /* only a novel still without its pages needs telling apart */
-            if (recognised != null && store.mostlyUnlinked(folderKey, slug)) context.appPrefs.edit().putBoolean(NovelCheck.HEADINGS_TRIED + slug, true).apply()
+            /* only files still without a page need telling apart */
+            if (recognised != null && store.hasUnlinked(folderKey, slug)) context.appPrefs.edit().putBoolean(NovelCheck.HEADINGS_TRIED + slug, true).apply()
         }
         if (pending.isEmpty()) return headingsTried()
 
@@ -938,11 +938,16 @@ class DownloadEngine(
     ): Map<String, String>? {
         val claimed = byUrl.values.toHashSet()
         val unknown = onRecord.filterTo(HashSet()) { it !in claimed && ChapterName.RE.matches(it) }
-        if (unknown.isEmpty() || inSiteOrder.all { it.url in byUrl }) return emptyMap()
+        if (unknown.isEmpty()) return emptyMap()
+        if (inSiteOrder.all { it.url in byUrl }) {
+            OldFormats.logNotRead(context, "everyPageHasFile", unknown.size)
+            return emptyMap()
+        }
         val cr = context.contentResolver
         val dirId = DocumentsContract.getDocumentId(dir.uri)
         /* a folder that will not list now is left for the next pass */
-        val files = Folder.resolve(Saf.childrenOrNull(cr, treeUri, dirId).orEmpty().map { it.toItem() }, emptyList())
+        val onDisk = Saf.childrenOrNull(cr, treeUri, dirId).orEmpty().ifEmpty { return null }
+        val files = Folder.resolve(onDisk.map { it.toItem() }, emptyList())
             .source.filterKeys { it in unknown }.toList()
         val listed = inSiteOrder.map { Renumber.Listed(it.url, it.filename, it.num, it.text) }
         fun match(of: List<Pair<String, String>>): Map<String, String> {
@@ -959,7 +964,8 @@ class DownloadEngine(
             )
             return new
         }
-        if (files.isEmpty()) return null
+        if (files.size < unknown.size) OldFormats.logNotRead(context, "noFile", unknown.size - files.size)
+        if (files.isEmpty()) return emptyMap()
         if (files.size > 2 * HEADING_SAMPLE) {
             status("Matching saved chapters to the site's list…")
             val step = files.size / HEADING_SAMPLE

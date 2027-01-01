@@ -1091,10 +1091,10 @@ class DownloadStore private constructor(context: Context) :
             "$NOVEL AND url IS NOT NULL AND url<>''", arrayOf(folder, slug),
         ) { it.getString(0) to it.getString(1) }
 
-    /* More than half of this novel's chapters have no page on record: a
-       library from before pages were recorded, or a folder copied in. */
-    fun mostlyUnlinked(folder: String, slug: String): Boolean =
-        int("SELECT COUNT(*) - 2*COUNT(NULLIF(url,'')) FROM chapters WHERE $NOVEL AND uri<>''", folder, slug) > 0
+    /* Some of this novel's files have no page on record: a library from before
+       pages were recorded, or a folder copied in. */
+    fun hasUnlinked(folder: String, slug: String): Boolean =
+        int("SELECT COUNT(*) FROM chapters WHERE $NOVEL AND uri<>'' AND COALESCE(url,'')=''", folder, slug) > 0
 
     /* a chapter's file moved to a new name (the listing shifted under it) */
     fun renameChapter(folder: String, slug: String, from: String, to: String, uri: String) {

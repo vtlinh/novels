@@ -71,6 +71,9 @@ object OldFormats {
             why.toList(),
     )
 
+    /* chapters without a page whose headings were never looked at */
+    fun logNotRead(context: Context, why: String, chapters: Int) = logMatching(context, listOf(why to chapters))
+
     fun logHeldBack(context: Context, files: Int) = logMatching(context, listOf("heldBack" to files))
 
     /* Every check comes to the same totals for a novel it cannot match, and
