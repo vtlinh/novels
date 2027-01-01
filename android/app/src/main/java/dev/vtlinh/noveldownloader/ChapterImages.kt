@@ -1324,9 +1324,6 @@ object ChapterImages {
         return pictured.last()
     }
 
-    fun startImageChapter(pictured: List<String>, from: String): String? =
-        startImageChapter(pictured, pictured, from)
-
     /* How many pictures the picture list lays out ahead of the
        screen. */
     const val GALLERY_BATCH = 5
@@ -1348,7 +1345,7 @@ object ChapterImages {
     fun startSavedIndex(
         items: List<Saved>,
         chapter: String,
-        ordered: List<String> = emptyList(),
+        ordered: List<String>,
     ): Int {
         val pictured = items.map { it.chapter }
         val walk = ordered.ifEmpty { pictured }
@@ -1404,20 +1401,6 @@ object ChapterImages {
     fun hasEmbeddedPicture(text: CharSequence): Boolean {
         val s = text as? android.text.Spanned ?: return false
         return s.getSpans(0, s.length, ChapterImageSpan::class.java).isNotEmpty()
-    }
-
-    /* Horizontal swipe: left → next, right → previous. A vertical
-       flick or a short/slow one is not a page change. */
-    fun swipeDelta(
-        dx: Float,
-        dy: Float,
-        vx: Float,
-        minDist: Float,
-        minSpeed: Float,
-    ): Int? {
-        if (kotlin.math.abs(dx) < kotlin.math.abs(dy)) return null
-        if (kotlin.math.abs(dx) < minDist || kotlin.math.abs(vx) < minSpeed) return null
-        return if (dx < 0f) 1 else -1
     }
 
     /* Every picture on this chapter, in the order they were saved. */

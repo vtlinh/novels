@@ -579,17 +579,6 @@ class ChapterImagesTest {
     }
 
     @Test
-    fun `full-screen swipe steps to the next or previous picture`() {
-        assertEquals(1, ChapterImages.swipeDelta(-120f, 10f, -400f, 80f, 100f))
-        assertEquals(-1, ChapterImages.swipeDelta(120f, -8f, 400f, 80f, 100f))
-        assertEquals(null, ChapterImages.swipeDelta(-20f, 4f, -400f, 80f, 100f))
-        assertEquals(null, ChapterImages.swipeDelta(-120f, 200f, -400f, 80f, 100f))
-        assertEquals(null, ChapterImages.swipeDelta(-120f, 10f, -40f, 80f, 100f))
-        assertEquals(1, ChapterImages.swipeDelta(-120f, 10f, -120f, 80f, 0f))
-        assertEquals(-1, ChapterImages.indexOfSaved(emptyList(), "Chapter 21.txt"))
-    }
-
-    @Test
     fun `Back from the picture list stays on the reading page`() {
         assertTrue(ChapterImages.backFromPictures(true))
         assertFalse(ChapterImages.backFromPictures(false))
@@ -645,7 +634,7 @@ class ChapterImagesTest {
     fun `the list opens this chapter or the closest later pictured one`() {
         val pictured = listOf("Chapter 1.txt", "Chapter 21.txt", "Chapter 41.txt")
         val ordered = (1..50).map { "Chapter $it.txt" }
-        assertEquals("Chapter 21.txt", ChapterImages.startImageChapter(pictured, "Chapter 21.txt"))
+        assertEquals("Chapter 21.txt", ChapterImages.startImageChapter(ordered, pictured, "Chapter 21.txt"))
         assertEquals(
             "Chapter 21.txt",
             ChapterImages.startImageChapter(ordered, pictured, "Chapter 15.txt"),
@@ -654,8 +643,8 @@ class ChapterImagesTest {
             "Chapter 21.txt",
             ChapterImages.startImageChapter(ordered, pictured, "Chapter 2.txt"),
         )
-        assertEquals("Chapter 1.txt", ChapterImages.startImageChapter(pictured, "Chapter 1.txt"))
-        assertEquals(null, ChapterImages.startImageChapter(emptyList(), "Chapter 1.txt"))
+        assertEquals("Chapter 1.txt", ChapterImages.startImageChapter(ordered, pictured, "Chapter 1.txt"))
+        assertEquals(null, ChapterImages.startImageChapter(ordered, emptyList(), "Chapter 1.txt"))
     }
 
     @Test
@@ -761,27 +750,6 @@ class ChapterImagesTest {
         )
     }
 
-    @Test
-    fun `synopsis grid sorts pictures by chapter number`() {
-        val names = listOf("Chapter 400.txt", "Chapter 374.txt", "Chapter 10.txt", "notes.txt")
-        val sorted = names.sortedWith(
-            compareBy<String> { Scenes.chapterNumber(it) ?: Int.MAX_VALUE }.thenBy { it },
-        )
-        assertEquals(
-            listOf("Chapter 10.txt", "Chapter 374.txt", "Chapter 400.txt", "notes.txt"),
-            sorted,
-        )
-    }
-
-    @Test
-    fun `Generate image looks up the chapter png by id not by listing scenes`() {
-        assertEquals(
-            "primary:Novels/The Novel/scenes/Chapter 12.png",
-            ChapterImages.imageDocId(
-                "primary:Novels", "The Novel", Scenes.imageName("Chapter 12.txt"),
-            ),
-        )
-    }
 
     @Test
     fun `picture logs name the novel and chapter`() {

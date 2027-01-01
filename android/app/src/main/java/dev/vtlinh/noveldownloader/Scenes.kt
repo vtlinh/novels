@@ -1,10 +1,8 @@
 package dev.vtlinh.noveldownloader
 
-/* Slack upload names and leftover scenes/ files.
-
-   A posted chapter is {sha256}.txt — SHA-256 of the unzipped UTF-8
-   bytes, nothing else. Storage still counts a scenes/ folder if one
-   exists from an older build. */
+/* The names a chapter and its picture go by: on Slack {sha256}.txt, the
+   SHA-256 of the unzipped UTF-8 bytes and nothing else, and on the phone a
+   png under scenes/ named for the chapter. */
 object Scenes {
 
     const val DIR = "scenes"
@@ -22,8 +20,6 @@ object Scenes {
             .joinToString("") { "%02x".format(it) }
 
     fun slackFileName(text: String) = contentHash(text) + ".txt"
-    fun slackImageName(hash: String) = hash + ".png"
-    fun imageName(filename: String) = chapterBase(filename) + ".png"
 
     /* Pictures are named by position, and a renumbered listing moves the
        chapter row without renaming its png — so the name this position

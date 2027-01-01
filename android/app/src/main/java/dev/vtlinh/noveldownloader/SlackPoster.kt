@@ -52,7 +52,6 @@ class SlackPoster(
         val threadTs: String = "",
         val files: List<NamedFile>,
     )
-    data class CatalogHit(val pngName: String?, val threads: List<String>)
 
     companion object {
         private const val API = "https://slack.com/api"
@@ -82,28 +81,16 @@ class SlackPoster(
         fun fileMatchesTxt(hash: String, name: String, title: String) =
             fileMatchesExt(hash, "txt", name, title)
 
-        /* Channel history is the source of truth for "did we already
-           post this hash". files.list missed Chapter 374's first
-           {hash}.txt and the app posted the same bytes again. The
-           message ts is the thread — do not wait on shares. */
-        /* One history + files.list answers every missing hash. */
-        fun catalogHit(
-            hist: Iterable<HistoryMsg>,
-            files: Iterable<NamedFile>,
-            hash: String,
-        ): CatalogHit {
-            val threads = historyTxtThreads(hist, hash).toMutableSet()
-            var png: String? = null
-            for (f in files) {
-                if (png == null && fileMatchesHash(hash, f.name, f.title)) {
-                    png = f.name.ifEmpty { f.title }
-                }
-                if (f.threadTs.isNotEmpty() && fileMatchesTxt(hash, f.name, f.title)) {
-                    threads.add(f.threadTs)
-                }
-            }
-            return CatalogHit(png, threads.toList())
-        }
+        /* The thread of every {hash}.txt in the channel. History is the
+           source of truth for "did we already post this hash":
+           files.list missed Chapter 374's first {hash}.txt and the app
+           posted the same bytes again. The message ts is the thread — do
+           not wait on shares. */
+        fun txtThreads(hist: Iterable<HistoryMsg>, files: Iterable<NamedFile>, hash: String): List<String> =
+            (
+                historyTxtThreads(hist, hash) +
+                    files.filter { fileMatchesTxt(hash, it.name, it.title) }.map { it.threadTs }
+                ).filter { it.isNotEmpty() }.distinct()
 
         fun historyTxtThreads(messages: Iterable<HistoryMsg>, hash: String): List<String> {
             val seen = linkedSetOf<String>()
@@ -377,8 +364,7 @@ class SlackPoster(
         }
 
         /* The files named or titled {hash}.png or {hash}.txt, in
-           catalog order: every file catalogHit or a png match could
-           pick for this hash. */
+           catalog order. */
         fun filesFor(hash: String): List<CatFile> {
             val h = hash.lowercase()
             val at = sortedSetOf<Int>()
@@ -502,15 +488,15 @@ class SlackPoster(
        {hash}.txt. */
     fun findInCatalog(hash: String, catalog: Catalog): Existing {
         val candidates = catalog.filesFor(hash)
-        val hit = catalogHit(catalog.hist, candidates.map { NamedFile(it.name, it.title, it.threadTs) }, hash)
+        val threads = txtThreads(catalog.hist, candidates.map { NamedFile(it.name, it.title, it.threadTs) }, hash)
         var complete = catalog.complete
         candidates.firstOrNull { fileMatchesHash(hash, it.name, it.title) }?.let { listed ->
             val full = withDescription(listed.file) { complete = false }
             download(full)?.let {
-                return Existing(it, hit.threads, fileAlt(full), complete = complete)
+                return Existing(it, threads, fileAlt(full), complete = complete)
             }
         }
-        val found = findInThreads(hash, hit.threads)
+        val found = findInThreads(hash, threads)
         if (found.png == null) catalog.readError?.let { throw ApiException(it) }
         return found.copy(complete = complete && found.complete)
     }

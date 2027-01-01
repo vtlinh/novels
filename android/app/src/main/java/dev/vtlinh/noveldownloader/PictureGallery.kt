@@ -28,10 +28,7 @@ import kotlinx.coroutines.withContext
    still kept, so neighbours are not left empty. The opened row
    is placed with scrollToPositionWithOffset.
 
-   This is an overlay on the activity window — not a Dialog.
-   Dialog is a second window; a second pointer often never reached
-   the picture, so pinch did nothing. Overlay keeps every pointer
-   in the same stream as the rest of the app. */
+   This is an overlay on the activity window, not a Dialog. */
 object PictureGallery {
 
     private var shown: Pair<View, OnBackPressedCallback>? = null

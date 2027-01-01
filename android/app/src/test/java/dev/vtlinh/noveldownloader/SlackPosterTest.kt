@@ -85,12 +85,8 @@ class SlackPosterTest {
             SlackPoster.NamedFile("$a.png", threadTs = "1.1"),
             SlackPoster.NamedFile("$b.txt", threadTs = "2.2"),
         )
-        val hitA = SlackPoster.catalogHit(hist, files, a)
-        val hitB = SlackPoster.catalogHit(hist, files, b)
-        assertEquals("$a.png", hitA.pngName)
-        assertEquals(listOf("1.1"), hitA.threads)
-        assertEquals(null, hitB.pngName)
-        assertEquals(listOf("2.2"), hitB.threads)
+        assertEquals(listOf("1.1"), SlackPoster.txtThreads(hist, files, a))
+        assertEquals(listOf("2.2"), SlackPoster.txtThreads(hist, files, b))
     }
 
     @Test
@@ -266,8 +262,8 @@ class SlackPosterTest {
             SlackPoster.HistoryMsg("1.1", files = listOf(SlackPoster.NamedFile("$hash.txt"))),
         )
         val files = listOf(SlackPoster.NamedFile("$hash.txt", threadTs = "2.2"))
-        assertEquals(listOf("1.1", "2.2"), SlackPoster.catalogHit(hist, files, hash).threads)
-        assertEquals(emptyList<String>(), SlackPoster.catalogHit(emptyList(), emptyList(), hash).threads)
+        assertEquals(listOf("1.1", "2.2"), SlackPoster.txtThreads(hist, files, hash))
+        assertEquals(emptyList<String>(), SlackPoster.txtThreads(emptyList(), emptyList(), hash))
     }
 
     @Test
@@ -315,8 +311,8 @@ class SlackPosterTest {
         val all = files.map { SlackPoster.NamedFile(it.name, it.title, it.threadTs) }
         val some = catalog.filesFor(hash).map { SlackPoster.NamedFile(it.name, it.title, it.threadTs) }
         assertEquals(
-            SlackPoster.catalogHit(emptyList(), all, hash),
-            SlackPoster.catalogHit(emptyList(), some, hash),
+            SlackPoster.txtThreads(emptyList(), all, hash),
+            SlackPoster.txtThreads(emptyList(), some, hash),
         )
     }
 
