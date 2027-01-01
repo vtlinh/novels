@@ -83,6 +83,15 @@ class DownloadEngine(
         fun coverFile(context: Context, slug: String): java.io.File =
             java.io.File(context.filesDir, "covers/$slug.jpg")
 
+        /* The chapters still in flight when a site asks the app to slow down
+           report after that message and replaced it, so the count stood
+           still, for up to an hour, with no reason given: the reason is part
+           of the line for as long as the pause lasts. */
+        internal fun progressLine(
+            done: Int, total: Int, saved: Int, failed: Int, paused: Boolean, rate: String,
+        ) = "$done/$total done ($saved saved, $failed failed)" +
+            if (paused) " · waiting — the site asked to slow down" else rate
+
         internal const val UA =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
     }
@@ -94,18 +103,24 @@ class DownloadEngine(
        asked again, up to SLOW_DOWN_TRIES times — so a site that wants a
        breather gets one, instead of every chapter in flight burning its
        end-of-run retries inside the same refusal. */
-    private fun fetch(url: String): SiteHttp.Answer<String> {
+    private suspend fun fetch(url: String): SiteHttp.Answer<String> {
         val site = Sites.forUrl(url)
         if (site != null && site.chaptersShareAPage && '#' in url) return fetchSection(site, url)
         return if (site == null) SiteHttp.page(client, url) else paced(site) { SiteHttp.page(client, url) }
     }
 
-    private fun <T> paced(site: Site, ask: () -> SiteHttp.Answer<T>): SiteHttp.Answer<T> {
+    private val reach = SiteHttp.Reach()
+
+    /* over every request this engine has made */
+    val reachedNothing get() = reach.nothing
+
+    private suspend fun <T> paced(site: Site, ask: () -> SiteHttp.Answer<T>): SiteHttp.Answer<T> {
         var attempt = 0
         while (true) {
             if (!Pace.await(site) { stopRequested }) return SiteHttp.Answer(null, 0)
             val sentAt = Pace.now()
             val res = try { ask() } finally { Pace.release(site) }
+            reach.note(res.status)
             /* reported even on the last try: every refusal closes the gate */
             noteSlowDown(SiteHttp.report(site, res, sentAt))
             if (!res.slowDown || attempt >= SLOW_DOWN_TRIES) return res
@@ -133,23 +148,24 @@ class DownloadEngine(
        Held softly: a parsed book can run to tens of megabytes, and once
        the run is over nothing needs it — the worst a collected page costs
        is fetching the book once more. */
-    private val heldLock = Any()
+    private val heldLock = Mutex()
     private var heldUrl: String? = null
     private var heldPage: java.lang.ref.SoftReference<org.jsoup.nodes.Document>? = null
     private var heldStatus = 0
 
-    private fun heldPage(url: String): org.jsoup.nodes.Document? = synchronized(heldLock) {
+    /* under heldLock */
+    private suspend fun heldPage(site: Site, url: String): org.jsoup.nodes.Document? {
         if (heldUrl == url) heldPage?.get()?.let { return it }
-        val res = fetch(url)
+        val res = paced(site) { SiteHttp.page(client, url) }
         heldStatus = res.status
         val doc = res.body?.let { Jsoup.parse(it, url) } ?: return null
         heldUrl = url
         heldPage = java.lang.ref.SoftReference(doc)
-        doc
+        return doc
     }
 
-    private fun fetchSection(site: Site, url: String): SiteHttp.Answer<String> = synchronized(heldLock) {
-        val page = heldPage(url.substringBefore('#')) ?: return SiteHttp.Answer(null, heldStatus)
+    private suspend fun fetchSection(site: Site, url: String): SiteHttp.Answer<String> = heldLock.withLock {
+        val page = heldPage(site, url.substringBefore('#')) ?: return SiteHttp.Answer(null, heldStatus)
         val html = site.section(page, url) ?: return SiteHttp.Answer(null, 404)
         SiteHttp.Answer(html, 200)
     }
@@ -469,9 +485,7 @@ class DownloadEngine(
            this one's listing. */
         val name = store.dirNameFor(folderKey, slug)
             ?: store.getTitle(folderKey, slug)
-            ?: Extractor.sanitize(
-                Extractor.stripAuthor(site.title(doc) ?: slug, site.author(doc)),
-            )
+            ?: Extractor.sanitize(site.bareTitle(doc) ?: slug)
         DocumentFile.fromTreeUri(context, treeUri)?.findFile(name)?.takeIf { it.isDirectory }
     } catch (e: Exception) {
         null
@@ -479,9 +493,9 @@ class DownloadEngine(
 
     /* The saved reading spot and read-aloud spot both name their chapter by
        filename, so a rename has to carry them across, and so does removing a
-       duplicate the reader was in. Fed only the moves a pass really made,
-       once it has finished — the marks are a pointer, not a file, and
-       nothing reads them mid-pass.
+       duplicate the reader was in. Fed only moves that really happened: a
+       whole renumbering at once, because its moves chain, and a duplicate as
+       it goes, so a pass cut short has moved the marks it owed.
 
        Every SPELLING of the slug, not just the engine's. The reader keys
        these prefs by whatever slug its screen was opened with, and a novel
@@ -565,9 +579,7 @@ class DownloadEngine(
            Sizes still narrow the field: only the heading differs, so a twin
            is within a few dozen bytes. */
         val known = store.fingerprints(folderKey, slug)
-        fun textOf(f: OnDisk): String? =
-            if (f.name.endsWith(".gz")) Zips.readGz(cr, treeUri, f.docId)
-            else Saf.readText(cr, treeUri, f.docId)
+        fun textOf(f: OnDisk): String? = readChapter(treeUri, f.name, f.docId)
         fun bodyHash(f: OnDisk): String? {
             known[f.base]?.let { if (it.first == f.size) return it.second }
             val text = textOf(f) ?: return null
@@ -653,34 +665,28 @@ class DownloadEngine(
             return ok
         }
 
-        /* duplicate -> the chapter that has its text now, for the saved
-           reading spot: a reader partway through a copy the rename moved
-           aside would otherwise lose their place when the copy goes. */
-        val replacedBy = HashMap<String, String>()
-
         /* `keeper` is the chapter whose text this file duplicates, when there
            is one. Without it there is nothing to hand a translation to and it
            goes with its source — right for a chapter the site has dropped. */
         fun remove(x: OnDisk, keeper: String? = null): Boolean {
             if (keeper != null && !handOver(x, keeper)) return false
-            if (!delete(x.docId)) return false
-            if (keeper != null) replacedBy[x.base] = keeper
-            translatedId?.let { tid ->
-                for (t in Saf.children(cr, treeUri, tid)) {
-                    /* by BASE name: the source and its translation compress
-                       independently, so "Chapter 900.txt.gz" beside a loose
-                       "translated/Chapter 900.txt" matched nothing here and
-                       left the translation orphaned — a file the reader hides,
-                       the sweeps ignore, and the next chapter to take that
-                       name inherits.
+            /* by BASE name: the source and its translation compress
+               independently, so "Chapter 900.txt.gz" beside a loose
+               "translated/Chapter 900.txt" matched nothing here and left the
+               translation orphaned — a file the reader hides, the sweeps
+               ignore, and the next chapter to take that name inherits.
 
-                       Anything handOver moved is already gone from this name,
-                       so this only reaches what it left behind. */
-                    if (!t.isDir && t.name.removeSuffix(".gz") == x.base) {
-                        delete(t.docId)
-                    }
-                }
-            }
+               Anything handOver moved is already gone from this name, so
+               this only reaches what it left behind. Listed before the
+               chapter goes: a folder that fails to list stops this here, with
+               the chapter still there for the next pass. */
+            val leftBehind = translatedId?.let { Saf.children(cr, treeUri, it) }.orEmpty()
+                .filter { !it.isDir && it.name.removeSuffix(".gz") == x.base }
+            if (!delete(x.docId)) return false
+            /* a reader partway through the copy carries on in the chapter that
+               has its text now */
+            if (keeper != null) remapSavedSpot(slug, mapOf(x.base to keeper))
+            for (t in leftBehind) delete(t.docId)
             store.removeChapter(folderKey, slug, x.base)
             return true
         }
@@ -707,8 +713,8 @@ class DownloadEngine(
            chapters the count guard below waves it through: the whole novel
            deleted because one host was briefly down. A page we can't compare
            is unidentified, not removed. */
-        val listedHosts = listedUrls.mapNotNullTo(HashSet()) { hostOf(it) }
-        fun comparable(url: String) = hostOf(url).let { it != null && it in listedHosts }
+        val listedHosts = listedUrls.mapNotNullTo(HashSet()) { WebAddress.host(it) }
+        fun comparable(url: String) = WebAddress.host(url) in listedHosts
         val unlisted = extras.count {
             val u = fileUrl[it.base]; u != null && comparable(u) && u !in listedUrls
         }
@@ -829,13 +835,25 @@ class DownloadEngine(
                 log("  translation of ${x.name} handed to $keeper (same chapter title)")
             }
         }
-        remapSavedSpot(slug, replacedBy)
         if (removed > 0) log("removed $removed duplicate chapter file(s) — same text as a chapter we kept")
         if (dropped > 0) log("removed $dropped chapter file(s) the site no longer lists")
         if (suspect > 0) log("$suspect file(s) the list didn't mention were kept — the list looks wrong, not the files")
         if (kept > 0) log("$kept file(s) left alone — see above for why")
         return kept + suspect
     }
+
+    /* Told apart by name, not by its bytes: a damaged .gz must fail here and
+       be passed over, never be read as if it were the chapter. */
+    private fun readChapter(treeUri: Uri, name: String, docId: String): String? {
+        val cr = context.contentResolver
+        return if (name.endsWith(".gz")) Zips.readGz(cr, treeUri, docId) else Saf.readText(cr, treeUri, docId)
+    }
+
+    /* False when `f` is still there. A provider reports a refusal by
+       RETURNING false; only a missing file throws, and one that was already
+       gone by the time we asked returns false as well. */
+    private fun removed(f: DocumentFile): Boolean =
+        Saf.delete(context.contentResolver, f.uri) || !(try { f.exists() } catch (e: Exception) { true })
 
     /* Is the chapter already at this name the SAME CHAPTER we just fetched?
 
@@ -851,23 +869,16 @@ class DownloadEngine(
        False when nothing is there — then there is no translation to worry
        about either. */
     private fun sameOnDisk(
+        treeUri: Uri,
         look: (String) -> DocumentFile?,
         name: String,
         body: String,
         ambiguousTitle: (String) -> Boolean = { false },
     ): Boolean {
         val want = body.lineSequence().firstOrNull()?.trim() ?: return false
-        val cr = context.contentResolver
         for (n in listOf("$name.gz", name)) {
-            val f = try { look(n) } catch (e: Exception) { null } ?: continue
-            val text = try {
-                /* by name: a damaged .gz must fail here and be passed over,
-                   not be compared as if it were the chapter */
-                cr.openInputStream(f.uri)?.use { ins ->
-                    if (n.endsWith(".gz")) java.util.zip.GZIPInputStream(ins).use { it.readBytes() }
-                    else ins.readBytes()
-                }?.toString(Charsets.UTF_8)
-            } catch (e: Exception) { null } ?: continue
+            val f = look(n) ?: continue
+            val text = readChapter(treeUri, n, DocumentsContract.getDocumentId(f.uri)) ?: continue
             /* an empty stub says nothing — try the other form before giving up */
             val head = text.lineSequence().firstOrNull()?.trim().orEmpty()
             if (head.isEmpty()) continue
@@ -891,7 +902,6 @@ class DownloadEngine(
             val tdir = dir.findFile(Translations.DIR)?.takeIf { it.isDirectory } ?: return
             for (n in listOf(name, "$name.gz")) {
                 val f = try { tdir.findFile(n) } catch (e: Exception) { null } ?: continue
-                val ok = try { f.delete() } catch (e: Exception) { false }
                 /* A refusal is REPORTED, not thrown. This runs after the source
                    has already been overwritten, so a delete that quietly failed
                    leaves the PREVIOUS chapter's English under a name that now
@@ -899,21 +909,12 @@ class DownloadEngine(
                    for good, and never re-bought because the name exists. It
                    cannot be fixed from here; say so, since nothing downstream
                    can detect it. */
-                if (!ok && (try { f.exists() } catch (e: Exception) { true })) {
+                if (!removed(f)) {
                     log("! could not remove the old translation of $n — it may show the previous chapter's text")
                 }
             }
         } catch (e: Exception) {}
     }
-
-    /* the host a recorded page came from, for telling "this listing doesn't
-       have that chapter" apart from "this listing is a different site" */
-    private fun hostOf(url: String): String? =
-        try { java.net.URI(url).host?.lowercase() } catch (e: Exception) { null }
-
-    /* the part that says WHICH chapter, independent of which host served it */
-    private fun pathOf(url: String): String? =
-        try { java.net.URI(url).path?.trimEnd('/')?.lowercase()?.ifEmpty { null } } catch (e: Exception) { null }
 
     /* How chapters were named before the URL map existed: the site's own
        number, plus a suffix for a repeat. Only used to recognise files
@@ -935,11 +936,10 @@ class DownloadEngine(
        registered or created until the file is in hand and has been read,
        so a refused or garbled download leaves the library as it was. Never
        translated: these sites serve books in English. */
-    private fun saveBookFile(
+    private suspend fun saveBookFile(
         site: Site,
         base: String,
         slug: String,
-        author: String?,
         doc: org.jsoup.nodes.Document,
         treeUri: Uri,
         stagedFile: ByteArray?,
@@ -970,8 +970,7 @@ class DownloadEngine(
             status("Error: could not read the book")
             return
         }
-        val title = site.title(doc)?.let { Extractor.stripAuthor(it, author) }
-        val book = ImportedBook.withSiteData(fileBook, title, author, site.description(doc))
+        val book = ImportedBook.withSiteData(fileBook, site.bareTitle(doc), site.author(doc), site.description(doc))
         try {
             BookImport.save(context, treeUri, book, slug, base) { line -> status(line) }
         } catch (e: ImportedBook.CannotRead) {
@@ -988,7 +987,7 @@ class DownloadEngine(
 
     /* The file a FileRequest asks for, whole, up to the size a book may be.
        Null when the site would not answer with one. */
-    private fun fetchBookFile(site: Site, request: FileRequest): ByteArray? {
+    private suspend fun fetchBookFile(site: Site, request: FileRequest): ByteArray? {
         val res = paced(site) { SiteHttp.file(client, request) }
         if (res.body == null && !stopRequested) {
             log(if (res.status == 0) "Network error — ${res.error}" else "The site answered HTTP ${res.status}")
@@ -1001,32 +1000,33 @@ class DownloadEngine(
         SiteCover.save(context, slug, SiteCover.link(doc)) { log("· $slug: $it") }
     }
 
-    /* The listing had a hole in it, so the check refused to act. Distinct
-       from "this URL isn't this novel" — which the caller answers by asking
-       the site's other host — because the right answer here is to stop
-       asking. Another host's listing names its chapters with its own URLs, so
-       every recorded page reads as unlisted against it, and the very deletion
-       this refusal exists to prevent is what happens instead. */
-    class PartialListing : Exception()
+    /* The listing had a hole in it, or the novel's folder would not list, so
+       the check refused to act. Distinct from "this URL isn't this novel" —
+       which the caller answers by asking the site's other host — because the
+       right answer here is to stop asking. Another host's listing names its
+       chapters with its own URLs, so every recorded page reads as unlisted
+       against it, and the very deletion this refusal exists to prevent is
+       what happens instead. */
+    class CannotAct : Exception()
 
     /* Page 1 of the chapter list: the novel page itself, or the page the
        site keeps its list on instead (Site.listingUrl). Null when that page
        would not load — which is a listing with a hole in it, never a novel
        with no chapters. */
-    private fun listingDoc(
+    private suspend fun listingDoc(
         site: Site,
         base: String,
         slug: String,
         novel: org.jsoup.nodes.Document,
     ): org.jsoup.nodes.Document? {
         val url = site.listingUrl(base, slug) ?: return novel
-        if (site.chaptersShareAPage) return heldPage(url)
+        if (site.chaptersShareAPage) return heldLock.withLock { heldPage(site, url) }
         return fetch(url).body?.let { Jsoup.parse(it, url) }
     }
 
-    class SiteStatus(val total: Int, val completed: Boolean, val info: NovelPageInfo) {
-        constructor(site: Site, doc: org.jsoup.nodes.Document, total: Int) :
-            this(total, site.isCompleted(doc), NovelPageInfo.from(site, doc))
+    class SiteStatus(site: Site, doc: org.jsoup.nodes.Document, val total: Int) {
+        val completed = site.isCompleted(doc)
+        val info = NovelPageInfo.from(site, doc)
     }
 
     /* Fetch these listing pages concurrently, at most `width` at a time,
@@ -1075,7 +1075,7 @@ class DownloadEngine(
         if (first.body == null) return@withContext null
         val doc = Jsoup.parse(first.body, base)
         if (expectTitle != null && expectTitle.isNotBlank()) {
-            val pageTitle = Extractor.stripAuthor(site.title(doc) ?: "", site.author(doc))
+            val pageTitle = site.bareTitle(doc).orEmpty()
             if (!Extractor.sameNovelTitle(pageTitle, expectTitle)) {
                 log("! $slug: $base is \"$pageTitle\", not \"$expectTitle\" — not acting on it")
                 return@withContext null
@@ -1087,7 +1087,7 @@ class DownloadEngine(
         saveCover(slug, doc)
         val listDoc = listingDoc(site, base, slug, doc) ?: run {
             log("! $slug: the chapter list would not load — skipping this novel rather than acting on no list")
-            throw PartialListing()
+            throw CannotAct()
         }
         val walk = ListingWalk(site, base, slug, listDoc) {
             fetchListPages(site, base, slug, it, CHECK_WIDTH, honorStop = false)
@@ -1119,11 +1119,11 @@ class DownloadEngine(
            happen with pages missing. */
         if (!walk.complete) {
             log("! $slug: listing page ${walk.missing.first()} would not load — skipping this novel rather than acting on a partial list")
-            throw PartialListing()
+            throw CannotAct()
         }
         if (walk.fellBack) {
             log("! $slug: the site's chapter list wasn't there — not acting on what's left of the page")
-            throw PartialListing()
+            throw CannotAct()
         }
         val siteOrdered = chaptersOf(site, walk.links)
         if (siteOrdered.isEmpty()) return@withContext null
@@ -1143,13 +1143,21 @@ class DownloadEngine(
         val busy = try {
             DownloadService.isBusy(Ownership.normKey(slug))
         } catch (e: Exception) { false }
-        if (dir != null && !busy) {
+        /* Any failure here, mostly a folder that will not list, leaves the
+           novel for the next check:
+           recording this listing over files not yet renamed to it would put
+           them in the wrong order. Thrown on as it was, the failure sent the
+           caller to the novel's other host. */
+        if (dir != null && !busy) try {
             renameToListingOrder(treeUri, dir, store, folderKey, slug, siteOrdered)
             dedupeExtras(
                 treeUri, dir, store, folderKey, slug,
                 siteOrdered.map { it.filename }.toSet(),
                 siteOrdered.map { it.url }.toSet(),
             )
+        } catch (e: Exception) {
+            log("! $slug: could not bring its files into line — ${e.message}")
+            throw CannotAct()
         }
         /* Only from a listing read in full, which everything above has just
            established: a resume point taken from a partial read would name a
@@ -1343,17 +1351,11 @@ class DownloadEngine(
             return@withContext
         }
         val doc = Jsoup.parse(first.body, base)
-        val author = site.author(doc)
-        /* sites often append "- {author}" to the title — folder names and the
-           novels list carry the bare title, the author is stored separately */
-        val title = Extractor.stripAuthor(
-            site.title(doc) ?: slug,
-            author,
-        )
         if (site.servesFiles) {
-            saveBookFile(site, base, slug, author, doc, treeUri, staged?.file)
+            saveBookFile(site, base, slug, doc, treeUri, staged?.file)
             return@withContext
         }
+        val title = site.bareTitle(doc) ?: slug
         val listDoc = listingDoc(site, base, slug, doc)
         if (listDoc == null) {
             log("Could not load the chapter list for $base")
@@ -1641,44 +1643,31 @@ class DownloadEngine(
             val rows = ArrayList<Pair<String, String>>()
             /* One provider query for the whole folder. DocumentFile asks the
                provider again for each file's name, size and type — about
-               20,000 calls for a 7,000-file folder. A listing that fails
-               reads as empty and a nameless entry is skipped, both as
-               DocumentFile reads them. */
+               20,000 calls for a 7,000-file folder. */
             val kids = try {
                 Saf.children(context.contentResolver, treeUri, DocumentsContract.getDocumentId(dir.uri))
-            } catch (e: Exception) { emptyList() }
+            } catch (e: Exception) { log("! ${e.message}"); null }
+            /* A folder that would not list is not an empty one: going on
+               fetched every chapter of the novel again beside the files
+               already there. The next run lists it again. */
+            if (kids == null) {
+                log("Could not read the folder \"$folderName\" — nothing was downloaded")
+                status("Error: could not read the novel's folder — try again")
+                return@withContext
+            }
             for (e in kids) {
-                val n = e.name.ifEmpty { null } ?: continue
-                /* Half-written files are invisible to every other lister by
-                   design; this one indexed them as chapters, so a run killed
-                   mid-write left rows pointing at documents the sweep then
-                   deleted — a count the Library shows and the ownership check
-                   trusts, backed by nothing. */
-                if (Zips.isPartName(n)) continue
-                val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, e.docId).toString()
-                if (Zips.isGzName(n)) {
-                    /* A compressed chapter IS that chapter — index it under
-                       its plain name against the .gz document. Counting it as
-                       present without recording it left the row with no
-                       location, and the translator, which reaches chapters
-                       through the index, then found nothing to translate and
-                       reported the novel already done. Chapters are written
-                       gzipped now, so this was every chapter. */
-                    val base = n.removeSuffix(".gz")
-                    /* An empty .gz is a chapter that never finished writing.
-                       Counting it as present kept it out of every later fetch,
-                       so it stayed broken for good — the loose branch has
-                       always guarded on length; this one didn't. */
-                    if (e.size > 0) {
-                        existing.add(base)
-                        rows.add(base to uri)
-                    }
-                    continue
-                }
-                /* translated/ and scenes/ report a size too (4096 on the
-                   external-storage provider) and became chapter rows, which
-                   pushed the local count past a missing chapter. */
-                if (e.size > 0 && !e.isDir) { existing.add(n); rows.add(n to uri) }
+                /* Chapters only: a half-written file, a folder (which reports
+                   a size too) or any other file counted as one more
+                   chapter, and pushed the count past a missing one. An empty
+                   file is a chapter that never finished writing; counted as
+                   present, it was never fetched again. */
+                if (e.isDir || e.size <= 0 || !ChapterName.isStored(e.name)) continue
+                /* A compressed chapter IS that chapter: indexed under its
+                   plain name against the .gz document, or the translator,
+                   which reaches chapters through the index, finds nothing. */
+                val name = e.name.removeSuffix(".gz")
+                existing.add(name)
+                rows.add(name to DocumentsContract.buildDocumentUriUsingTree(treeUri, e.docId).toString())
             }
             store.addAll(folderKey, slug, rows)
         }
@@ -1726,13 +1715,9 @@ class DownloadEngine(
                files holding their neighbours' text with nothing in the app
                able to notice; calling every mismatch stale re-downloaded whole
                novels on a host blip. */
-            if (hostOf(owner) != hostOf(ch.url)) {
-                if (pathOf(owner) != null && pathOf(owner) == pathOf(ch.url)) {
-                    try { store.linkUrl(folderKey, slug, name, ch.url) } catch (e: Exception) {}
-                    return true
-                }
-                stale.add(name)
-                return false
+            if (WebAddress.sameElsewhere(owner, ch.url)) {
+                try { store.linkUrl(folderKey, slug, name, ch.url) } catch (e: Exception) {}
+                return true
             }
             stale.add(name)
             return false
@@ -1799,7 +1784,8 @@ class DownloadEngine(
             if (stopRequested) {
                 status("Stopping… (${inFlight.get()} left)")
             } else {
-                status("${done.get()}/$total done (${saved.get()} saved, ${failed.size} failed)${liveRate()}")
+                val paused = Pace.heldFor(site) > 0
+                status(progressLine(done.get(), total, saved.get(), failed.size, paused, liveRate()))
             }
         }
 
@@ -1859,9 +1845,9 @@ class DownloadEngine(
                                    fires exactly nowhere on the one path that
                                    overwrites blindly. */
                                 val sameText = replacing &&
-                                    sameOnDisk(look, ch.filename, body) { it in dupTitles }
+                                    sameOnDisk(treeUri, look, ch.filename, body) { it in dupTitles }
                                 val uri = writeFile(
-                                    dir, ch.filename, body, compressOn,
+                                    treeUri, dir, ch.filename, body, compressOn,
                                     replace = replacing, look = look,
                                 )
                                 /* The translation under that name belongs to
@@ -1895,6 +1881,8 @@ class DownloadEngine(
                                 }
                             }
                             }
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             outcome = -1   // parse/write error, not a throttle signal
                             failed.add(ch)
@@ -1917,8 +1905,7 @@ class DownloadEngine(
 
         fun discardNamed(name: String) {
             try {
-                look(name)?.let { f -> try { f.delete() } catch (e: Exception) {} }
-                look("$name.gz")?.let { f -> try { f.delete() } catch (e: Exception) {} }
+                for (n in listOf(name, "$name.gz")) look(n)?.let { removed(it) }
             } catch (e: Exception) {}
             dropTranslation(dir, name)
             try { store.removeChapter(folderKey, slug, name) } catch (e: Exception) {}
@@ -2097,6 +2084,7 @@ class DownloadEngine(
        back to a plain write if the provider won't take the .gz, and that
        pass still catches anything left loose. */
     private fun writeFile(
+        treeUri: Uri,
         dir: DocumentFile,
         name: String,
         text: String,
@@ -2111,21 +2099,14 @@ class DownloadEngine(
            just fetched. Clear the old document first when we know one is
            there. (Only then: findFile is a query per call, and the normal
            path never collides.) */
-        /* A provider reports a refusal by RETURNING false; only a missing
-           file throws. Ignoring the result meant going on to create a name
-           that is still taken — which is the very thing this block exists
-           to prevent, and it left "Chapter 5 (1).txt" behind: invisible to
+        /* Ignoring a refusal meant going on to create a name that is still
+           taken — which is the very thing this block exists to prevent, and
+           it left "Chapter 5 (1).txt" behind: invisible to
            the reader, and deleted by the next sweep as surplus. Stop
            instead; the chapter stays as it was and the next run retries. */
         fun clear(n: String) {
             val f = find(n) ?: return
-            val ok = try { f.delete() } catch (e: Exception) { false }
-            if (ok) return
-            /* delete() also returns false for a file that was already gone
-               by the time we asked, so confirm before giving up */
-            if (try { f.exists() } catch (e: Exception) { true }) {
-                throw RuntimeException("could not replace $n")
-            }
+            if (!removed(f)) throw RuntimeException("could not replace $n")
         }
         if (replace) {
             clear(name)
@@ -2152,12 +2133,8 @@ class DownloadEngine(
                that would delete a perfectly good chapter — the very thing this
                narrowing exists to prevent. */
             val squatterEmpty = !replace && listOf(name, "$name.gz").any { n ->
-                val f = find(n)
-                if (f == null || !f.isFile) return@any false
-                val bytes = try {
-                    context.contentResolver.openInputStream(f.uri)?.use { it.readBytes() }
-                } catch (e: Exception) { null }
-                bytes != null && bytes.isEmpty()
+                val f = find(n)?.takeIf { it.isFile } ?: return@any false
+                Saf.readBytes(context.contentResolver, treeUri, DocumentsContract.getDocumentId(f.uri))?.isEmpty() == true
             }
             if (squatterEmpty) {
                 try { clear(name); clear("$name.gz") } catch (e: Exception) {}
@@ -2165,11 +2142,6 @@ class DownloadEngine(
                     ?.let { return it.toString() }
             }
         }
-        val done = try {
-            Zips.writeText(context.contentResolver, dir.uri, name, text, compress = false)
-        } catch (e: java.io.IOException) {
-            throw RuntimeException(e.message)
-        }
-        return done.toString()
+        return Zips.writeText(context.contentResolver, dir.uri, name, text, compress = false).toString()
     }
 }

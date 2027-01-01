@@ -2,9 +2,9 @@ package dev.vtlinh.noveldownloader.sites
 
 import dev.vtlinh.noveldownloader.Site
 import dev.vtlinh.noveldownloader.SiteHelp
+import dev.vtlinh.noveldownloader.WebAddress
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.net.URI
 
 /* read-novel.com — English, paginated as ?p=N.
 
@@ -31,14 +31,9 @@ object Readnovel : Site {
 
     override val blurb = "Asian web novels translated into English"
 
-    private val urlRe = Regex("^https://read-novel\\.com/", RegexOption.IGNORE_CASE)
-
-    override fun matches(url: String) = urlRe.containsMatchIn(url.trim())
-
     override fun normalize(url: String): Pair<String, String> {
-        val u = URI(url.trim())
-        val slug = u.path.orEmpty().trimStart('/').substringBefore('/').removeSuffix(".html")
-        return Pair("https://${u.host}/$slug.html", slug)
+        val slug = WebAddress.path(url).trimStart('/').substringBefore('/').removeSuffix(".html")
+        return Pair("https://${WebAddress.site(url)}/$slug.html", slug)
     }
 
     override fun listPageUrl(base: String, slug: String, page: Int) = "$base?p=$page"
@@ -75,8 +70,7 @@ object Readnovel : Site {
        which is a fine answer — the caller falls back to the chapter's
        position in the listing, which is the site's own answer. */
     override fun chapterNumFromUrl(url: String): Int? {
-        val seg = url.substringBefore('?').trimEnd('/')
-            .substringAfterLast('/').removeSuffix(".html")
+        val seg = WebAddress.lastSegment(url).removeSuffix(".html")
         val rest = restRe
             .find(seg)?.groupValues?.get(1) ?: seg
         return chapterNumRe

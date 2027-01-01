@@ -16,9 +16,8 @@ class DownloadAskTest {
         assertNull(novelUrl("https://example.com/tu-tien/"))
     }
 
-    /* java.net.URI throws on this one; a shared link like it used to be
-       downloaded as typed, which fails the same way later */
+    /* java.net.URI throws on this one; a browser does not */
     @Test
-    fun `an address that cannot be read names none`() =
-        assertNull(novelUrl("https://truyenfull.today/tu|tien/"))
+    fun `an address holding an odd character still names its novel`() =
+        assertEquals("https://truyenfull.today/tu|tien/", novelUrl("https://truyenfull.today/tu|tien/chuong-3/"))
 }

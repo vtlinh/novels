@@ -366,4 +366,16 @@ class SpeechEditsTest {
         assertEquals(listOf("g"), rows.rows.map { it.second.id })
         assertEquals(1, rows.shown)
     }
+
+    @Test
+    fun `a dollar or a backslash in a plain rule is said as it is written`() {
+        for (wholeWord in listOf(false, true)) {
+            val rule = SpeechEdit("u1", "", 0, wholeWord, "bucks", "US$ \\ 1", enabled = true, isDefault = false)
+            for (r in listOf(rule, SpeechEdits.parse(SpeechEdits.export(listOf(rule))).single())) {
+                assertEquals(
+                    "ten US$ \\ 1", SpeechText.apply(listOf(r.compiled()!!), "ten Bucks", sayNumbers = false),
+                )
+            }
+        }
+    }
 }

@@ -88,14 +88,8 @@ object Zips {
 
     /* returns the new document's Uri, so a caller writing a chapter straight
        to disk can index it without listing the folder again */
-    fun writeGzDoc(cr: ContentResolver, parentDocUri: Uri, name: String, text: String): Uri? {
-        /* The document has to exist before it can be written, so every failure
-           after this line leaves one behind. Left there, an empty or truncated
-           .gz is worse than no file at all: the index counts it as the chapter
-           (it has a length, and no page is recorded against it), so the chapter
-           is never fetched again and reads blank for good. Clear it up. */
-        return writeGzUnder(cr, parentDocUri, name) { it.write(text.toByteArray(Charsets.UTF_8)) }
-    }
+    fun writeGzDoc(cr: ContentResolver, parentDocUri: Uri, name: String, text: String): Uri? =
+        writeGzUnder(cr, parentDocUri, name) { it.write(text.toByteArray(Charsets.UTF_8)) }
 
     /* Saves `text` as `name`, or as "`name`.gz" when `compress` is on and the
        compressed file can be written. Half a file never carries the name;

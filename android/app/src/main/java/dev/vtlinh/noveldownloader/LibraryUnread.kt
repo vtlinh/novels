@@ -26,7 +26,7 @@ object LibraryUnread {
     fun pastHalfway(ttsPos: String?, siteTotal: Int, onDisk: Int): Boolean {
         val total = totalOf(siteTotal, onDisk)
         if (total <= 0) return false
-        val n = startingChapter(ttsPos) ?: return false
+        val n = chapters(ttsPos)?.first ?: return false
         return n.toLong() * 2 > total
     }
 
@@ -48,32 +48,19 @@ object LibraryUnread {
         val addedAt = maxOf(lastDownloadAt, chaptersAddedAt)
         if (addedAt <= 0L || readAt <= 0L || addedAt <= readAt) return false
         if (!pastHalfway(ttsPos, siteTotal, onDisk)) return false
-        val total = totalOf(siteTotal, onDisk)
-        val end = endingChapter(ttsPos) ?: return false
-        return end < total
+        val end = chapters(ttsPos)?.last ?: return false
+        return end < totalOf(siteTotal, onDisk)
     }
 
     private fun totalOf(siteTotal: Int, onDisk: Int): Int =
         if (siteTotal > 0) siteTotal else onDisk
 
-    private fun markerName(ttsPos: String?): String? =
-        ReadingSpot.parse(ttsPos)?.first?.trim()?.takeIf { it.isNotEmpty() }
-
-    private fun startingChapter(ttsPos: String?): Int? {
-        val name = markerName(ttsPos) ?: return null
-        return Scenes.chapterNumber(name)
-    }
-
-    /* A merged file "Chapter 70-71.txt" ends at 71. Being in that file
-       is being on chapter 71 for the "already on the last chapter" test. */
-    private fun endingChapter(ttsPos: String?): Int? {
-        val name = markerName(ttsPos) ?: return null
-        val m = ChapterName.RE.find(name.removeSuffix(".gz"))
-        if (m != null) {
-            val start = m.groupValues[1].toIntOrNull()
-            val end = m.groupValues.getOrNull(2)?.toIntOrNull()
-            if (start != null) return if (end != null && end > start) end else start
-        }
-        return Scenes.chapterNumber(name)
+    /* The chapters in the marked file: "Chapter 70-71.txt" starts at 70 and
+       ends at 71. Null when nothing was read, or not a chapter. */
+    private fun chapters(ttsPos: String?): IntRange? {
+        val name = ReadingSpot.parse(ttsPos)?.first ?: return null
+        val (from, to) = ChapterName.RE.find(name)?.destructured ?: return null
+        val start = from.toIntOrNull() ?: return null
+        return start..maxOf(start, to.toIntOrNull() ?: start)
     }
 }

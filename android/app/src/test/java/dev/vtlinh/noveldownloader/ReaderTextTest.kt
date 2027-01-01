@@ -54,6 +54,14 @@ class ReaderTextTest {
         assertEquals("Hello.", body.substring(s.first, s.second).trim())
     }
 
+    @Test
+    fun `a sentence ends after whichever mark closes its speech`() {
+        for (said in listOf("'Go away.'", "’Go away.’", "\"Go away.\"", "[Go away.]", "「Go away.」")) {
+            assertEquals(said, sentence("$said Ren left at once."))
+        }
+        assertEquals("'Go away.' he said.", sentence("'Go away.' he said. Ren left."))
+    }
+
     /* THE DEFECT. The highlight stopped at "Mt." and "Tai!" was the next
        sentence. The period is the abbreviation, and the name is Mount Tai. */
     @Test
@@ -313,5 +321,19 @@ class ReaderTextTest {
     fun `a tap on spaced dots starts at their sentence`() {
         val body = "Go. Wait . . . then go."
         assertEquals(4, ReaderText.sentStartOf(body, body.lastIndexOf(". then")))
+    }
+
+    @Test
+    fun `a page without full stops is read in pieces the voice accepts`() {
+        val body = "word ".repeat(2_000).trim()
+        var at = 0
+        var said = ""
+        while (true) {
+            val (from, to) = ReaderText.nextSentence(body, at) ?: break
+            assertTrue(to - from in 1..2_000)
+            said += body.substring(at, to)
+            at = to
+        }
+        assertEquals(body, said)
     }
 }

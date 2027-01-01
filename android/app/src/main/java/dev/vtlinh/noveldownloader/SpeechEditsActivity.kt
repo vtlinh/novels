@@ -98,40 +98,50 @@ class SpeechEditsActivity : AppCompatActivity() {
         /* the file format has no way to say which novel a rule is for */
         val global = userList.filter { it.novel == null }
         try {
-            contentResolver.openOutputStream(uri)?.use {
-                it.write(SpeechEdits.export(global).toByteArray())
-            }
-            Toast.makeText(this, "Exported ${global.size} edits", Toast.LENGTH_SHORT).show()
+            /* "t": written over a longer file, the old one's last rules would
+               stay behind it and come back with the next import */
+            val out = contentResolver.openOutputStream(uri, "wt") ?: error("the file can't be opened")
+            out.use { it.write(SpeechEdits.export(global).toByteArray()) }
+            toast("Exported ${global.size} edits")
         } catch (e: Exception) {
-            Toast.makeText(this, "Export failed: ${e.message}", Toast.LENGTH_LONG).show()
+            toast("Export failed: ${e.message}", long = true)
         }
+    }
+
+    private fun toast(message: String, long: Boolean = false) =
+        Toast.makeText(this, message, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+
+    private fun confirm(title: String, message: String, action: String, then: () -> Unit) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(message)
+            .setPositiveButton(action) { _, _ -> then() }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun confirmImport(uri: Uri) {
         val text = try {
             contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
         } catch (e: Exception) {
-            Toast.makeText(this, "Couldn't read file: ${e.message}", Toast.LENGTH_LONG).show()
+            toast("Couldn't read file: ${e.message}", long = true)
             return
         }
         val parsed = SpeechEdits.parse(text)
         if (parsed.isEmpty()) {
-            Toast.makeText(this, "No rules found in that file", Toast.LENGTH_LONG).show()
+            toast("No rules found in that file", long = true)
             return
         }
         val kept = userList.filter { it.novel != null }
-        AlertDialog.Builder(this)
-            .setTitle("Import speech edits")
-            .setMessage("Replace your ${userList.size - kept.size} user edit(s) with ${parsed.size} imported edit(s)?")
-            .setPositiveButton("Replace") { _, _ ->
-                userList = (parsed + kept).toMutableList()
-                SpeechEdits.saveUser(this, userList)
-                selected = sortedSetOf()
-                switchTab(0)
-                Toast.makeText(this, "Imported ${parsed.size} edits", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        confirm(
+            "Import speech edits",
+            "Replace your ${userList.size - kept.size} user edit(s) with ${parsed.size} imported edit(s)?",
+            "Replace",
+        ) {
+            userList = (parsed + kept).toMutableList()
+            SpeechEdits.saveUser(this, userList)
+            selected = sortedSetOf()
+            switchTab(0)
+            toast("Imported ${parsed.size} edits")
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -497,19 +507,14 @@ class SpeechEditsActivity : AppCompatActivity() {
         val list = currentList()
         val ids = selected.mapNotNull { list.getOrNull(it)?.id }.filter { it in ovrIds }
         if (ids.isEmpty()) {
-            Toast.makeText(this, "Select modified default edit(s) to restore", Toast.LENGTH_SHORT).show()
+            toast("Select modified default edit(s) to restore")
             return
         }
         val what = if (ids.size == 1) "this edit" else "these ${ids.size} edits"
-        AlertDialog.Builder(this)
-            .setTitle("Restore default")
-            .setMessage("Restore $what back to the built-in default?")
-            .setPositiveButton("Restore") { _, _ ->
-                ids.forEach { SpeechEdits.clearOverride(this, it) }
-                refresh()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        confirm("Restore default", "Restore $what back to the built-in default?", "Restore") {
+            ids.forEach { SpeechEdits.clearOverride(this, it) }
+            refresh()
+        }
     }
 
     /* single-step nudge — one selected row at a time (the bulk move is the
@@ -517,12 +522,10 @@ class SpeechEditsActivity : AppCompatActivity() {
     private fun moveSelected(delta: Int) {
         if (tab != 0) return
         if (selected.size != 1) {
-            Toast.makeText(
-                this,
+            toast(
                 if (selected.isEmpty()) "Long-press an edit to select it first"
                 else "Long-press ↑/↓ to move all selected to the top/bottom",
-                Toast.LENGTH_SHORT,
-            ).show()
+            )
             return
         }
         val from = selected.first()
@@ -540,18 +543,13 @@ class SpeechEditsActivity : AppCompatActivity() {
        their relative order */
     private fun confirmMoveToEdge(top: Boolean) {
         if (tab != 0 || selected.isEmpty()) {
-            Toast.makeText(this, "Long-press an edit to select it first", Toast.LENGTH_SHORT).show()
+            toast("Long-press an edit to select it first")
             return
         }
         val n = selected.size
         val where = if (top) "top" else "bottom"
         val what = if (n == 1) "this edit" else "these $n edits"
-        AlertDialog.Builder(this)
-            .setTitle("Move to $where")
-            .setMessage("Move $what to the $where of the list?")
-            .setPositiveButton("Move") { _, _ -> moveSelectedToEdge(top) }
-            .setNegativeButton("Cancel", null)
-            .show()
+        confirm("Move to $where", "Move $what to the $where of the list?", "Move") { moveSelectedToEdge(top) }
     }
 
     private fun moveSelectedToEdge(top: Boolean) {
@@ -589,6 +587,13 @@ class SpeechEditsActivity : AppCompatActivity() {
         } else {
             userList.add(edit)
         }
+        SpeechEdits.saveUser(this, userList)
+    }
+
+    private fun replaceUser(edit: SpeechEdit) {
+        val idx = userList.indexOfFirst { it.id == edit.id }
+        if (idx < 0) return
+        userList[idx] = edit.copy(enabled = userList[idx].enabled)
         SpeechEdits.saveUser(this, userList)
     }
 
@@ -685,7 +690,7 @@ class SpeechEditsActivity : AppCompatActivity() {
         form.addView(label("Test"))
         val SAMPLE = "There is a tinge of annoyance on Azure Dragon's face."
         val ttsPara = appPrefs
-            .getString("lastTtsPara", null)?.takeIf { it.isNotBlank() }
+            .getString(ReadingSpot.LAST_SPOKEN_PARA, null)?.takeIf { it.isNotBlank() }
         val applyAll = optionBox("Apply all active edits", top = 0, bottom = 4)
         form.addView(applyAll)
         val testInput = field(ttsPara ?: SAMPLE, "text to test against")
@@ -795,13 +800,7 @@ class SpeechEditsActivity : AppCompatActivity() {
                     when {
                         existing == null ->
                             addUser(edit.copy(id = SpeechEdits.newId(), novel = novelSlug), top)
-                        existing.novel != null -> {
-                            val idx = userList.indexOfFirst { it.id == existing.id }
-                            if (idx >= 0) {
-                                userList[idx] = edit.copy(enabled = userList[idx].enabled, novel = novelSlug)
-                            }
-                            SpeechEdits.saveUser(ctx, userList)
-                        }
+                        existing.novel != null -> replaceUser(edit.copy(novel = novelSlug))
                         else -> SpeechEdits.saveNovelEdit(
                             ctx, novelSlug, edit.copy(id = existing.id, enabled = novelVersion?.enabled ?: true),
                         )
@@ -829,9 +828,7 @@ class SpeechEditsActivity : AppCompatActivity() {
                 } else if (existing == null) {
                     addUser(edit.copy(id = SpeechEdits.newId()), top)
                 } else {
-                    val idx = userList.indexOfFirst { it.id == existing.id }
-                    if (idx >= 0) userList[idx] = edit.copy(enabled = userList[idx].enabled)
-                    SpeechEdits.saveUser(ctx, userList)
+                    replaceUser(edit)
                 }
                 done()
             }

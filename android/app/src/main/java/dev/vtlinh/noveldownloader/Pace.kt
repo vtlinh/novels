@@ -1,5 +1,6 @@
 package dev.vtlinh.noveldownloader
 
+import kotlinx.coroutines.delay
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
@@ -84,14 +85,17 @@ object Pace {
 
     fun release(site: Site) = release(site.name, site.requestGapMs)
 
-    /* Blocks until this site may be asked; false if `stop` turned true
-       first. True means a slot is taken: `release` it once answered. */
-    fun await(site: Site, stop: () -> Boolean): Boolean {
+    /* Waits until this site may be asked; false if `stop` turned true
+       first. True means a slot is taken: `release` it once answered.
+       Suspends rather than sleeps: a pause can last an hour, and every
+       chapter waiting one out on a thread of its own left none for the rest
+       of the app. */
+    suspend fun await(site: Site, stop: () -> Boolean): Boolean {
         while (true) {
             if (stop()) return false
             val wait = claim(site.name, site.requestGapMs)
             if (wait == 0L) return true
-            Thread.sleep(minOf(wait, 250L))
+            delay(minOf(wait, 250L))
         }
     }
 

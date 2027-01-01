@@ -65,7 +65,7 @@ object Resume {
     ): Boolean {
         if (point == null || point.page < 1 || point.url.isEmpty()) return false
         if (point.before < 0 || point.before >= recordedSize) return false
-        if (recordedSize <= 0 || total != recordedSize) return false
+        if (total != recordedSize) return false
         if (onDisk < total) return false
         return !complete
     }
