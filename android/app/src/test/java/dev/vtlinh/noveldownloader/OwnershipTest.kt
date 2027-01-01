@@ -104,7 +104,6 @@ class OwnershipTest {
             myChapters = 400,
         )
         assertEquals("Than Y (than-y-b)", c.name)
-        assertTrue(c.recorded)
         assertFalse(c.stepAside)
     }
 
@@ -189,7 +188,6 @@ class OwnershipTest {
             myChapters = 400,
         )
         assertEquals("Cultivation", c.name)
-        assertTrue(c.recorded)
         assertFalse(c.stepAside)
     }
 

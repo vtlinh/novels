@@ -2,9 +2,9 @@ package dev.vtlinh.noveldownloader.sites
 
 import dev.vtlinh.noveldownloader.Site
 import dev.vtlinh.noveldownloader.SiteHelp
+import dev.vtlinh.noveldownloader.WebAddress
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.net.URI
 
 /* vivutruyen2.net — Vietnamese, a short-story catalogue on WordPress.
 
@@ -50,23 +50,14 @@ object Vivutruyen2 : Site {
     /* "Chương 5" first, "Chương 1" last, on every captured page */
     override val listDescending = true
 
-    private val urlRe = Regex("^https://(www\\.)?vivutruyen2\\.net(/|$)", RegexOption.IGNORE_CASE)
-
-    override fun matches(url: String) = urlRe.containsMatchIn(url.trim())
-
     /* "/<slug>/" — the first path segment names the novel, the same shape as
        truyenfull. A chapter url resolves to its novel by dropping its own
        segment. */
     override fun normalize(url: String): Pair<String, String> {
-        val u = URI(url.trim())
-        val slug = u.path.orEmpty().trimStart('/').substringBefore('/')
+        val slug = WebAddress.path(url).trimStart('/').substringBefore('/')
         if (slug.isEmpty()) return Pair("", "")
-        return Pair("https://${u.host}/$slug/", slug)
+        return Pair("https://${WebAddress.host(url)}/$slug/", slug)
     }
-
-    /* WordPress's paged shape. Never fetched — maxPage is always 1 — but the
-       engine still asks what page 2 would be called. */
-    override fun listPageUrl(base: String, slug: String, page: Int) = "${base}page/$page/"
 
     /* Strict, for the whole-document fallback only: the segment after the
        novel's own must carry "chuong-N" as a dash-separated word. Anchoring
@@ -78,11 +69,8 @@ object Vivutruyen2 : Site {
     private val chapSeg = Regex("(^|-)chuong-\\d+(-|$)")
 
     override fun isChapterPath(path: String, slug: String): Boolean {
-        val marker = "/$slug/"
-        val i = path.indexOf(marker)
-        if (i < 0) return false
-        val seg = path.substring(i + marker.length).trimStart('/').substringBefore('/')
-        return chapSeg.containsMatchIn(seg)
+        val rest = SiteHelp.under(path, slug) ?: return false
+        return chapSeg.containsMatchIn(rest.trimStart('/').substringBefore('/'))
     }
 
     /* Loose, for links inside the site's own list: being there is the
@@ -91,12 +79,8 @@ object Vivutruyen2 : Site {
        would make that chapter invisible and shift every position after it.
        Only the listing's own /page/N/ links (WordPress pagination, unused
        here but cheap to refuse) and the novel's own url are kept out. */
-    override fun isChapterInList(path: String, slug: String): Boolean {
-        val marker = "/$slug/"
-        val i = path.indexOf(marker)
-        return i >= 0 && path.length > i + marker.length &&
-            !pageRe.containsMatchIn(path)
-    }
+    override fun isChapterInList(path: String, slug: String) =
+        SiteHelp.under(path, slug) != null && !pageRe.containsMatchIn(path)
 
     private val pageRe = Regex("/page/\\d+")
     private val chuongNumRe = Regex("(^|-)chuong-(\\d+)")
@@ -108,13 +92,8 @@ object Vivutruyen2 : Site {
        on a novel whose slug carries the word ("/tieng-chuong-thu-11/").
        "/<slug>/full/" answers null, and the caller falls back to the link
        text ("Chương 1") and the chapter's position, both of which are right. */
-    override fun chapterNumFromUrl(url: String): Int? {
-        val path = try { URI(url.trim()).path.orEmpty() } catch (e: Exception) { url }
-        val seg = path.trimEnd('/').substringAfterLast('/')
-        return chuongNumRe.find(seg)?.groupValues?.get(2)?.toIntOrNull()
-    }
-
-    override fun maxPage(doc: Document, slug: String) = 1
+    override fun chapterNumFromUrl(url: String): Int? =
+        chuongNumRe.find(WebAddress.lastSegment(url))?.groupValues?.get(2)?.toIntOrNull()
 
     /* ul.info-truyen: <li><b>Trạng Thái:</b> Hoàn thành</li>. The other two
        values the corpus holds are "Đang ra" and "Tạm ngưng", neither of

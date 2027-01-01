@@ -2,9 +2,9 @@ package dev.vtlinh.noveldownloader.sites
 
 import dev.vtlinh.noveldownloader.Site
 import dev.vtlinh.noveldownloader.SiteHelp
+import dev.vtlinh.noveldownloader.WebAddress
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.net.URI
 
 /* truyenfullmoi.com — Vietnamese, paginated as /<slug>.<id>/trang-N/.
 
@@ -33,10 +33,6 @@ object Truyenfullmoi : Site {
 
     override val blurb = "Vietnamese web novels"
 
-    private val urlRe = Regex("^https://(www\\.)?truyenfullmoi\\.com(/|$)", RegexOption.IGNORE_CASE)
-
-    override fun matches(url: String) = urlRe.containsMatchIn(url.trim())
-
     /* "<slug>.<id>" — the only path segment that names a novel here */
     private val novelSeg = Regex("^([a-z0-9-]+)\\.(\\d+)$", RegexOption.IGNORE_CASE)
 
@@ -48,10 +44,9 @@ object Truyenfullmoi : Site {
        reads the home page as a chapter list and finds nothing; empty is the
        answer the browser screen already understands as "not a novel page". */
     override fun normalize(url: String): Pair<String, String> {
-        val u = URI(url.trim())
-        val first = u.path.orEmpty().trimStart('/').substringBefore('/')
+        val first = WebAddress.path(url).trimStart('/').substringBefore('/')
         val m = novelSeg.find(first) ?: return Pair("", "")
-        return Pair("https://${u.host}/$first/", m.groupValues[1])
+        return Pair("https://${WebAddress.host(url)}/$first/", m.groupValues[1])
     }
 
     override fun listPageUrl(base: String, slug: String, page: Int) = "${base}trang-$page/"

@@ -61,4 +61,16 @@ internal object SiteHttp {
         if (answer.body != null) Pace.served(site)
         return if (answer.slowDown) Pace.throttled(site, answer.retryAfter, sentAt) else 0
     }
+
+    /* Whether requests are getting through at all. A refusal is an answer:
+       only when every one went without any is the phone offline, or as good as. */
+    class Reach {
+        @Volatile private var answered = false
+        @Volatile private var silent = false
+        val nothing get() = silent && !answered
+
+        fun note(status: Int) {
+            if (status == 0) silent = true else answered = true
+        }
+    }
 }
