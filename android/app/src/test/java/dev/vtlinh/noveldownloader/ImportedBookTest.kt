@@ -180,6 +180,30 @@ class ImportedBookTest {
         assertTrue(BookBytes.isPictureAt(picture, 0))
     }
 
+    /* A newer Kindle file holds every page whole, title and all, and its
+       styles behind the last one. */
+    @Test
+    fun `a kindle book made by Calibre holds the story and nothing else`() {
+        val book = ImportedBook.read("gate.azw3", madeBook("calibre.azw3"))
+        assertEquals(listOf("The Gate", "Ada Lovelace"), listOf(book.title, book.author))
+        assertEquals(listOf("Chapter 1", "Chapter 2"), book.chapters.map { it.title })
+        assertFalse(book.chapters.any { it.text.contains("The Gate") })
+        assertTrue(book.chapters[0].text.endsWith("Strength 10\nSpeed 12"))
+        /* Calibre ends the book with its own list of the chapters */
+        assertTrue(book.chapters[1].text.endsWith("Then it stopped.\nTable of Contents\nChapter 1\nChapter 2"))
+    }
+
+    /* A book file wraps its lines where it likes. Each line kept is one the
+       reader shows and reads aloud as a paragraph of its own. */
+    @Test
+    fun `a paragraph wrapped in the file is one line`() {
+        val epub = javaClass.getResourceAsStream("/pages/bdebooks/the-blue-castle-by-l-m-montgomery.epub")!!.readBytes()
+        val first = ImportedBook.read("x.epub", epub).chapters.first { it.title == "CHAPTER I" }.text.lines()
+        assertTrue(first[2], first[2].startsWith("If it had not rained on a certain May morning Valancy Stirling’s whole life"))
+        val verse = epub(listOf("c1.html" to html("<h1>1</h1><p>$PROSE</p><pre>Go, little book,\nand wish to all</pre>")), emptyMap())
+        assertTrue(ImportedBook.read("x.epub", verse).chapters.single().text.endsWith("Go, little book,\nand wish to all"))
+    }
+
     private fun madeBook(name: String) = javaClass.getResourceAsStream("/books/$name")!!.readBytes()
 
     /* Many files list every picture of the book on every page. */

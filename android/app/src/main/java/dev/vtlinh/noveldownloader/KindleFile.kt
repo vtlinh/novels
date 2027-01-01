@@ -47,6 +47,8 @@ internal class KindleFile private constructor(private val bytes: ByteArray, priv
         val thumbnail: Int,
         /* the record describing the newer copy of the book, or -1 */
         val kf8: Int,
+        /* in a newer copy, how many records on its list of parts is, or -1 */
+        val parts: Int,
     )
 
     fun header(index: Int): Header? {
@@ -73,6 +75,7 @@ internal class KindleFile private constructor(private val bytes: ByteArray, priv
             cover = number(201),
             thumbnail = number(202),
             kf8 = number(121),
+            parts = if (length >= 184 && rec.size >= 196 && u32(rec, 36) == 8) u32(rec, 192) else -1,
         )
     }
 
@@ -111,8 +114,16 @@ internal class KindleFile private constructor(private val bytes: ByteArray, priv
             out.write(if (header.compression == PALMDOC) unpack(chunk) else chunk)
         }
         val all = out.toByteArray()
-        val length = if (header.textLength in 1 until all.size) header.textLength else all.size
-        return decode(all.copyOf(length), header.encoding)
+        val length = listOf(header.textLength, bookEnd(index, header)).filter { it > 0 }.minOrNull() ?: all.size
+        return decode(all.copyOf(minOf(length, all.size)), header.encoding)
+    }
+
+    /* A newer copy's text is several parts run together: the book, and then
+       its styles and drawings, which are not for reading. Where the first
+       one ends, or 0 when there is no list of them. */
+    private fun bookEnd(index: Int, header: Header): Int {
+        val list = if (header.parts > 0) record(index + header.parts) else null
+        return if (list != null && list.size >= 20 && hasAt(list, 0, "FDST")) u32(list, 16) else 0
     }
 
     /* The records from the first picture on, one entry each and null for one

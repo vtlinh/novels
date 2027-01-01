@@ -436,14 +436,17 @@ object ImportedBook {
         /* `at` is told of each element before it is read, so it can cut
            there. Answering false leaves out what the element holds. */
         fun read(node: Node, at: (Element) -> Boolean = { true }) {
-            if (node is TextNode) appendText(buf, node.wholeText)
+            if (node is TextNode) appendText(buf, node)
             if (node !is Element || !at(node)) return
             if (isPicture(node)) {
                 take(node)?.let { images.add(it) }
                 return
             }
-            val newLine = node.normalName().let { it == "br" || it in BLOCK }
+            val name = node.normalName()
+            val newLine = name == "br" || name in BLOCK
             if (newLine) newline(buf)
+            /* a row of a table is one line */
+            if (name == "td" || name == "th") buf.append(' ')
             for (c in node.childNodes()) read(c, at)
             if (newLine) newline(buf)
         }
@@ -465,7 +468,9 @@ object ImportedBook {
     /* What is never the book's text. A drawing's own words go, but many
        books wrap a full-page picture in one, and that picture stays. */
     private fun dropUnread(body: Element) {
-        body.select("script, style").remove()
+        /* a Kindle book is every page of it run together, each one's title
+           left in the middle */
+        body.select("script, style, title").remove()
         for (svg in body.select("svg")) {
             for (picture in svg.select("image")) svg.before(picture)
             svg.remove()
@@ -649,26 +654,26 @@ object ImportedBook {
 
     private val BLOCK = setOf(
         "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote",
-        "tr", "section", "article", "pre", "figcaption",
+        "tr", "section", "article", "pre", "figcaption", "center", "header",
+        "footer", "aside", "address", "caption", "dt", "dd",
     )
 
     private fun newline(buf: StringBuilder) {
         if (buf.isNotEmpty() && !buf.endsWith("\n")) buf.append('\n')
     }
 
-    private fun appendText(buf: StringBuilder, raw: String) {
-        val t = raw.replace('\u00A0', ' ').replace(TAB_CR_FF_RUN, " ")
-        if (t.isEmpty()) return
-        if (t.isBlank()) {
-            if (buf.isNotEmpty() && !buf.endsWith("\n") && !buf.endsWith(" ")) buf.append(' ')
-            return
-        }
-        buf.append(t.replace(SPACE_RUN, " "))
+    /* A line here is a paragraph to the reader, and read aloud it ends the
+       sentence. Where the file itself wraps its lines means nothing, except
+       in a passage laid out by hand. */
+    private fun appendText(buf: StringBuilder, node: TextNode) {
+        val laidOut = (node.parent() as? Element)?.closest("pre") != null
+        val t = if (laidOut) node.wholeText else node.text()
+        if (t == " " && (buf.isEmpty() || buf.endsWith("\n") || buf.endsWith(" "))) return
+        buf.append(t)
     }
 
     private fun cleanText(s: String): String =
-        s.replace('\u0000', ' ')
-            .replace(HSPACE_RUN, " ")
+        s.replace(HSPACE_RUN, " ")
             .replace(SPACED_NEWLINE, "\n")
             .replace(NEWLINE_RUN, "\n\n")
             .trim()
@@ -827,9 +832,7 @@ object ImportedBook {
     )
     private val CJK_CHAPTER = Regex("^第\\s*[0-9０-９]+\\s*[章回].{0,40}$")
 
-    private val TAB_CR_FF_RUN = Regex("[\\t\\r\\f]+")
-    private val SPACE_RUN = Regex(" {2,}")
-    private val HSPACE_RUN = Regex("[\\t\\u000B\\f\\r ]+")
+    private val HSPACE_RUN = Regex("[\\u0000\\t\\u000B\\f\\r \\u00A0]+")
     private val SPACED_NEWLINE = Regex(" *\\n *")
     private val NEWLINE_RUN = Regex("\\n{3,}")
 
