@@ -18,7 +18,8 @@ import java.util.zip.GZIPOutputStream
 
    A copy goes to the Worker the updates come from, where it is deleted after
    two weeks, so a failed update can be looked into without the phone. It
-   holds these lines and a random id, nothing about the library. */
+   holds these lines and a random id. The one line about the library is the
+   totals OldFormats counts, which Linh agreed to. */
 object UpdateLog {
 
     private const val FILE = "update-log.txt"
