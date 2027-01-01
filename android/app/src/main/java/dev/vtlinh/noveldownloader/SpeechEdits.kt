@@ -26,6 +26,11 @@ data class SpeechEdit(
 ) {
     fun appliesTo(slug: String?) = novel == null || novel == slug
 
+    /* What the regex engine is given to put in. Only a regex rule can mean
+       "$1" by a "$"; in any other rule it is a character to say, and left as
+       it is the engine refuses the whole rule. */
+    val replacement: String get() = if (type == 2) replace else Regex.escapeReplacement(replace)
+
     /* compiled (regex, replacement) or null if the pattern doesn't compile.
        "Match whole words" on a regex used to be saved and exported, then
        ignored here, so `(\d+) s` still rewrote the "s" inside "seconds".
@@ -38,7 +43,7 @@ data class SpeechEdit(
             else -> pattern
         }
         val opts = if (type == 0) setOf(RegexOption.IGNORE_CASE) else emptySet()
-        Regex(p, opts) to replace
+        Regex(p, opts) to replacement
     } catch (e: Exception) {
         null
     }
@@ -403,6 +408,7 @@ object SpeechEdits {
         for (e in list) {
             var regex = e.type == 2
             var pat = e.pattern
+            var replace = e.replace
             if (e.wholeWord) {
                 /* the text the rule itself matches by, or the copy that is
                    read back matches something else */
@@ -414,6 +420,7 @@ object SpeechEdits {
                    form that actually appears in the text. Carry the
                    insensitivity in the pattern itself, where it survives. */
                 if (e.type == 0) pat = "(?i)$pat"
+                replace = e.replacement
                 regex = true
             }
             val prefix = when {
@@ -421,7 +428,7 @@ object SpeechEdits {
                 e.type == 1 -> "^"
                 else -> ""
             }
-            sb.append(prefix).append(quote(pat)).append(' ').append(quote(e.replace))
+            sb.append(prefix).append(quote(pat)).append(' ').append(quote(replace))
             if (!e.enabled) sb.append(" ").append(DISABLED)
             sb.append('\n')
         }
