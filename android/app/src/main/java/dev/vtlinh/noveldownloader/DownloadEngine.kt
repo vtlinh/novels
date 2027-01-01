@@ -83,6 +83,15 @@ class DownloadEngine(
         fun coverFile(context: Context, slug: String): java.io.File =
             java.io.File(context.filesDir, "covers/$slug.jpg")
 
+        /* The chapters still in flight when a site asks the app to slow down
+           report after that message and replaced it, so the count stood
+           still, for up to an hour, with no reason given: the reason is part
+           of the line for as long as the pause lasts. */
+        internal fun progressLine(
+            done: Int, total: Int, saved: Int, failed: Int, paused: Boolean, rate: String,
+        ) = "$done/$total done ($saved saved, $failed failed)" +
+            if (paused) " · waiting — the site asked to slow down" else rate
+
         internal const val UA =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
     }
@@ -1787,7 +1796,8 @@ class DownloadEngine(
             if (stopRequested) {
                 status("Stopping… (${inFlight.get()} left)")
             } else {
-                status("${done.get()}/$total done (${saved.get()} saved, ${failed.size} failed)${liveRate()}")
+                val paused = Pace.heldFor(site) > 0
+                status(progressLine(done.get(), total, saved.get(), failed.size, paused, liveRate()))
             }
         }
 
