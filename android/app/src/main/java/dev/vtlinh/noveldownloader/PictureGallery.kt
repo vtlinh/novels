@@ -28,10 +28,7 @@ import kotlinx.coroutines.withContext
    still kept, so neighbours are not left empty. The opened row
    is placed with scrollToPositionWithOffset.
 
-   This is an overlay on the activity window — not a Dialog.
-   Dialog is a second window; a second pointer often never reached
-   the picture, so pinch did nothing. Overlay keeps every pointer
-   in the same stream as the rest of the app. */
+   This is an overlay on the activity window, not a Dialog. */
 object PictureGallery {
 
     private var shown: Pair<View, OnBackPressedCallback>? = null
@@ -41,6 +38,10 @@ object PictureGallery {
        a full-screen picture is 4 to 6 MB with no large heap. */
     fun cacheBytes(maxMemory: Long): Int =
         (maxMemory / 8).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+
+    /* One picture in the list. Not its chapter: an illustrated book has
+       several to a chapter, and each showed the chapter's first. */
+    fun key(chapter: String, ord: Int) = "$chapter/$ord"
 
     private fun close() {
         val cur = shown ?: return
@@ -67,11 +68,7 @@ object PictureGallery {
         val host = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
         if (activity.isFinishing || activity.isDestroyed) return
         close()
-        val dp: (Int) -> Int = activity::dp
-        val edge = maxOf(
-            activity.resources.displayMetrics.widthPixels,
-            activity.resources.displayMetrics.heightPixels,
-        )
+        fun dp(n: Int) = activity.dp(n)
         val overlay = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(activity.getColor(R.color.bg))
@@ -142,7 +139,7 @@ object PictureGallery {
                 0,
                 1f,
             )
-            adapter = GalleryAdapter(activity, items, edge, dp, boxW, slotH, phH)
+            adapter = GalleryAdapter(activity, items, boxW, slotH, phH)
         }
         overlay.addView(bar)
         overlay.addView(list)
@@ -168,14 +165,12 @@ object PictureGallery {
         val caption: TextView,
         row: LinearLayout,
     ) : RecyclerView.ViewHolder(row) {
-        var chapter: String = ""
+        var key: String = ""
     }
 
     private class GalleryAdapter(
         private val activity: AppCompatActivity,
         private val items: List<Pair<ChapterImages.Saved, Bitmap?>>,
-        private val edge: Int,
-        private val dp: (Int) -> Int,
         private val boxW: Int,
         private val slotH: Int,
         private val phH: Int,
@@ -193,7 +188,7 @@ object PictureGallery {
             val row = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(0, dp(16), 0, 0)
+                setPadding(0, activity.dp(16), 0, 0)
                 layoutParams = RecyclerView.LayoutParams(
                     RecyclerView.LayoutParams.MATCH_PARENT,
                     RecyclerView.LayoutParams.WRAP_CONTENT,
@@ -213,7 +208,7 @@ object PictureGallery {
                 setTextColor(activity.getColor(R.color.fg))
                 gravity = Gravity.CENTER
                 setLineSpacing(0f, 1.25f)
-                setPadding(0, dp(8), 0, 0)
+                setPadding(0, activity.dp(8), 0, 0)
             }
             row.addView(img)
             row.addView(caption)
@@ -223,10 +218,11 @@ object PictureGallery {
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val (item, preview) = items[position]
             val title = ChapterImages.galleryCaption(item)
-            holder.chapter = item.chapter
+            val key = key(item.chapter, item.ord)
+            holder.key = key
             holder.caption.text = title
             holder.img.contentDescription = title
-            thumbs.get(item.chapter)?.let {
+            thumbs.get(key)?.let {
                 show(holder.img, it)
                 return
             }
@@ -241,25 +237,22 @@ object PictureGallery {
                 holder.img.setImageBitmap(null)
                 holder.img.setBackgroundColor(activity.getColor(R.color.card))
             }
-            val chapter = item.chapter
             activity.lifecycleScope.launch {
-                val bmp = thumbs.get(chapter) ?: withContext(Dispatchers.IO) {
-                    ChapterImages.thumb(activity, item.uri, edge)
-                }
-                if (bmp != null) thumbs.put(chapter, bmp)
-                if (bmp != null && KeepVisible.stillThisRow(holder.chapter, chapter)) {
-                    show(holder.img, bmp)
-                }
+                val bmp = thumbs.get(key) ?: withContext(Dispatchers.IO) {
+                    ChapterImages.fullScreen(activity, item.uri)
+                } ?: return@launch
+                thumbs.put(key, bmp)
+                if (KeepVisible.stillThisRow(holder.key, key)) show(holder.img, bmp)
             }
         }
 
         override fun onViewAttachedToWindow(holder: Holder) {
-            val bmp = thumbs.get(holder.chapter) ?: return
+            val bmp = thumbs.get(holder.key) ?: return
             show(holder.img, bmp)
         }
 
         override fun onViewRecycled(holder: Holder) {
-            holder.chapter = ""
+            holder.key = ""
             holder.img.setImageBitmap(null)
         }
 
