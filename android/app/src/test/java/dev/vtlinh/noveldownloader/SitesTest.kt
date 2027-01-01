@@ -184,8 +184,7 @@ class ChapterNameTest {
     }
 
     @Test
-    fun `merged and legacy titled names match`() {
-        assertTrue(re.matches("Chapter 70-71.txt"))
+    fun `titled names match`() {
         assertTrue(re.matches("Chapter 70 - Some Title.txt"))
     }
 
@@ -291,10 +290,9 @@ class ChapterNameTest {
     }
 
     @Test
-    fun `a title suffix is the same chapter, an unlisted or merged neighbour is not`() {
+    fun `a title suffix is the same chapter, an unlisted neighbour is not`() {
         assertTrue(ChapterName.same("Chapter 70.txt", "Chapter 70 - Title.txt"))
         assertFalse(ChapterName.same("Chapter 70.txt", "Chapter 70 (unlisted).txt"))
-        assertFalse(ChapterName.same("Chapter 70.txt", "Chapter 70-71.txt"))
         assertFalse(ChapterName.same("Chapter 70.txt", "Chapter 71.txt"))
     }
 

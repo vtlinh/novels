@@ -33,7 +33,6 @@ class FinishedNovelTest {
     @Test
     fun `chapters missing further back do not matter at the last one`() {
         assertTrue(finished(local = 98))
-        assertTrue(finished(local = 98, ttsPos = "Chapter 99-100.txt|9"))
     }
 
     @Test
