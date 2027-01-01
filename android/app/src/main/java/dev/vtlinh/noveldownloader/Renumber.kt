@@ -287,9 +287,8 @@ object Listing {
 object Ownership {
 
     /* `name` is the folder to use. `stepAside` means we could not have it and
-       took a disambiguated one; `recorded` means we went back to the folder
-       we are on record as using rather than the name the title computes to. */
-    data class Choice(val name: String, val stepAside: Boolean, val recorded: Boolean)
+       took a disambiguated one. */
+    data class Choice(val name: String, val stepAside: Boolean)
 
     /* Is `wanted` this novel's own folder?
 
@@ -424,14 +423,14 @@ object Ownership {
         wantedOccupied: () -> Boolean,
     ): Choice {
         if (ours(slug, wanted, owner, recordedDir, myChapters, indexKnowsOthers)) {
-            return Choice(wanted, stepAside = false, recorded = false)
+            return Choice(wanted, stepAside = false)
         }
         /* We own a folder under a different name — a suffix from a past
            collision, or the Vietnamese name a novel downloaded before
            translation was switched on keeps for good. Keep using it rather
            than recomputing our way back into somebody else's. */
         if (recordedDir != null && recordedDirOnDisk()) {
-            return Choice(recordedDir, stepAside = false, recorded = true)
+            return Choice(recordedDir, stepAside = false)
         }
         /* Claimed by US, and the directory we are on record as using is not
            there any more. The claim is then the best evidence left, so take
@@ -441,15 +440,15 @@ object Ownership {
            has just been reversed — so the case has to be caught here instead
            of falling through to the step-aside below.) */
         if (sameSlug(owner, slug)) {
-            return Choice(wanted, stepAside = false, recorded = false)
+            return Choice(wanted, stepAside = false)
         }
         /* Claimed, or unclaimed but already full: either way somebody else's
            work. The first of two colliding novels to run must not be able to
            claim, and then be evicted from, the folder it lives in. */
         if (owner != null || wantedOccupied()) {
-            return Choice(alt, stepAside = true, recorded = false)
+            return Choice(alt, stepAside = true)
         }
-        return Choice(wanted, stepAside = false, recorded = false)
+        return Choice(wanted, stepAside = false)
     }
 }
 
@@ -481,8 +480,8 @@ object Renumber {
         cached.filterValues { it.isNotEmpty() }.keys
 
     /* One entry in the site's listing: the page it came from, and the name
-       its POSITION gives it. `want` is null for an entry with no usable name. */
-    data class Slot(val url: String, val want: String?)
+       its POSITION gives it. */
+    data class Slot(val url: String, val want: String)
 
     /* from -> to moves, plus the pages to record for files that were matched
        by guesswork rather than by a recorded page. `linkNow` is the files
@@ -555,11 +554,11 @@ object Renumber {
            guess there; the slot simply goes unmatched, which costs nothing —
            an unclaimed file still counts as present, so nothing is
            re-downloaded and nothing is deleted. */
-        val positionNames = inSiteOrder.mapNotNullTo(HashSet()) { it.want }
+        val positionNames = inSiteOrder.mapTo(HashSet()) { it.want }
         val claimedUrl = HashMap<String, String>()
         val linkNow = ArrayList<Pair<String, String>>()
         for (ch in inSiteOrder.asReversed()) {
-            val want = ch.want ?: continue
+            val want = ch.want
             val have = byUrl[ch.url]
                 ?: legacy[ch.url]?.takeIf {
                     it in onRecord && it !in spokenFor && (it == want || it !in positionNames)

@@ -1028,9 +1028,9 @@ class DownloadEngine(
         return fetch(url).body?.let { Jsoup.parse(it, url) }
     }
 
-    class SiteStatus(val total: Int, val completed: Boolean, val info: NovelPageInfo) {
-        constructor(site: Site, doc: org.jsoup.nodes.Document, total: Int) :
-            this(total, site.isCompleted(doc), NovelPageInfo.from(site, doc))
+    class SiteStatus(site: Site, doc: org.jsoup.nodes.Document, val total: Int) {
+        val completed = site.isCompleted(doc)
+        val info = NovelPageInfo.from(site, doc)
     }
 
     /* Fetch these listing pages concurrently, at most `width` at a time,
