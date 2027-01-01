@@ -236,7 +236,6 @@ class ReaderActivity : AppCompatActivity() {
                the TTS position doesn't belong to, and the restore then found
                no saved spot and stayed at the top. */
             if (!speaking) saveLastChapter(cur.idx)
-            bindPictureButton()
         }
         /* Scroll position is deliberately NOT tracked: the only position worth
            returning to is where TTS stopped (saveTtsPos). Scrolling around a
@@ -567,7 +566,7 @@ class ReaderActivity : AppCompatActivity() {
         list.adapter = readerAdapter
         list.itemAnimator = null
         pictureBtn = findViewById(R.id.pictureBtn)
-        pictureBtn.setOnClickListener { showChapterPicture(auto = false) }
+        pictureBtn.setOnClickListener { openPictures(currentChapterFile()) }
         if (!asDocument()) pictureBtn.visibility = android.view.View.VISIBLE
         lastAutoPictureChapter = savedInstanceState?.getString(STATE_AUTO_PICTURE)
         titleBar.text = novelTitle
@@ -666,10 +665,8 @@ class ReaderActivity : AppCompatActivity() {
                     pic.isFocusable = ChapterImagePreview.listButtonTakesFocus()
                     pic.isFocusableInTouchMode = ChapterImagePreview.listButtonTakesFocus()
                     pic.setOnClickListener {
-                        if (name == null) return@setOnClickListener
                         drawer.closeDrawer(GravityCompat.END)
-                        val slug = slug ?: return@setOnClickListener
-                        openChapterPictureList(dirName, slug, name)
+                        openPictures(name)
                     }
                     /* Same as the novel page: a pictured row still
                        opens from a tap on the name. */
@@ -923,7 +920,6 @@ class ReaderActivity : AppCompatActivity() {
         chaptersBtn.contentDescription = "Edit"
         chaptersBtn.setOnClickListener { editDocument() }
         findViewById<android.widget.ImageView>(R.id.speechEditsBtn).visibility = android.view.View.GONE
-        pictureBtn.visibility = android.view.View.GONE
         val menuBtn = findViewById<android.widget.ImageView>(R.id.settingsBtn)
         menuBtn.setImageResource(R.drawable.ic_more)
         menuBtn.contentDescription = "More"
@@ -2351,34 +2347,21 @@ class ReaderActivity : AppCompatActivity() {
         gen.setTextColor(getColor(if (on) R.color.accent else R.color.muted))
     }
 
-    private fun requestChapterImage(gen: TextView, card: android.view.View) =
-        chapterImageCall(gen, card) { dir, slug, chapter ->
-            ChapterImages.request(this, folder, dir, slug, chapter)
-        }
-
-    private fun pollChapterImage(gen: TextView, card: android.view.View) =
-        chapterImageCall(gen, card) { dir, slug, chapter ->
-            ChapterImages.poll(this, folder, dir, slug, chapter)
-        }
-
-    /* Ask about this chapter's picture off the main thread — `call` is the
-       request or the poll — and show it if it has landed. */
-    private fun chapterImageCall(
-        gen: TextView,
-        card: android.view.View,
-        call: (dir: String, slug: String, chapter: String) -> Result<Boolean>,
-    ) {
+    /* Request or poll for the picture of the chapter the button was shown for,
+       off the main thread, and show it if it has landed. Not the chapter on
+       screen by now: reading aloud turns pages behind the settings. */
+    private fun askForPicture(gen: TextView, card: android.view.View, chapter: String, poll: Boolean) {
         val dir = dir
         val slug = slug
-        val chapter = currentChapterFile()
-        if (dir.isNullOrEmpty() || slug.isNullOrEmpty() || chapter == null) return
+        if (dir.isNullOrEmpty() || slug.isNullOrEmpty()) return
         setGenerateEnabled(gen, false)
         lifecycleScope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 ReadPictures.asked(this@ReaderActivity, slug, chapter)
-                call(dir, slug, chapter)
+                if (poll) ChapterImages.poll(this@ReaderActivity, folder, dir, slug, chapter)
+                else ChapterImages.request(this@ReaderActivity, folder, dir, slug, chapter)
             }
-            if (outcome.getOrNull() == true && !asDocument()) showArrivedPicture()
+            if (outcome.getOrNull() == true) showArrivedPicture()
             bindImageAction(gen, card)
         }
     }
@@ -2388,10 +2371,7 @@ class ReaderActivity : AppCompatActivity() {
        the speech and lost the place: reload at the current spot, and
        while speaking leave the page alone. */
     private fun showArrivedPicture() {
-        if (speaking) {
-            bindPictureButton()
-            return
-        }
+        if (speaking || asDocument()) return
         val pos = currentPosition() ?: return
         openAt(pos.first, pos.second, autoPicture = true)
     }
@@ -2408,10 +2388,8 @@ class ReaderActivity : AppCompatActivity() {
         card.visibility = android.view.View.VISIBLE
         val poll = action == ChapterImages.ImageAction.POLL
         gen.text = if (poll) "Poll image" else "Generate image"
-        setGenerateEnabled(gen, true)
-        gen.setOnClickListener {
-            if (poll) pollChapterImage(gen, card) else requestChapterImage(gen, card)
-        }
+        setGenerateEnabled(gen, chapter.isNotEmpty())
+        gen.setOnClickListener { askForPicture(gen, card, chapter, poll) }
     }
 
     /* ---- full-page reading settings: Reading tab, plus the novel's own
@@ -2807,58 +2785,33 @@ class ReaderActivity : AppCompatActivity() {
     private fun currentLoadedChapter(): LoadedChapter? =
         loadedChapters.firstOrNull { it.idx == currentChapterIdx }
 
-    private fun bindPictureButton() {
-        val show = !asDocument() && ChapterImagePreview.shouldShowReaderButton()
-        pictureBtn.visibility = if (show) android.view.View.VISIBLE else android.view.View.GONE
-    }
-
-    /* Toolbar button: the picture for this chapter, or the closest
-       later chapter that has one (past the last picture, the closest
-       earlier one), in a vertical list. Auto-open
-       still only shows the picture that belongs to this chapter. */
-    private fun showChapterPicture(auto: Boolean) {
-        if (asDocument()) return
+    /* The picture that belongs to the chapter just opened, once. */
+    private fun autoShowPicture() {
         val dir = dir ?: return
         val slug = slug ?: return
-        val chapter = currentChapterFile() ?: return
-        if (auto) {
-            if (currentLoadedChapter()?.hasImage != true) return
-            lifecycleScope.launch {
-                val uri = withContext(Dispatchers.IO) {
-                    ChapterImages.chapterUri(this@ReaderActivity, folder, dir, chapter, slug)
-                } ?: return@launch
-                if (isFinishing || isDestroyed) return@launch
-                val alt = ChapterImages.linkedAlt(this@ReaderActivity, folder, slug, chapter)
-                val one = ChapterImages.savedOf(chapter, uri, alt)
-                ChapterImagePreview.show(this@ReaderActivity, one, null, auto = true)
-            }
-            return
-        }
-        openChapterPictureList(dir, slug, chapter)
-    }
-
-    private fun maybeAutoShowPicture() {
         val chapter = currentChapterFile() ?: return
         val hasImage = currentLoadedChapter()?.hasImage == true
-        val already = lastAutoPictureChapter == chapter
-        if (!ChapterImagePreview.shouldAutoOpen(hasImage, true, already)) return
+        if (!ChapterImagePreview.shouldAutoOpen(hasImage, true, lastAutoPictureChapter == chapter)) return
         lastAutoPictureChapter = chapter
-        showChapterPicture(auto = true)
+        lifecycleScope.launch {
+            val uri = withContext(Dispatchers.IO) {
+                ChapterImages.chapterUri(this@ReaderActivity, folder, dir, chapter, slug)
+            } ?: return@launch
+            if (isFinishing || isDestroyed) return@launch
+            val alt = ChapterImages.linkedAlt(this@ReaderActivity, folder, slug, chapter)
+            val one = ChapterImages.savedOf(chapter, uri, alt)
+            ChapterImagePreview.show(this@ReaderActivity, one, null, auto = true)
+        }
     }
 
-    /* A confirmed single tap on the picture — not a double-tap, which
-       still starts reading from there. Opens the same full-screen
-       gallery the chapter-list grid uses, so pinch and swipe have a
-       surface to work on. */
-    private fun openChapterPictureAt(row: Int) {
+    /* The novel's pictures, in the full-screen gallery the chapter list uses,
+       starting at this chapter's or the closest later one (past the last, the
+       closest earlier). From the toolbar button, a drawer row, or a single tap
+       on a picture in the text; a double tap still starts reading there. */
+    private fun openPictures(chapter: String?) {
         val dir = dir ?: return
         val slug = slug ?: return
-        val lc = loadedChapters.getOrNull(row) ?: return
-        val chapter = chapters?.ordered?.getOrNull(lc.idx) ?: return
-        openChapterPictureList(dir, slug, chapter)
-    }
-
-    private fun openChapterPictureList(dir: String, slug: String, chapter: String) {
+        if (chapter == null) return
         lifecycleScope.launch {
             val items = withContext(Dispatchers.IO) {
                 ChapterImages.listSavedForGallery(this@ReaderActivity, folder, dir, slug)
@@ -2962,8 +2915,7 @@ class ReaderActivity : AppCompatActivity() {
         placeAt(place, fifth = targetPara > 0) {
             setTextFocusable(true)
             updateHeader()
-            bindPictureButton()
-            if (autoPicture) maybeAutoShowPicture()
+            if (autoPicture) autoShowPicture()
             list.post { loadReady = true }
             if (play && resumeAt != null) playButtonAction()
         }
@@ -3126,8 +3078,7 @@ class ReaderActivity : AppCompatActivity() {
                        the first loaded chapter rather than on it. */
                     prependArmed = false
                     updateHeader()
-                    bindPictureButton()
-                    if (autoPicture) maybeAutoShowPicture()
+                    if (autoPicture) autoShowPicture()
                     if (pendingSpeakAfterOpen) {
                         pendingSpeakAfterOpen = false
                         /* TTS extends its own runway from here (speakNext) */
@@ -3679,7 +3630,7 @@ class ReaderActivity : AppCompatActivity() {
                         val off = textOffsetAt(holder.text, e) ?: return false
                         val body = loadedChapters.getOrNull(pos)?.body ?: return false
                         if (!ChapterImages.imageAt(body, off)) return false
-                        openChapterPictureAt(pos)
+                        openPictures(chapterNameAt(ReaderPlace(pos, off)))
                         return true
                     }
                 },
