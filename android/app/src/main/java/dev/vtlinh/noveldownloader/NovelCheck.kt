@@ -282,44 +282,46 @@ object NovelCheck {
         val started = AtomicInteger(0)
         val fetch = java.util.Collections.synchronizedList(ArrayList<String>())
         withContext(Dispatchers.IO) {
-            OldFormats.countingAfter(context, store, folder) { coroutineScope {
-                val sem = Semaphore(3)
-                for (row in ordered) {
-                    launch {
-                        sem.withPermit {
-                            /* The busy test at snapshot time is not enough:
-                               this sweep runs three wide for minutes, and
-                               a download started after it began gets its
-                               files renamed and deduped out from under the
-                               write. Ask again when this novel's turn
-                               actually comes. */
-                            val res = if (DownloadService.isBusy(Ownership.normKey(row.rec.slug))) null
-                            else one(engine, store, folder, row.rec, row.display, row.local)
-                            if (res != null && res.missing > 0) {
-                                if (wantsDownload(context, store, folder, row)) {
-                                    fetch.add(res.url)
-                                    if (startDownload(context, res.url)) {
-                                        started.incrementAndGet()
+            OldFormats.countingAfter(context, store, folder) {
+                coroutineScope {
+                    val sem = Semaphore(3)
+                    for (row in ordered) {
+                        launch {
+                            sem.withPermit {
+                                /* The busy test at snapshot time is not enough:
+                                   this sweep runs three wide for minutes, and
+                                   a download started after it began gets its
+                                   files renamed and deduped out from under the
+                                   write. Ask again when this novel's turn
+                                   actually comes. */
+                                val res = if (DownloadService.isBusy(Ownership.normKey(row.rec.slug))) null
+                                else one(engine, store, folder, row.rec, row.display, row.local)
+                                if (res != null && res.missing > 0) {
+                                    if (wantsDownload(context, store, folder, row)) {
+                                        fetch.add(res.url)
+                                        if (startDownload(context, res.url)) {
+                                            started.incrementAndGet()
+                                            DownloadService.appendLog(
+                                                "↓ ${row.display}: downloading ${res.missing} missing chapter(s)",
+                                            )
+                                        }
+                                    } else {
+                                        /* said, not silent: the Library shows the
+                                           gap, and Logs is where the reader looks
+                                           for why nothing fetched it */
                                         DownloadService.appendLog(
-                                            "↓ ${row.display}: downloading ${res.missing} missing chapter(s)",
+                                            "${row.display}: ${res.missing} chapter(s) missing — turn on" +
+                                                " auto-download for it or in Settings," +
+                                                " or use Download in the Library",
                                         )
                                     }
-                                } else {
-                                    /* said, not silent: the Library shows the
-                                       gap, and Logs is where the reader looks
-                                       for why nothing fetched it */
-                                    DownloadService.appendLog(
-                                        "${row.display}: ${res.missing} chapter(s) missing — turn on" +
-                                            " auto-download for it or in Settings," +
-                                            " or use Download in the Library",
-                                    )
                                 }
+                                onProgress(done.incrementAndGet(), targets.size)
                             }
-                            onProgress(done.incrementAndGet(), targets.size)
                         }
                     }
                 }
-            } }
+            }
         }
         return SweepResult(targets.size, engine.reachedNothing, fetch.toList(), started.get())
     }

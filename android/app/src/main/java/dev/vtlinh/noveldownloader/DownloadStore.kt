@@ -410,7 +410,8 @@ class DownloadStore private constructor(context: Context) :
     }
 
     /* For OldFormats: chapters with no page on record. Those with no file
-       either are rows that only keep a picture or a request. */
+       either are rows that only keep a picture or a request. A range is one
+       file an older build named after two chapters. */
     fun withoutPage(folder: String): List<Pair<String, Int>> {
         val blank = "COALESCE(url,'')=''"
         val saved = "$blank AND COALESCE(uri,'')<>''"
@@ -420,7 +421,7 @@ class DownloadStore private constructor(context: Context) :
         return listOf(
             "noPage" to each(blank).sum(),
             "noPageSaved" to onDisk.sum(),
-            "noPageNovels" to onDisk.count { it > 0 },
+            "noPageSavedNovels" to onDisk.count { it > 0 },
             "rangeNames" to each("filename GLOB 'Chapter [0-9]*-[0-9]*.txt'").sum(),
         )
     }
