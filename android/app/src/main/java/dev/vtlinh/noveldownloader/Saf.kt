@@ -1,8 +1,6 @@
 package dev.vtlinh.noveldownloader
 
 import android.content.ContentResolver
-import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import java.io.IOException
@@ -71,16 +69,6 @@ object Saf {
     fun hasGrant(cr: ContentResolver, tree: String): Boolean = try {
         cr.persistedUriPermissions.any { it.isReadPermission && it.uri.toString() == tree }
     } catch (e: Exception) { true }
-
-    /* Take the folder the user just picked: keep the grant across restarts
-       and make it the app's download folder. */
-    fun adoptTree(ctx: Context, uri: Uri) {
-        ctx.contentResolver.takePersistableUriPermission(
-            uri,
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-        )
-        ctx.appPrefs.libraryFolder = uri.toString()
-    }
 
     /* One document, by id — not a children listing of its parent. */
     fun exists(cr: ContentResolver, treeUri: Uri, docId: String): Boolean = try {

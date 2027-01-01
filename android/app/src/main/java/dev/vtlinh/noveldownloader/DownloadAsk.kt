@@ -1,9 +1,7 @@
 package dev.vtlinh.noveldownloader
 
-import android.net.Uri
 import android.widget.EditText
 import android.widget.TextView
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 
@@ -20,19 +18,22 @@ class DownloadAsk(private val activity: AppCompatActivity, private val start: (u
        instance, where a field would be gone: the folder saved, and the
        download never started. */
     private val pickFolder =
-        activity.registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
-            val waiting = prefs.getString(WAITING_KEY, null)
-            prefs.edit().remove(WAITING_KEY).apply()
-            if (uri != null) {
-                Saf.adoptTree(activity, uri)
-                waiting?.let { ask(it) }
-            }
+        FolderPick(activity) { picked ->
+            if (picked) goOn() else prefs.edit().remove(WAITING_KEY).apply()
         }
+
+    /* The download that was waiting for a folder, now that there is one. */
+    fun goOn() {
+        if (prefs.libraryFolder == null) return
+        val waiting = prefs.getString(WAITING_KEY, null) ?: return
+        prefs.edit().remove(WAITING_KEY).apply()
+        ask(waiting)
+    }
 
     fun ask(url: String) {
         if (prefs.libraryFolder == null) {
             prefs.edit().putString(WAITING_KEY, url).apply()
-            pickFolder.launch(null)
+            pickFolder.launch()
             return
         }
         val slugKey = Sites.slugKey(url)
@@ -69,7 +70,7 @@ class DownloadAsk(private val activity: AppCompatActivity, private val start: (u
             .show()
     }
 
-    private companion object {
+    internal companion object {
         const val WAITING_KEY = "pendingDownloadUrl"
     }
 }

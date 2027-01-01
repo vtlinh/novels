@@ -28,7 +28,7 @@ class DownloadService : Service() {
         private const val CHANNEL = "downloads"
         private const val NOTIF_ID = 1
         private const val PAUSED_NOTIF_ID = 5
-        private const val QUEUE_KEY = "downloadQueue"
+        internal const val QUEUE_KEY = "downloadQueue"
 
         val statusFlow = MutableStateFlow("")
         val logFlow = MutableStateFlow<List<String>>(emptyList())

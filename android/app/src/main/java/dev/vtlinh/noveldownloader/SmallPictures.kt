@@ -30,7 +30,7 @@ object SmallPictures {
     const val EXT = ".webp"
     const val MIME = "image/webp"
 
-    private const val DONE_KEY = "smallPicturesDone"
+    internal const val DONE_KEY = "smallPicturesDone"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val running = AtomicBoolean(false)

@@ -128,13 +128,13 @@ object Updater {
     private const val FAILED_NOTIF_ID = 4712
     /* the versionCode of a build this device refused to install, so we stop
        offering that exact one */
-    private const val REJECTED_VERSION_KEY = "rejectedUpdateCode"
+    internal const val REJECTED_VERSION_KEY = "rejectedUpdateCode"
     /* the versionCode of a build that could not go in without the user */
-    private const val AUTO_GAVE_UP_KEY = "autoInstallGaveUpCode"
+    internal const val AUTO_GAVE_UP_KEY = "autoInstallGaveUpCode"
     /* the phone's system build that refuses installs without a confirmation */
-    private const val QUIET_REFUSED_KEY = "quietInstallRefusedBy"
+    internal const val QUIET_REFUSED_KEY = "quietInstallRefusedBy"
     const val ACTION_INSTALL_UPDATE = "dev.vtlinh.noveldownloader.INSTALL_UPDATE"
-    private const val PENDING_NAME_KEY = "pendingUpdateName"
+    internal const val PENDING_NAME_KEY = "pendingUpdateName"
 
     /* versionCode of the downloaded build, -1 when there is none. The file
        can be gone all the same: see waitingApk. */
@@ -392,7 +392,7 @@ object Updater {
     }
 
     private const val APK_NAME = "update.apk"
-    private const val CACHED_VERSION_KEY = "cachedApkVersion"
+    internal const val CACHED_VERSION_KEY = "cachedApkVersion"
 
     private fun apkFile(context: Context) = File(context.cacheDir, APK_NAME)
 

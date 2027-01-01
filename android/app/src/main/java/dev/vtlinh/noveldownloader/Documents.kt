@@ -24,7 +24,8 @@ object Documents {
        a novel folder. Broader than the pasted-text store: a novel titled
        Documents would otherwise write into the user's Documents directory. */
     fun isReservedDir(name: String) =
-        isStoreDir(name) || name.equals("documents", ignoreCase = true)
+        isStoreDir(name) || name.equals("documents", ignoreCase = true) ||
+            name.equals(LibraryFile.DIR, ignoreCase = true)
 
     /* Folders we will list, write, gzip and delete in. Android's Documents
        directory matches isReservedDir but is not ours. */

@@ -24,8 +24,8 @@ import java.util.zip.GZIPOutputStream
 object UpdateLog {
 
     private const val FILE = "update-log.txt"
-    private const val SENT_KEY = "updateLogSent"
-    private const val DEVICE_KEY = "updateLogDevice"
+    internal const val SENT_KEY = "updateLogSent"
+    internal const val DEVICE_KEY = "updateLogDevice"
     internal const val MAX_LINES = 200
 
     /* the most the Worker takes, gzipped */

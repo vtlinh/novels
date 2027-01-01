@@ -38,8 +38,9 @@ data class PendingBatch(
 /* App-private SQLite index of downloaded chapters, keyed by (folder, slug).
    It's a fast cache, NOT the source of truth — the folder on disk is. Each
    row stores the chapter's document URI so existence can be checked in O(1)
-   (no directory listing). On a new device / reinstall / copied folder the
-   index is simply empty and DownloadEngine rebuilds it from one listing. */
+   (no directory listing). On a new device / reinstall / copied folder it is
+   filled from the copy kept in the folder (LibraryFile); without one it is
+   empty, and DownloadEngine rebuilds it from one listing. */
 /* one downloaded novel, as shown on the List Novels screen */
 data class NovelRec(
     val slug: String,
@@ -216,7 +217,13 @@ class DownloadStore private constructor(context: Context) :
 
     /* The statements themselves live in Schema, which has no Android in it, so
        they can be run against a real SQLite in a plain JVM test. */
-    override fun onCreate(db: SQLiteDatabase) = Schema.create(db::execSQL)
+    override fun onCreate(db: SQLiteDatabase) {
+        Schema.create(db::execSQL)
+        /* An empty database: the first one, or one the system put in place of
+           a broken one. What the library folder holds has to be read in again
+           before this may be saved over it. */
+        prefs.edit().remove(LibraryFile.OPENED_KEY).commit()
+    }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) =
         Schema.upgrade(oldVersion)

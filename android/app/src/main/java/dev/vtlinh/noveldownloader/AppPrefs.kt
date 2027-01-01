@@ -9,8 +9,9 @@ val Context.appPrefs: SharedPreferences get() = getSharedPreferences("app", Cont
 
 /* The folder the reader picked for their library, null until they pick one.
    Rows in the database are kept per folder under this same text. */
-var SharedPreferences.libraryFolder: String?
-    get() = getString("tree", null)
-    set(folder) = edit().putString("tree", folder).apply()
+val SharedPreferences.libraryFolder: String? get() = getString(TREE_KEY, null)
+
+/* Set by LibraryFile only, once what the folder already holds has been read. */
+internal const val TREE_KEY = "tree"
 
 fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
