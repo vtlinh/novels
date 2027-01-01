@@ -8,6 +8,14 @@ import org.junit.Test
    is now capped in bytes at an eighth of the app's memory. */
 class PictureGalleryTest {
 
+    /* THE DEFECT. Pictures were kept by chapter, so an illustrated book
+       showed each chapter's first picture in place of all its others. */
+    @Test
+    fun `each picture of one chapter is its own`() {
+        val keys = (0..2).map { PictureGallery.key("Chapter 3.txt", it) } + PictureGallery.key("Chapter 4.txt", 0)
+        assertEquals(keys, keys.distinct())
+    }
+
     @Test
     fun `the picture cache gets an eighth of the app's memory`() {
         assertEquals(32 * 1024 * 1024, PictureGallery.cacheBytes(256L * 1024 * 1024))

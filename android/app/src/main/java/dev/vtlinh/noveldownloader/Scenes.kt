@@ -1,18 +1,11 @@
 package dev.vtlinh.noveldownloader
 
-/* Slack upload names and leftover scenes/ files.
-
-   A posted chapter is {sha256}.txt — SHA-256 of the unzipped UTF-8
-   bytes, nothing else. Storage still counts a scenes/ folder if one
-   exists from an older build. */
+/* The names a chapter and its picture go by: on Slack {sha256}.txt, the
+   SHA-256 of the unzipped UTF-8 bytes and nothing else, and on the phone a
+   png under scenes/ named for the chapter. */
 object Scenes {
 
     const val DIR = "scenes"
-
-    fun chapterBase(filename: String): String {
-        val noGz = filename.removeSuffix(".gz")
-        return if (noGz.endsWith(".txt", ignoreCase = true)) noGz.dropLast(4) else noGz
-    }
 
     /* SHA-256 of the chapter bytes we upload, nothing else — no slug,
        prefix, or comment. Slack filename is that hex + ".txt". */
@@ -22,15 +15,13 @@ object Scenes {
             .joinToString("") { "%02x".format(it) }
 
     fun slackFileName(text: String) = contentHash(text) + ".txt"
-    fun slackImageName(hash: String) = hash + ".png"
-    fun imageName(filename: String) = chapterBase(filename) + ".png"
 
     /* Pictures are named by position, and a renumbered listing moves the
        chapter row without renaming its png — so the name this position
        gives can still be the picture of the chapter that moved away.
        Writing there deletes it first; step to a numbered name instead. */
     fun freeImageName(filename: String, heldByOther: (String) -> Boolean): String {
-        val base = chapterBase(filename)
+        val base = chapterStem(filename)
         var name = "$base.png"
         var n = 2
         while (heldByOther(name)) name = "$base (${n++}).png"
