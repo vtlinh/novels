@@ -66,7 +66,10 @@ export default {
     const waitFor = url.searchParams.get("wait") || "";
     for (const p of ["render", "wait", ...(render ? ["head", "strip"] : [])]) url.searchParams.delete(p);
     const plain = await worker.fetch(new Request(url, request), env, ctx);
-    if (!render || !url.searchParams.get("url") || (plain.status !== 200 && plain.status !== 409)) return plain;
+    /* set on a page it reached for a caller with the token, and on nothing
+       else: /health and the /app/ routes answer 200 to anyone */
+    const reached = plain.headers.get("x-upstream-url");
+    if (!render || !reached || (plain.status !== 200 && plain.status !== 409)) return plain;
     if (!env.BROWSER) return say(501, "no BROWSER binding - see the header comment");
 
     let out;
@@ -77,7 +80,7 @@ export default {
     }
     /* A browser follows redirects itself, so hold it to where worker.js ended
        up, which was checked hop by hop. */
-    if (new URL(out.url).host !== new URL(plain.headers.get("x-upstream-url")).host) {
+    if (new URL(out.url).host !== new URL(reached).host) {
       return say(403, `the browser was sent elsewhere: ${out.url}`);
     }
     /* "Just a moment" still in the DOM means the challenge did not clear */

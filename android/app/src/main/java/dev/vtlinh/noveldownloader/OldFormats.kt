@@ -2,6 +2,7 @@ package dev.vtlinh.noveldownloader
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 
 /* Brings what older builds left behind into today's form, then counts what is
    still in an old one, so the code that reads it can go once that is known to
@@ -31,11 +32,12 @@ object OldFormats {
         return chapters.groupingBy(::kind).eachCount()
     }
 
-    /* The folder each novel without a recorded one is certain to use. `guess`
-       is the name its title gives, which is right only when that folder is
-       there and nobody else has a claim to it: recording another novel's
-       folder would hand over its chapters. */
-    fun certainFolders(
+    /* The folders that may be recorded for novels without one. `guess` is the
+       name a novel's title gives, and a folder by that name can still be
+       another novel's: it has to be there, with nobody else claiming it. The
+       caller also checks that the novel's own chapters are inside, since
+       recording the wrong folder would hand over another novel's. */
+    fun unclaimedFolders(
         guess: Map<String, String>,
         recorded: Set<String>,
         onDisk: Set<String>,
@@ -77,6 +79,9 @@ object OldFormats {
         prefs.edit().putBoolean(DONE_KEY, true).apply()
     }
 
+    private fun docId(uri: String): String? =
+        try { DocumentsContract.getDocumentId(Uri.parse(uri)) } catch (e: Exception) { null }
+
     private fun convert(context: Context, folder: String): List<Pair<String, Int>> {
         val cr = context.contentResolver
         val treeUri = Uri.parse(folder)
@@ -91,17 +96,17 @@ object OldFormats {
 
         val (known, unknown) = store.diskCaches(folder).partition { store.dirNameFor(folder, it.slug) != null }
         val byName = dirs.associate { it.name to it.docId }
-        val certain = certainFolders(
+        val unclaimed = unclaimedFolders(
             unknown.associate { it.slug to it.dirName },
             known.mapTo(HashSet()) { it.dirName },
             byName.keys,
         ) { store.slugOwningName(folder, it) }
         var recorded = 0
-        for ((slug, name) in certain) {
-            if (list(byName.getValue(name)).none { !it.isDir && ChapterName.isStored(it.name) }) continue
-            store.setDirName(folder, slug, name)
-            store.claimFolderNameIfFree(folder, name, slug)
-            recorded++
+        for ((slug, name) in unclaimed) {
+            val inside = Saf.childrenOrNull(cr, treeUri, byName.getValue(name), includeSize = false) ?: continue
+            val files = inside.mapTo(HashSet()) { it.docId }
+            val mine = store.get(folder, slug).values.any { it.isNotEmpty() && docId(it) in files }
+            if (mine && store.recordFoundDir(folder, slug, name)) recorded++
         }
         return listOf("documents" to if (renamed) 1 else 0, "folderNames" to recorded, "folderNamesLeft" to unknown.size - recorded)
     }

@@ -181,9 +181,13 @@ async function releaseAsset(env, name) {
     `https://api.github.com/repos/${RELEASE_REPO}/releases/assets/${asset.id}`,
     hop => hop === 0 ? { ...api, Accept: "application/octet-stream" } : { "User-Agent": "novels-worker" },
     GH_HOSTS,
-    "asset redirected off GitHub",
+    "off GitHub",
   );
-  if (refused) return new Response(`${refused.error}\n`, { status: 502 });
+  /* This route is public and the address may be signed, so it is not named. */
+  if (refused) {
+    const why = refused.status === 403 ? "asset redirected off GitHub" : refused.error;
+    return new Response(`${why}\n`, { status: 502 });
+  }
   if (!r.ok) return new Response(`asset fetch failed: ${r.status}\n`, { status: 502 });
   const headers = new Headers();
   headers.set(

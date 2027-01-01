@@ -138,6 +138,7 @@ class CompressService : Service() {
         var stoodAside = false
         var unread = false
         var changed = false
+        var stale = false   // what is stored about the files may no longer hold
         fun convert(d: Saf.Entry, ours: (String) -> Boolean, isNovel: Boolean) {
             if (closing || DownloadService.isBusy()) stoodAside = true
             if (stoodAside) return
@@ -145,17 +146,20 @@ class CompressService : Service() {
             val rewrote = try {
                 convertDir(cr, treeUri, d, ours, isNovel)
             } catch (e: Exception) {
+                /* translated/ would not open, say, with the folder above it
+                   already rewritten */
                 unread = true
-                return
+                null
             }
-            if (!rewrote) return
-            changed = true
+            if (rewrote == false) return
+            if (rewrote == true) changed = true
+            stale = true
             if (isNovel) store.forgetDiskBytesForDir(treeStr, d.name)
         }
         for (d in novels) convert(d, ChapterName.RE::matches, isNovel = true)
         /* refs changed shape (txt <-> gz), so the cached chapter listings are
            stale across the library */
-        if (changed) store.clearAllChapterLists(treeStr)
+        if (stale) store.clearAllChapterLists(treeStr)
         for (d in documents) convert(d, Documents::isPlain, isNovel = false)
         return when {
             stoodAside -> Pass.UNFINISHED

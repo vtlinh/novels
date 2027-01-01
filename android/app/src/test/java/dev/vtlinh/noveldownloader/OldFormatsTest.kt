@@ -23,29 +23,29 @@ class OldFormatsTest {
         assertEquals(mapOf("plain" to 1), OldFormats.names(listOf("Chapter 5.txt", "Chapter 5.txt.gz")))
     }
 
-    private fun certain(
+    private fun unclaimed(
         guess: Map<String, String>,
         recorded: Set<String> = emptySet(),
         onDisk: Set<String> = setOf("Than Y", "Heaven s Path", "documents"),
         owners: Map<String, String> = emptyMap(),
-    ) = OldFormats.certainFolders(guess, recorded, onDisk, owners::get)
+    ) = OldFormats.unclaimedFolders(guess, recorded, onDisk, owners::get)
 
     @Test fun `a folder nobody else claims is the novel's own`() {
         val guess = mapOf("than-y" to "Than Y")
-        assertEquals(guess, certain(guess))
-        assertEquals(guess, certain(guess, owners = mapOf("Than Y" to "than-y")))
+        assertEquals(guess, unclaimed(guess))
+        assertEquals(guess, unclaimed(guess, owners = mapOf("Than Y" to "than-y")))
         /* the folder scan spells a slug its own way */
         val drift = mapOf("heavens-path" to "Heaven s Path")
-        assertEquals(drift, certain(drift, owners = mapOf("Heaven s Path" to "heaven-s-path")))
+        assertEquals(drift, unclaimed(drift, owners = mapOf("Heaven s Path" to "heaven-s-path")))
     }
 
     @Test fun `a folder that may be another novel's is never recorded`() {
         val guess = mapOf("than-y" to "Than Y")
-        assertEquals(emptyMap<String, String>(), certain(guess, recorded = setOf("Than Y")))
-        assertEquals(emptyMap<String, String>(), certain(guess, owners = mapOf("Than Y" to "than-y-2")))
-        assertEquals(emptyMap<String, String>(), certain(guess, onDisk = emptySet()))
-        assertEquals(emptyMap<String, String>(), certain(guess + ("than-y-2" to "Than Y")))
-        assertEquals(emptyMap<String, String>(), certain(mapOf("documents" to "documents")))
+        assertEquals(emptyMap<String, String>(), unclaimed(guess, recorded = setOf("Than Y")))
+        assertEquals(emptyMap<String, String>(), unclaimed(guess, owners = mapOf("Than Y" to "than-y-2")))
+        assertEquals(emptyMap<String, String>(), unclaimed(guess, onDisk = emptySet()))
+        assertEquals(emptyMap<String, String>(), unclaimed(guess + ("than-y-2" to "Than Y")))
+        assertEquals(emptyMap<String, String>(), unclaimed(mapOf("documents" to "documents")))
     }
 
     @Test fun `only a documents folder that is surely ours is renamed`() {
