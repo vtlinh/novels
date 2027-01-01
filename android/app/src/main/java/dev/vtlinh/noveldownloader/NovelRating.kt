@@ -60,6 +60,7 @@ object NovelRating {
 
 /* Everything the novel-info header wants, scraped from one novel page. */
 data class NovelPageInfo(
+    val title: String? = null,
     val author: String? = null,
     val altNames: String? = null,
     val genres: String? = null,
@@ -87,6 +88,7 @@ data class NovelPageInfo(
         private val client by lazy { SiteHttp.newClient() }
 
         fun from(site: Site, doc: Document) = NovelPageInfo(
+            title = site.bareTitle(doc),
             author = site.author(doc),
             altNames = site.alternativeNames(doc),
             genres = site.genres(doc),

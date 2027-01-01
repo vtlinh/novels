@@ -56,7 +56,7 @@ object CoverPicks {
            pictures, and the other way round */
         optional { drawPages(ctx, bytes, ::keep) }
         optional {
-            for (picture in ImportedBook.pdfPictures(bytes)) {
+            for (picture in PdfFile(bytes).pictures()) {
                 if (saved >= MAX_PICKS) break
                 Covers.decodeFitted(picture, MIN_SIDE)?.let { keep(it); it.recycle() }
             }

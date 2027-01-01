@@ -35,14 +35,16 @@ object Covers {
         return bmp
     }
 
-    /* Whether this phone can show these bytes as a picture. Reads only the
-       size, not the whole image. */
-    fun isPicture(bytes: ByteArray): Boolean =
-        measured { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, it) }.let { it.outWidth > 0 && it.outHeight > 0 }
+    /* Whether this phone can show these bytes as a picture, no side of it
+       under `minSide`. Reads only the size, not the whole image. */
+    fun isPicture(bytes: ByteArray, minSide: Int = 1): Boolean =
+        measured { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, it) }.shortSide >= minSide
 
     /* The same for a file. A file that is not there is not a picture. */
     fun isPicture(file: File): Boolean =
-        measured { BitmapFactory.decodeFile(file.path, it) }.let { it.outWidth > 0 && it.outHeight > 0 }
+        measured { BitmapFactory.decodeFile(file.path, it) }.shortSide > 0
+
+    private val BitmapFactory.Options.shortSide get() = minOf(outWidth, outHeight)
 
     private fun measured(decode: (BitmapFactory.Options) -> Unit) =
         BitmapFactory.Options().apply { inJustDecodeBounds = true }.also(decode)
@@ -70,7 +72,7 @@ object Covers {
        be opened or its short side is under `minSide`. */
     fun decodeFitted(picture: ByteArray, minSide: Int = 1): Bitmap? {
         val opts = measured { BitmapFactory.decodeByteArray(picture, 0, picture.size, it) }
-        if (minOf(opts.outWidth, opts.outHeight) < minSide) return null
+        if (opts.shortSide < minSide) return null
         opts.inJustDecodeBounds = false
         opts.inSampleSize = maxOf(1, maxOf(opts.outWidth, opts.outHeight) / MAX_SIDE)
         return BitmapFactory.decodeByteArray(picture, 0, picture.size, opts)?.let { shrink(it) }

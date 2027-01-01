@@ -4,8 +4,13 @@
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
 	Chapter pictures take about a twentieth of the space, and the ones you already have are made smaller too
-	Chapter pictures that take long to make now arrive by themselves, and a chapter with several pictures shows each one
-	Pictures of novels marked as read are now also removed for novels downloaded with older versions of the app
+1.53.37	Books added from a file read better: PDFs that came in as scrambled letters or were refused now open, and paragraphs are no longer cut at every printed line.
+1.53.36	Checking a truyenfull novel for new chapters no longer stops at list pages that do not exist
+1.53.35	Chapter pictures that take long to make now arrive by themselves, and a chapter with several pictures shows each one
+1.53.34	Novels with no cover get one when you open the Library, finished ones too
+1.53.33	Reading aloud keeps going when new chapters are found or the voice stops for a moment, and speech edits can say a dollar sign.
+1.53.32	Downloads say when a site asked them to wait, and the app stays quick meanwhile; no more doubled chapter headings; an automatic check for new chapters made offline is tried again after an hour
+1.53.31	Pictures of novels marked as read are now also removed for novels downloaded with older versions of the app
 1.53.30	A translation is never paid for twice when the phone fails to list a novel's files. Old folders are brought up to date, and compression comes back to a folder it could not open.
 1.53.29	The chapter list's scroll handle covers the whole novel, Logs stays where you scrolled, and the Browser's download banner no longer flickers
 1.53.28	Counts once how much of your library was saved by older versions of the app, and sends only the totals. Nothing in your library changes

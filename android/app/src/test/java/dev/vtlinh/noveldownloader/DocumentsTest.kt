@@ -4,8 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class DocumentsTest {
 
@@ -75,6 +77,42 @@ class DocumentsTest {
         assertEquals("notes", Documents.stemFor("notes", "notes", setOf("notes", "Notes")))
     }
 
+    /* A folder of names and texts standing in for the phone's, where a file
+       named in `stuck` will not be deleted. */
+    private fun saveOver(
+        files: MutableMap<String, String>, old: String, name: String, stuck: String? = null, renames: Boolean = true,
+    ): String = Documents.saveOver(
+        old, name, "Notes.saving.txt",
+        write = { it.also { files[it] = "new" } },
+        delete = { plain ->
+            files.keys.removeAll { (it == plain || it == "$plain.gz") && it != stuck }
+            stuck?.removeSuffix(".gz") != plain
+        },
+        stillThere = { old in files },
+        rename = { at -> renames.also { if (it) files[name] = files.remove(at)!! } },
+    )
+
+    @Test
+    fun `saving over a document never leaves it without its text`() {
+        val both = mapOf("Notes.txt" to "old", "Notes.txt.gz" to "older")
+
+        var files = both.toMutableMap()
+        assertEquals("notes.txt", saveOver(files, "Notes.txt", "notes.txt"))
+        assertEquals(mapOf("notes.txt" to "new"), files)
+
+        files = both.toMutableMap()
+        assertEquals("the new text stays where it is", "Notes.saving.txt", saveOver(files, "Notes.txt", "Notes.txt", renames = false))
+        assertEquals(mapOf("Notes.saving.txt" to "new"), files)
+
+        files = both.toMutableMap()
+        assertEquals("only an older copy would not go", "Notes.txt", saveOver(files, "Notes.txt", "Notes.txt", stuck = "Notes.txt.gz"))
+        assertEquals("new", files["Notes.txt"])
+
+        files = both.toMutableMap()
+        assertThrows(IOException::class.java) { saveOver(files, "Notes.txt", "Notes.txt", stuck = "Notes.txt") }
+        assertEquals("nothing was replaced", mapOf("Notes.txt" to "old"), files)
+    }
+
     @Test
     fun `a loose document wins over its compressed twin`() {
         val items = Documents.resolve(
@@ -84,14 +122,12 @@ class DocumentsTest {
         assertEquals("Notes", items[0].title)
         assertEquals("Notes.txt", items[0].plainName)
         assertEquals("loose", items[0].ref)
-        assertFalse(items[0].compressed)
     }
 
     @Test
     fun `a compressed document with no loose copy is still listed`() {
         val items = Documents.resolve(listOf(f("Notes.txt.gz", "archive")))
         assertEquals(1, items.size)
-        assertTrue(items[0].compressed)
         assertTrue(Zips.isGzRef(items[0].ref))
         assertEquals("Notes.txt", items[0].plainName)
     }
@@ -104,7 +140,6 @@ class DocumentsTest {
             listOf(f("Notes.txt", "stub", size = 0L), f("Notes.txt.gz", "archive")),
         )
         assertEquals(1, items.size)
-        assertTrue(items[0].compressed)
         assertTrue(Zips.isGzRef(items[0].ref))
     }
 

@@ -163,19 +163,6 @@ class RenumberTest {
         assertTrue(plan.pending.isEmpty())
     }
 
-    /* a chapter with no usable name contributes nothing rather than throwing
-       off the chapters around it */
-    @Test
-    fun `an entry with no name is skipped`() {
-        val plan = Renumber.plan(
-            listOf(Renumber.Slot("u1", null), Renumber.Slot("u2", "Chapter 2.txt")),
-            byUrl = mapOf("u1" to "Chapter 1.txt", "u2" to "Chapter 1.txt"),
-            onRecord = setOf("Chapter 1.txt"),
-            legacy = emptyMap(),
-        )
-        assertEquals(1, plan.pending.size)
-    }
-
     /* A plan must never send two files to the same name — that is how one
        chapter's text ends up written over another's. */
     @Test

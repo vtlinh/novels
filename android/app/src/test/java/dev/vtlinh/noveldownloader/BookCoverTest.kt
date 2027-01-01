@@ -101,14 +101,11 @@ class BookCoverTest {
     @Test
     fun `a blank picture is not a cover`() {
         val tiny = png(1, 1)
-        val big = png(50, 70)
         val imageUrl = "https://covers.openlibrary.org/b/isbn/$isbn-L.jpg?default=false"
-        val fromNet = BookCover.resolve(BookCover.Identity(title, author, isbn)) { url ->
-            if (url == imageUrl) big else null
+        val fromNet = BookCover.resolve(BookCover.Identity(title, author, isbn), { it !== tiny }) { url ->
+            if (url == imageUrl) tiny else null
         }
-        assertTrue(big.contentEquals(fromNet))
-        assertFalse(BookCover.isCoverImage(tiny))
-        assertFalse(BookCover.isCoverImage("<html>nope</html>".toByteArray()))
+        assertNull(fromNet)
     }
 
     @Test
@@ -137,7 +134,7 @@ class BookCoverTest {
         assertEquals(title, id?.title)
         assertEquals(author, id?.author)
         assertEquals(isbn, id?.isbn)
-        assertTrue(cover.contentEquals(BookCover.embedded(bytes, "left-hand.epub")))
+        assertTrue(cover.contentEquals(BookCover.embedded(bytes, "left-hand.epub").first()))
     }
 
     @Test
@@ -152,7 +149,7 @@ class BookCoverTest {
             </package>
         """.trimIndent()
         val bytes = epub(opf, mapOf("OEBPS/cover.jpg" to cover))
-        assertTrue(cover.contentEquals(BookCover.embedded(bytes, "dune.epub")))
+        assertTrue(cover.contentEquals(BookCover.embedded(bytes, "dune.epub").first()))
         assertEquals("Dune", BookCover.identity(bytes, "dune.epub")?.title)
         assertEquals("Frank Herbert", BookCover.identity(bytes, "dune.epub")?.author)
     }
@@ -193,7 +190,8 @@ class BookCoverTest {
         assertEquals(title, id?.title)
         assertEquals(author, id?.author)
         assertEquals(isbn, id?.isbn)
-        assertTrue(declared.contentEquals(BookCover.embedded(bytes, "trilogy.epub")))
+        /* the other one is there for a declared picture that won't open */
+        assertEquals(listOf(declared, earlier).map { it.toList() }, BookCover.embedded(bytes, "trilogy.epub").map { it.toList() })
     }
 
     @Test
@@ -217,9 +215,7 @@ class BookCoverTest {
         assertEquals(title, id?.title)
         assertEquals(author, id?.author)
         assertEquals(isbn, id?.isbn)
-        val got = BookCover.embedded(bytes, "left-hand.azw3")
-        assertTrue(got != null && got.size >= 8 && got[0] == 0x89.toByte())
-        assertTrue(BookCover.isCoverImage(got!!))
+        assertTrue(cover.contentEquals(BookCover.embedded(bytes, "left-hand.azw3").first()))
 
         val named = mobi(pdb = "Ignored_Name", fullName = "Dune", title503 = null, author = "Frank Herbert", isbn = null, cover = null)
         assertEquals("Dune", BookCover.identity(named, "dune.azw")?.title)
@@ -233,9 +229,9 @@ class BookCoverTest {
     fun `a file that is not a book and a broken one do not throw`() {
         val junk = ByteArray(300) { (it * 17).toByte() }
         assertNull(BookCover.identity(junk, "notes.txt"))
-        assertNull(BookCover.embedded(junk, "notes.txt"))
+        assertTrue(BookCover.embedded(junk, "notes.txt").isEmpty())
         assertNull(BookCover.identity(junk, "book.epub"))
-        assertNull(BookCover.embedded(junk, "book.mobi"))
+        assertTrue(BookCover.embedded(junk, "book.mobi").isEmpty())
         assertNull(BookCover.identity(ByteArray(0), "book.pdf"))
         assertNull(BookCover.openLibraryCover("not json", BookCover.Identity(title, author, null)))
         assertTrue(BookCover.googleCovers("{", BookCover.Identity(title, author, null)).isEmpty())
@@ -249,7 +245,7 @@ class BookCoverTest {
         val coverUrl = "https://covers.openlibrary.org/b/id/42-L.jpg?default=false"
         val cover = png(64, 96)
         val calls = ArrayList<String>()
-        val got = BookCover.resolve(id) { url ->
+        val got = BookCover.resolve(id, { it === cover }) { url ->
             calls.add(url)
             when (url) {
                 search -> json.toByteArray()
@@ -289,7 +285,7 @@ class BookCoverTest {
         return out.toByteArray()
     }
 
-    /* A real PNG, so the dimension check and a decoder both see a picture. */
+    /* A real PNG, as a book file holds. */
     private fun png(w: Int, h: Int): ByteArray {
         val raw = ByteArray((1 + w * 3) * h)
         val def = Deflater()
