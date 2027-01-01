@@ -115,6 +115,24 @@ const tokenOk = (given, expected) => {
   return diff === 0;
 };
 
+/* Redirects are followed BY HAND so `allowed` is applied to every hop, not
+ * only to the URL we start from: one open redirect on a novel site, or a
+ * hostile response from one, and `redirect: "follow"` fetches anything at all
+ * on the caller's behalf, link-local addresses included. `headersFor(hop)` is
+ * asked each time, so a credential can be left out after the first. */
+const MAX_HOPS = 5;
+
+async function follow(at, headersFor, allowed, offSite) {
+  for (let hop = 0; ; hop++) {
+    const resp = await fetch(at, { headers: headersFor(hop), redirect: "manual" });
+    const loc = resp.status >= 300 && resp.status <= 399 && resp.headers.get("location");
+    if (!loc) return { resp };
+    if (hop >= MAX_HOPS) return { refused: { status: 508, error: "too many redirects" } };
+    at = new URL(loc, at).toString();
+    if (!allowed.test(at)) return { refused: { status: 403, error: `${offSite}: ${at}` } };
+  }
+}
+
 /* ---- the app's own release, served publicly ----
  *
  * The repository is private, so the fixed "android-latest" release assets that
@@ -157,23 +175,15 @@ async function releaseAsset(env, name) {
   const asset = ((await rel.json()).assets || []).find(a => a.name === name);
   if (!asset) return new Response(`no asset named ${name}\n`, { status: 404 });
 
-  /* The asset endpoint answers with a redirect to a signed URL. Follow it by
-   * hand so the credential is not replayed to whatever host it names, and so
-   * a redirect somewhere unexpected is refused rather than proxied. */
-  let at = `https://api.github.com/repos/${RELEASE_REPO}/releases/assets/${asset.id}`;
-  let carry = { ...api, Accept: "application/octet-stream" };
-  let r;
-  for (let hop = 0; ; hop++) {
-    r = await fetch(at, { headers: carry, redirect: "manual" });
-    if (r.status < 300 || r.status > 399) break;
-    const loc = r.headers.get("location");
-    if (!loc) break;
-    if (hop >= MAX_HOPS) return new Response("too many redirects\n", { status: 508 });
-    at = new URL(loc, at).toString();
-    if (!GH_HOSTS.test(at)) return new Response("asset redirected off GitHub\n", { status: 502 });
-    /* the signed URL carries its own credential and rejects ours */
-    carry = { "User-Agent": "novels-worker" };
-  }
+  /* The asset endpoint answers with a redirect to a signed URL, which carries
+   * its own credential and rejects ours: ours goes to the first hop only. */
+  const { resp: r, refused } = await follow(
+    `https://api.github.com/repos/${RELEASE_REPO}/releases/assets/${asset.id}`,
+    hop => hop === 0 ? { ...api, Accept: "application/octet-stream" } : { "User-Agent": "novels-worker" },
+    GH_HOSTS,
+    "asset redirected off GitHub",
+  );
+  if (refused) return new Response(`${refused.error}\n`, { status: 502 });
   if (!r.ok) return new Response(`asset fetch failed: ${r.status}\n`, { status: 502 });
   const headers = new Headers();
   headers.set(
@@ -252,33 +262,15 @@ async function readUpdateLogs(env) {
   return Response.json({ logs });
 }
 
-/* Redirects are followed BY HAND so the allowlist is applied to every hop.
- * `redirect: "follow"` checked only the URL the caller supplied: one open
- * redirect on either novel site — or a hostile response from one — and the
- * proxy fetched anything at all on the caller's behalf, link-local addresses
- * included, which is the single thing the allowlist exists to prevent. It
- * even reported the foreign final host back in x-upstream-url: it had the
- * value and never looked at it. */
-const MAX_HOPS = 5;
-
 async function readPage(target) {
-  let at = target;
-  let r;
-  for (let hop = 0; ; hop++) {
-    r = await fetch(at, { headers: PAGE_HEADERS, redirect: "manual" });
-    if (r.status < 300 || r.status > 399) break;
-    const loc = r.headers.get("location");
-    if (!loc) break;
-    if (hop >= MAX_HOPS) return { resp: r, buf: new ArrayBuffer(0), challenged: false, tooMany: true };
-    at = new URL(loc, at).toString();
-    if (!SITES.test(at)) return { resp: r, buf: new ArrayBuffer(0), challenged: false, offSite: at };
-  }
-  const buf = await r.arrayBuffer();
+  const { resp, refused } = await follow(target, () => PAGE_HEADERS, SITES, "redirected off the allowlist");
+  if (refused) return { refused };
+  const buf = await resp.arrayBuffer();
   let sniff = "";
   try {
     sniff = new TextDecoder("utf-8", { fatal: false }).decode(buf.slice(0, 4096));
   } catch { /* not text, so not a challenge page either */ }
-  return { resp: r, buf, challenged: looksLikeChallenge(r.status, sniff) };
+  return { resp, buf, challenged: looksLikeChallenge(resp.status, sniff) };
 }
 
 export default {
@@ -314,15 +306,10 @@ export default {
       try { ({ urls } = await request.json()); } catch { /* falls through as an empty list */ }
       const list = (urls || []).filter(u => SITES.test(u)).slice(0, 50);
       const results = await Promise.all(list.map(async u => {
+        const nothing = { url: u, bytes: 0, challenge: false, html: "" };
         try {
-          const page = await readPage(u);
-          if (page.offSite) {
-            return { url: u, status: 403, bytes: 0, challenge: false, html: "", error: `redirected off the allowlist: ${page.offSite}` };
-          }
-          if (page.tooMany) {
-            return { url: u, status: 508, bytes: 0, challenge: false, html: "", error: "too many redirects" };
-          }
-          const { resp, buf, challenged } = page;
+          const { resp, buf, challenged, refused } = await readPage(u);
+          if (refused) return { ...nothing, ...refused };
           const text = buf.byteLength > MAX_BYTES
             ? ""
             : new TextDecoder("utf-8", { fatal: false }).decode(buf);
@@ -332,7 +319,7 @@ export default {
             html: challenged ? "" : text,
           };
         } catch (e) {
-          return { url: u, status: 0, bytes: 0, challenge: false, html: "", error: String(e) };
+          return { ...nothing, status: 0, error: String(e) };
         }
       }));
       return Response.json({ results });
@@ -367,8 +354,7 @@ export default {
     } catch (e) {
       return deny(502, `upstream fetch failed: ${e && e.message ? e.message : e}`);
     }
-    if (page.offSite) return deny(403, `redirected off the allowlist: ${page.offSite}`);
-    if (page.tooMany) return deny(508, "too many redirects");
+    if (page.refused) return deny(page.refused.status, page.refused.error);
     const { resp, buf, challenged } = page;
     if (buf.byteLength > MAX_BYTES) return deny(413, "response too large");
 
