@@ -242,7 +242,8 @@ object NovelCheck {
             (!LibraryRow.settled(rec.complete, rec.total, local) ||
                 store.chapterOrderCount(folder, rec.slug) == 0 || headingsUntried(context, store, folder, rec.slug))
 
-    const val HEADINGS_TRIED = "headingsTried:"
+    /* a new key after v1.53.39, whose tries did not say what they left out */
+    const val HEADINGS_TRIED = "headingsMatched:"
 
     private fun headingsUntried(context: Context, store: DownloadStore, folder: String, slug: String): Boolean =
         !context.appPrefs.getBoolean(HEADINGS_TRIED + slug, false) && store.mostlyUnlinked(folder, slug)
@@ -281,7 +282,7 @@ object NovelCheck {
         val started = AtomicInteger(0)
         val fetch = java.util.Collections.synchronizedList(ArrayList<String>())
         withContext(Dispatchers.IO) {
-            coroutineScope {
+            OldFormats.countingAfter(context, store, folder) { coroutineScope {
                 val sem = Semaphore(3)
                 for (row in ordered) {
                     launch {
@@ -318,7 +319,7 @@ object NovelCheck {
                         }
                     }
                 }
-            }
+            } }
         }
         return SweepResult(targets.size, engine.reachedNothing, fetch.toList(), started.get())
     }
