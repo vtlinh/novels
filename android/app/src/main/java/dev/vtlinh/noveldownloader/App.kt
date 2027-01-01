@@ -54,6 +54,7 @@ class App : Application() {
                     try { ImageService.startIfNeeded(applicationContext) } catch (e: Exception) {}
                     /* after the download queue, whose novels it leaves alone */
                     ReadPictures.start(applicationContext)
+                    SmallPictures.start(applicationContext)
                 }
                 override fun onStop(owner: LifecycleOwner) {
                     TtsWarmup.onBackground()

@@ -50,8 +50,16 @@ class ScenesTest {
        overwrite it. */
     @Test
     fun `a picture name another chapter still owns is not reused`() {
-        val owned = setOf("Chapter 5.png", "Chapter 5 (2).png")
-        assertEquals("Chapter 5 (3).png", Scenes.freeImageName("Chapter 5.txt") { it in owned })
-        assertEquals("Chapter 5.png", Scenes.freeImageName("Chapter 5.txt") { false })
+        val owned = setOf("Chapter 5.webp", "Chapter 5 (2).webp")
+        assertEquals("Chapter 5 (3).webp", Scenes.freeImageName("Chapter 5.txt", ".webp") { it in owned })
+        assertEquals("Chapter 5.webp", Scenes.freeImageName("Chapter 5.txt", ".webp") { false })
+    }
+
+    /* The second picture of a book's chapter, made smaller, keeps its
+       number and does not take the first one's name. */
+    @Test
+    fun `a smaller copy is named after the file it replaces`() {
+        assertEquals("Chapter 5 (2).webp", Scenes.freeImageName("Chapter 5 (2).png", ".webp") { it == "Chapter 5.webp" })
+        assertEquals("Chapter 5 (2).webp", Scenes.freeImageName("Chapter 5.png", ".webp") { it == "Chapter 5.webp" })
     }
 }
