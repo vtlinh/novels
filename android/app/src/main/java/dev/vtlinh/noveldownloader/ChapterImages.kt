@@ -67,7 +67,6 @@ object ChapterImages {
         Regex("\"" + Regex.escape(Documents.EXTRA_DOCUMENT) + "\"\\s*:\\s*true\\b")
     private const val AUTO_LAST_KEY = "autoImageLastAt"
     const val CAPTION_LOOKED_PREFIX = "imgCaptionLooked:"
-    private val autoLock = Any()
     /* Guards the stored caption-look sets and every use of captionSaves. */
     private val captionLookedLock = Any()
     private val requestLocks = KeyedLocks()
@@ -448,8 +447,8 @@ object ChapterImages {
         every: Int,
         from: Int,
         minStars: Int,
-        readingOnly: Boolean = false,
-        gapMinutes: Int = AUTO_GAP_MINUTES_DEFAULT,
+        readingOnly: Boolean,
+        gapMinutes: Int,
     ) {
         val wasOn = globalEnabled(ctx) || readingOnly(ctx)
         val oldGap = globalGapMinutes(ctx)
@@ -465,53 +464,36 @@ object ChapterImages {
            wakes it to measure again. */
         val nowOn = enabled || readingOnly
         if ((nowOn && !wasOn) || clampGapMinutes(gapMinutes) != oldGap) wake.trySend(Unit)
-        if (enabled || readingOnly) ImageService.start(ctx) else ImageService.startIfNeeded(ctx)
+        if (nowOn) ImageService.start(ctx) else ImageService.startIfNeeded(ctx)
     }
 
-    /* `siteRating` is the novel's NovelRec.siteRating: the minimum-stars
-       filter judges the stars the novel shows, the site's until the user
-       rates it. */
-    fun autoOnFor(ctx: Context, slug: String, siteRating: Double): Boolean {
-        if (slug.isEmpty()) return false
-        val current = if (readingOnly(ctx)) openOrLastRead(ctx, lastReads(ctx)) else null
-        return autoOnFor(ctx, slug, siteRating, current)
-    }
-
-    fun autoOnFor(
-        ctx: Context,
-        slug: String,
-        siteRating: Double,
-        currentSlug: String?,
-    ): Boolean {
-        if (slug.isEmpty()) return false
+    /* The novels automatic pictures apply to, in the order they are asked
+       for: the one being read first when that option is on, then the most
+       recently read. */
+    private fun autoNovels(ctx: Context): List<NovelRec> {
         val prefs = ctx.appPrefs
-        return autoApplies(
-            novelOn = autoEnabled(ctx, slug),
-            globalOn = globalEnabled(ctx),
-            stars = NovelRating.effective(NovelRating.get(prefs, slug), siteRating),
-            minStars = minStars(ctx),
-            read = novelRead(prefs, slug),
-            current = slug == currentSlug,
-            readingOnly = readingOnly(ctx),
+        val folder = prefs.libraryFolder.orEmpty()
+        if (folder.isEmpty()) return emptyList()
+        val recs = try { DownloadStore.of(ctx).novels(folder) } catch (e: Exception) { return emptyList() }
+        val reading = if (!readingOnly(ctx)) null else currentSlug(
+            openedSlug(prefs.getString(LAST_READING_KEY, null)),
+            recs.associate { it.slug to it.lastRead },
         )
+        val on = recs.filter { rec ->
+            autoApplies(
+                novelOn = autoEnabled(ctx, rec.slug),
+                globalOn = globalEnabled(ctx),
+                stars = NovelRating.effective(prefs, rec),
+                minStars = minStars(ctx),
+                read = novelRead(prefs, rec.slug),
+                current = rec.slug == reading,
+                readingOnly = readingOnly(ctx),
+            )
+        }
+        return pinFirst(byLastRead(on, { it.lastRead }, { it.slug }), reading) { it.slug }
     }
 
-    private fun lastReads(ctx: Context): Map<String, Long> {
-        val folder = ctx.appPrefs.libraryFolder.orEmpty()
-        if (folder.isEmpty()) return emptyMap()
-        val recs = try { DownloadStore.of(ctx).novels(folder) } catch (e: Exception) { emptyList() }
-        return recs.associate { it.slug to it.lastRead }
-    }
-
-    private fun openOrLastRead(ctx: Context, lastReads: Map<String, Long>): String? =
-        currentSlug(
-            openedSlug(
-                ctx.appPrefs.getString(LAST_READING_KEY, null),
-            ),
-            lastReads,
-        )
-
-    fun cadenceFor(ctx: Context, slug: String): AutoCadence =
+    private fun cadenceFor(ctx: Context, slug: String): AutoCadence =
         autoCadence(
             novelOn = autoEnabled(ctx, slug),
             novelEvery = autoEvery(ctx, slug),
@@ -696,27 +678,30 @@ object ChapterImages {
         chapters: List<String>,
     ) {
         if (slug.isEmpty() || folder.isEmpty() || dirName.isEmpty()) return
-        if (!slackReady(ctx)) return
-        val cadence = cadenceFor(ctx, slug)
-        val every = cadence.every
-        val from = cadence.from
         val app = ctx.applicationContext
+        val slack = slackPoster(app) ?: return
         work.launch {
-            val rec = try { DownloadStore.of(app).novel(folder, slug) } catch (e: Exception) { null }
-            val autoOn = autoOnFor(app, slug, rec?.siteRating ?: -1.0)
-            slackPoster(app)?.let { slack ->
-                val dueCh = if (autoOn) {
-                    dueChapters(chapters, from, every, lastCount(rec?.complete == true))
-                } else {
-                    emptyList()
-                }
-                adoptFromSlack(
-                    app, slack, folder, dirName, slug,
-                    (dueCh + blankCaptions(app, folder, slug, chapters)).distinct(),
-                )
-            }
+            adoptDue(app, slack, folder, dirName, slug, chapters, autoNovels(app).firstOrNull { it.slug == slug })
             ImageService.startIfNeeded(app)
         }
+    }
+
+    /* `auto` is the novel when automatic pictures apply to it, and then
+       the chapters they are due for are looked up as well. */
+    private fun adoptDue(
+        ctx: Context,
+        slack: SlackPoster,
+        folder: String,
+        dirName: String,
+        slug: String,
+        chapters: List<String>,
+        auto: NovelRec?,
+    ) {
+        val due = if (auto == null) emptyList() else {
+            val (every, from) = cadenceFor(ctx, slug)
+            dueChapters(chapters, from, every, lastCount(auto.complete))
+        }
+        adoptFromSlack(ctx, slack, folder, dirName, slug, due + blankCaptions(ctx, folder, slug, chapters))
     }
 
     /* Slack is set and there is either a waiting download or at least
@@ -728,11 +713,7 @@ object ChapterImages {
         if (!slackReady(ctx)) return false
         val store = try { DownloadStore.of(ctx) } catch (e: Exception) { return false }
         if (waitingReqs(ctx, store).isNotEmpty()) return true
-        val folder = ctx.appPrefs.libraryFolder.orEmpty()
-        if (folder.isEmpty()) return false
-        val novels = try { store.novels(folder) } catch (e: Exception) { emptyList() }
-        val current = openOrLastRead(ctx, novels.associate { it.slug to it.lastRead })
-        return novels.any { autoOnFor(ctx, it.slug, it.siteRating, current) }
+        return autoNovels(ctx).isNotEmpty()
     }
 
     /* Keeps posting and fetching while this process is alive. The
@@ -769,84 +750,25 @@ object ChapterImages {
         }
     }
 
+    /* True when a picture was asked for. */
     private fun runAutoPass(app: Context): Boolean {
         if (!autoReady(autoLastAt(app), gapMs = autoGapMs(app))) return false
-        val slack = slackPoster(app)
-        for (novel in loadAutoNovels(app)) {
-            if (!slackReady(app)) continue
-            val chapters = loadChapters(app, novel.folder, novel.dirName, novel.slug)
+        val slack = slackPoster(app) ?: return false
+        val folder = app.appPrefs.libraryFolder.orEmpty()
+        for (novel in autoNovels(app)) {
+            val dirName = try {
+                DownloadStore.of(app).dirNameOrGuess(folder, novel.slug, novel.title)
+            } catch (e: Exception) { "" }
+            if (dirName.isEmpty()) continue
+            val chapters = loadChapters(app, folder, dirName, novel.slug)
             if (chapters.isEmpty()) continue
-            slack?.let {
-                val dueCh = dueChapters(chapters, novel.from, novel.every, novel.last)
-                adoptFromSlack(
-                    app, it, novel.folder, novel.dirName, novel.slug,
-                    (dueCh + blankCaptions(app, novel.folder, novel.slug, chapters)).distinct(),
-                )
-            }
+            adoptDue(app, slack, folder, dirName, novel.slug, chapters, novel)
             /* The Slack look above can take minutes, and a post costs a
                picture: not for a novel marked as read meanwhile. */
             if (novelRead(app, novel.slug)) continue
-            if (autoTakeOne(
-                    app, novel.folder, novel.dirName, novel.slug,
-                    chapters, novel.every, novel.from, novel.last,
-                )
-            ) {
-                return true
-            }
+            if (autoTakeOne(app, folder, dirName, novel, chapters)) return true
         }
         return false
-    }
-
-    private data class AutoTarget(
-        val folder: String,
-        val dirName: String,
-        val slug: String,
-        val lastRead: Long,
-        val from: Int,
-        val every: Int,
-        val last: Int,
-    )
-
-    private fun loadAutoNovels(app: Context): List<AutoTarget> {
-        val folder = app.appPrefs.libraryFolder.orEmpty()
-        if (folder.isEmpty()) return emptyList()
-        val store = try { DownloadStore.of(app) } catch (e: Exception) { return emptyList() }
-        val recs = try { store.novels(folder) } catch (e: Exception) { return emptyList() }
-        val prefs = app.appPrefs
-        val globalOn = globalEnabled(app)
-        val readingOn = readingOnly(app)
-        val gEvery = globalEvery(app)
-        val gFrom = globalFrom(app)
-        val floor = minStars(app)
-        val current = openOrLastRead(app, recs.associate { it.slug to it.lastRead })
-        val out = ArrayList<AutoTarget>()
-        for (rec in recs) {
-            val novelOn = autoEnabled(app, rec.slug)
-            if (!autoApplies(
-                    novelOn, globalOn,
-                    NovelRating.effective(prefs, rec), floor,
-                    novelRead(prefs, rec.slug),
-                    current = rec.slug == current,
-                    readingOnly = readingOn,
-                )
-            ) continue
-            val dir = try {
-                store.dirNameOrGuess(folder, rec.slug, rec.title)
-            } catch (e: Exception) { "" }
-            if (dir.isEmpty()) continue
-            val cadence = autoCadence(
-                novelOn, autoEvery(app, rec.slug), autoFrom(app, rec.slug),
-                gEvery, gFrom,
-            )
-            out.add(
-                AutoTarget(
-                    folder, dir, rec.slug, rec.lastRead, cadence.from, cadence.every,
-                    lastCount(rec.complete),
-                ),
-            )
-        }
-        val ordered = byLastRead(out, { it.lastRead }, { it.slug })
-        return if (readingOn) pinFirst(ordered, current) { it.slug } else ordered
     }
 
     private fun loadChapters(
@@ -864,20 +786,18 @@ object ChapterImages {
         return ch.ordered
     }
 
-    /* True when this sweep started a request. False when the gap is
-       still running or nothing is due — do not mark a skipped chapter
-       as tried. */
+    /* True when this sweep started a request. False when nothing is due —
+       do not mark a skipped chapter as tried. */
     private fun autoTakeOne(
         app: Context,
         folder: String,
         dirName: String,
-        slug: String,
+        novel: NovelRec,
         chapters: List<String>,
-        every: Int,
-        from: Int,
-        last: Int,
     ): Boolean {
-        val chapter = nextDueName(chapters, from, every, last) { ch ->
+        val slug = novel.slug
+        val (every, from) = cadenceFor(app, slug)
+        val chapter = nextDueName(chapters, from, every, lastCount(novel.complete)) { ch ->
             when (imageAction(app, folder, dirName, slug, ch)) {
                 ImageAction.HIDE -> true
                 ImageAction.POLL -> {
@@ -894,22 +814,8 @@ object ChapterImages {
             report("${describe(dirName, chapter)} — chapter file is not downloaded yet")
             return false
         }
-        synchronized(autoLock) {
-            val last = autoLastAt(app)
-            val gap = autoGapMs(app)
-            if (!autoReady(last, gapMs = gap)) {
-                report("Waiting ${waitLabel(autoWaitMs(last, gapMs = gap))} before making the next picture")
-                return false
-            }
-            markAutoLast(app)
-        }
-        report("${describe(dirName, chapter)} — asking Slack to make a picture")
-        val failure = try {
-            request(app, folder, dirName, slug, chapter, wait = false).exceptionOrNull()
-        } catch (e: Exception) {
-            report("${describe(dirName, chapter)} — could not ask Slack (${e.message})")
-            e
-        }
+        markAutoLast(app)
+        val failure = request(app, folder, dirName, slug, chapter, wait = false).exceptionOrNull()
         if (!slackOutOfReach(failure)) markAutoTried(app, slug, chapter)
         return true
     }
