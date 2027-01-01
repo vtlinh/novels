@@ -28,8 +28,6 @@ object ChapterImagePreview {
     const val AUTO_MS = 15_000L
     const val FADE_MS = 400L
 
-    enum class Mode { AUTO, HOLD }
-
     /* The reader toolbar shows the picture button on every chapter.
        A tap opens this chapter's picture, or the closest later
        chapter that has one. */
@@ -52,14 +50,6 @@ object ChapterImagePreview {
         alreadyAutoShown: Boolean,
     ): Boolean = hasImage && navigating && !alreadyAutoShown
 
-    fun startMode(auto: Boolean): Mode = if (auto) Mode.AUTO else Mode.HOLD
-
-    fun afterInteract(mode: Mode): Mode = when (mode) {
-        Mode.AUTO, Mode.HOLD -> Mode.HOLD
-    }
-
-    fun shouldFade(mode: Mode): Boolean = mode == Mode.AUTO
-
     private var shown: Dialog? = null
 
     private fun close() {
@@ -74,11 +64,9 @@ object ChapterImagePreview {
         preview: Bitmap?,
         auto: Boolean,
     ) {
-        val hostW = activity.resources.displayMetrics.widthPixels
         activity.lifecycleScope.launch {
-            val edge = maxOf(hostW, activity.resources.displayMetrics.heightPixels)
             val bmp = preview ?: withContext(Dispatchers.IO) {
-                ChapterImages.thumb(activity, item.uri, edge)
+                ChapterImages.fullScreen(activity, item.uri)
             } ?: return@launch
             if (activity.isFinishing || activity.isDestroyed) return@launch
             close()
@@ -94,17 +82,18 @@ object ChapterImagePreview {
     ) {
         fun dp(n: Int) = activity.dp(n)
         val handler = Handler(Looper.getMainLooper())
-        var mode = startMode(auto)
+        /* until a finger lands on the card */
+        var fades = auto
         val dialog = Dialog(activity, android.R.style.Theme_Translucent_NoTitleBar)
         val fade = Runnable {
-            if (!shouldFade(mode) || !dialog.isShowing) return@Runnable
+            if (!fades || !dialog.isShowing) return@Runnable
             val root = dialog.window?.decorView ?: return@Runnable
             root.animate().alpha(0f).setDuration(FADE_MS).withEndAction {
-                if (dialog.isShowing && shouldFade(mode)) dialog.dismiss()
+                if (dialog.isShowing && fades) dialog.dismiss()
             }
         }
         fun hold() {
-            mode = afterInteract(mode)
+            fades = false
             handler.removeCallbacks(fade)
             val root = dialog.window?.decorView
             root?.animate()?.cancel()
@@ -205,6 +194,6 @@ object ChapterImagePreview {
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         shown = dialog
         dialog.show()
-        if (shouldFade(mode)) handler.postDelayed(fade, AUTO_MS)
+        if (fades) handler.postDelayed(fade, AUTO_MS)
     }
 }

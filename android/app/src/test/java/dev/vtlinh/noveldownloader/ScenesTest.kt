@@ -5,14 +5,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/* Slack filename is the content hash. Scene-file detection is only for
-   leftover scenes/ folders Storage still counts. */
+/* Slack filename is the content hash. */
 class ScenesTest {
 
     @Test
     fun `chapter files drop the txt suffix`() {
-        assertEquals("Chapter 12", Scenes.chapterBase("Chapter 12.txt"))
-        assertEquals("Chapter 12", Scenes.chapterBase("Chapter 12.txt.gz"))
+        assertEquals("Chapter 12", Scenes.chapterStem("Chapter 12.txt"))
+        assertEquals("Chapter 12", Scenes.chapterStem("Chapter 12.txt.gz"))
     }
 
     @Test
@@ -29,8 +28,6 @@ class ScenesTest {
         val abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         assertEquals(abc, Scenes.contentHash("abc"))
         assertEquals("$abc.txt", Scenes.slackFileName("abc"))
-        assertEquals("$abc.png", Scenes.slackImageName(abc))
-        assertEquals("Chapter 12.png", Scenes.imageName("Chapter 12.txt"))
         assertEquals(Scenes.contentHash("abc"), Scenes.contentHash("abc"))
         assertTrue(Scenes.contentHash("abc") != Scenes.contentHash("abc\n"))
         assertEquals(64, Scenes.contentHash("any chapter text").length)

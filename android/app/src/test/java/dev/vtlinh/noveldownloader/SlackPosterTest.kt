@@ -85,12 +85,8 @@ class SlackPosterTest {
             SlackPoster.NamedFile("$a.png", threadTs = "1.1"),
             SlackPoster.NamedFile("$b.txt", threadTs = "2.2"),
         )
-        val hitA = SlackPoster.catalogHit(hist, files, a)
-        val hitB = SlackPoster.catalogHit(hist, files, b)
-        assertEquals("$a.png", hitA.pngName)
-        assertEquals(listOf("1.1"), hitA.threads)
-        assertEquals(null, hitB.pngName)
-        assertEquals(listOf("2.2"), hitB.threads)
+        assertEquals(listOf("1.1"), SlackPoster.txtThreads(hist, files, a))
+        assertEquals(listOf("2.2"), SlackPoster.txtThreads(hist, files, b))
     }
 
     @Test
@@ -251,28 +247,6 @@ class SlackPosterTest {
     }
 
     @Test
-    fun `a denied look is a png miss with a read error`() {
-        assertTrue(SlackPoster.lookDenied(null, "missing_scope"))
-        assertTrue(SlackPoster.lookDenied(null, "not_in_channel"))
-        assertTrue(SlackPoster.lookDenied(null, "channel_not_found"))
-        assertFalse(SlackPoster.lookDenied(ByteArray(1), "missing_scope"))
-        assertFalse(SlackPoster.lookDenied(null, null))
-        assertFalse(SlackPoster.lookDenied(null, ""))
-        assertFalse(SlackPoster.lookDenied(null, "service_unavailable"))
-        assertFalse(SlackPoster.lookDenied(null, "ratelimited"))
-    }
-
-    @Test
-    fun `a missing look is a completed Slack query with no png`() {
-        assertTrue(SlackPoster.lookMissing(null, null))
-        assertTrue(SlackPoster.lookMissing(null, ""))
-        assertFalse(SlackPoster.lookMissing(null, "missing_scope"))
-        assertFalse(SlackPoster.lookMissing(null, "service_unavailable"))
-        assertFalse(SlackPoster.lookMissing(ByteArray(1), null))
-        assertFalse(SlackPoster.lookMissing(ByteArray(1), ""))
-    }
-
-    @Test
     fun `thread gone is only Slack saying the message is not there`() {
         assertTrue(SlackPoster.threadGone("thread_not_found"))
         assertTrue(SlackPoster.threadGone("message_not_found"))
@@ -282,71 +256,14 @@ class SlackPosterTest {
     }
 
     @Test
-    fun `a stored thread is enough — do not list the Slack channel`() {
-        assertFalse(SlackPoster.shouldListChannel(listOf("1.1")))
-        assertFalse(SlackPoster.shouldListChannel(listOf("", "2.2")))
-        assertTrue(SlackPoster.shouldListChannel(emptyList()))
-        assertTrue(SlackPoster.shouldListChannel(listOf("", "")))
-    }
-
-    @Test
-    fun `the chapter post is missing only when Slack confirmed the txt is gone`() {
-        assertTrue(SlackPoster.lookTopLevelMissing(null, null, false, true))
-        assertTrue(SlackPoster.lookTopLevelMissing(null, "", false, true))
-        assertFalse(SlackPoster.lookTopLevelMissing(null, null, true, true))
-        assertFalse(SlackPoster.lookTopLevelMissing(null, null, false, false))
-        assertFalse(SlackPoster.lookTopLevelMissing(null, "missing_scope", false, true))
-        assertFalse(SlackPoster.lookTopLevelMissing(null, "service_unavailable", false, true))
-        assertFalse(SlackPoster.lookTopLevelMissing(ByteArray(1), null, false, true))
-        val gone = SlackPoster.Existing(
-            png = null,
-            threads = listOf("1.1"),
-            txtSeen = false,
-            knownThreadsGone = true,
-        )
-        assertTrue(SlackPoster.lookTopLevelMissing(gone))
-        val stillThere = SlackPoster.Existing(
-            png = null,
-            threads = listOf("1.1"),
-            txtSeen = true,
-            knownThreadsGone = false,
-        )
-        assertFalse(SlackPoster.lookTopLevelMissing(stillThere))
-        val neverPosted = SlackPoster.Existing(
-            png = null,
-            threads = emptyList(),
-            txtSeen = false,
-            knownThreadsGone = false,
-        )
-        assertFalse(SlackPoster.lookTopLevelMissing(neverPosted))
-    }
-
-    @Test
-    fun `catalog txt seen is the file Slack still has not a remembered thread`() {
+    fun `a posted chapter is found in the history and in the file list`() {
         val hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         val hist = listOf(
             SlackPoster.HistoryMsg("1.1", files = listOf(SlackPoster.NamedFile("$hash.txt"))),
         )
         val files = listOf(SlackPoster.NamedFile("$hash.txt", threadTs = "2.2"))
-        assertTrue(SlackPoster.catalogHit(hist, emptyList(), hash).txtSeen)
-        assertTrue(SlackPoster.catalogHit(emptyList(), files, hash).txtSeen)
-        assertFalse(
-            SlackPoster.catalogHit(
-                emptyList(),
-                emptyList(),
-                hash,
-                knownThreads = listOf("9.9"),
-            ).txtSeen,
-        )
-        assertEquals(
-            listOf("9.9"),
-            SlackPoster.catalogHit(
-                emptyList(),
-                emptyList(),
-                hash,
-                knownThreads = listOf("9.9"),
-            ).threads,
-        )
+        assertEquals(listOf("1.1", "2.2"), SlackPoster.txtThreads(hist, files, hash))
+        assertEquals(emptyList<String>(), SlackPoster.txtThreads(emptyList(), emptyList(), hash))
     }
 
     @Test
@@ -357,9 +274,20 @@ class SlackPosterTest {
         assertFalse(SlackPoster.readDenied("ratelimited"))
         assertFalse(SlackPoster.readDenied("thread_not_found"))
         assertFalse(SlackPoster.readDenied(""))
-        assertTrue(SlackPoster.lookDenied(null, "not_in_channel"))
-        assertFalse(SlackPoster.lookDenied(ByteArray(1), "not_in_channel"))
-        assertFalse(SlackPoster.lookDenied(null, null))
+        assertTrue(SlackPoster.readDenied(SlackPoster.ApiException("not_in_channel")))
+        assertFalse(SlackPoster.readDenied(java.io.IOException("not_in_channel")))
+    }
+
+    @Test
+    fun `a refused look is not an answer that nothing was posted`() {
+        val hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        val refused = SlackPoster.Catalog(emptyList(), emptyList(), readError = "missing_scope")
+        try {
+            SlackPoster("token", "channel").findInCatalog(hash, refused)
+            org.junit.Assert.fail("read as nothing posted")
+        } catch (e: SlackPoster.ApiException) {
+            assertEquals("missing_scope", e.code)
+        }
     }
 
     @Test
@@ -383,8 +311,8 @@ class SlackPosterTest {
         val all = files.map { SlackPoster.NamedFile(it.name, it.title, it.threadTs) }
         val some = catalog.filesFor(hash).map { SlackPoster.NamedFile(it.name, it.title, it.threadTs) }
         assertEquals(
-            SlackPoster.catalogHit(emptyList(), all, hash),
-            SlackPoster.catalogHit(emptyList(), some, hash),
+            SlackPoster.txtThreads(emptyList(), all, hash),
+            SlackPoster.txtThreads(emptyList(), some, hash),
         )
     }
 
@@ -397,8 +325,8 @@ class SlackPosterTest {
         val poster = SlackPoster("token", "channel")
         val short = SlackPoster.Catalog(emptyList(), emptyList(), complete = false)
         val whole = SlackPoster.Catalog(emptyList(), emptyList())
-        assertFalse(poster.findExisting(hash, emptyList(), short).complete)
-        assertTrue(poster.findExisting(hash, emptyList(), whole).complete)
+        assertFalse(poster.findInCatalog(hash, short).complete)
+        assertTrue(poster.findInCatalog(hash, whole).complete)
     }
 
     /* A listed file Slack says is gone never comes back: counting it

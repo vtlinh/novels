@@ -4,6 +4,7 @@ import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,10 +25,10 @@ class SlackPoster(
     data class Existing(
         val png: ByteArray?,
         val threads: List<String>,
-        val readError: String? = null,
         val alt: String = "",
-        val txtSeen: Boolean = false,
-        val knownThreadsGone: Boolean = false,
+        /* Slack says every thread it was asked about is not there, so
+           the chapter post itself is gone. */
+        val threadsGone: Boolean = false,
         /* False when a files.info call failed, leaving a gap
            (fileInfoLeavesGap), while this answer was built, here or
            while loading the catalog it was read from.
@@ -50,11 +51,6 @@ class SlackPoster(
         val ts: String,
         val threadTs: String = "",
         val files: List<NamedFile>,
-    )
-    data class CatalogHit(
-        val pngName: String?,
-        val threads: List<String>,
-        val txtSeen: Boolean = false,
     )
 
     companion object {
@@ -85,38 +81,16 @@ class SlackPoster(
         fun fileMatchesTxt(hash: String, name: String, title: String) =
             fileMatchesExt(hash, "txt", name, title)
 
-        /* Channel history is the source of truth for "did we already
-           post this hash". files.list missed Chapter 374's first
-           {hash}.txt and the app posted the same bytes again. The
-           message ts is the thread — do not wait on shares. */
-        /* One history + files.list answers every missing hash. */
-        fun catalogHit(
-            hist: Iterable<HistoryMsg>,
-            files: Iterable<NamedFile>,
-            hash: String,
-            knownThreads: Collection<String> = emptyList(),
-        ): CatalogHit {
-            val threads = linkedSetOf<String>()
-            for (ts in knownThreads) if (ts.isNotEmpty()) threads.add(ts)
-            val histThreads = historyTxtThreads(hist, hash)
-            for (ts in histThreads) threads.add(ts)
-            var png: String? = null
-            var fileTxt = false
-            for (f in files) {
-                if (png == null && fileMatchesHash(hash, f.name, f.title)) {
-                    png = f.name.ifEmpty { f.title }
-                }
-                if (fileMatchesTxt(hash, f.name, f.title)) {
-                    fileTxt = true
-                    if (f.threadTs.isNotEmpty()) threads.add(f.threadTs)
-                }
-            }
-            return CatalogHit(
-                png,
-                threads.toList(),
-                txtSeen = histThreads.isNotEmpty() || fileTxt,
-            )
-        }
+        /* The thread of every {hash}.txt in the channel. History is the
+           source of truth for "did we already post this hash":
+           files.list missed Chapter 374's first {hash}.txt and the app
+           posted the same bytes again. The message ts is the thread — do
+           not wait on shares. */
+        fun txtThreads(hist: Iterable<HistoryMsg>, files: Iterable<NamedFile>, hash: String): List<String> =
+            (
+                historyTxtThreads(hist, hash) +
+                    files.filter { fileMatchesTxt(hash, it.name, it.title) }.map { it.threadTs }
+                ).filter { it.isNotEmpty() }.distinct()
 
         fun historyTxtThreads(messages: Iterable<HistoryMsg>, hash: String): List<String> {
             val seen = linkedSetOf<String>()
@@ -139,7 +113,7 @@ class SlackPoster(
         }
 
         fun collectMessageFiles(m: JSONObject, out: MutableList<JSONObject>) {
-            addMessageFiles(m.optJSONArray("files"), out)
+            addObjects(m.optJSONArray("files"), out)
             m.optJSONObject("file")?.let { out.add(it) }
             val blocks = m.optJSONArray("blocks")
             if (blocks != null) {
@@ -160,7 +134,7 @@ class SlackPoster(
             for (i in 0 until atts.length()) {
                 val a = atts.optJSONObject(i) ?: continue
                 val attAlt = a.optString("alt_text")
-                addMessageFiles(a.optJSONArray("files"), out)
+                addObjects(a.optJSONArray("files"), out)
                 a.optJSONObject("file")?.let { out.add(withBlockAlt(it, attAlt)) }
             }
         }
@@ -187,7 +161,7 @@ class SlackPoster(
             return file.put("alt_text", copied)
         }
 
-        private fun addMessageFiles(arr: JSONArray?, out: MutableList<JSONObject>) {
+        private fun addObjects(arr: JSONArray?, out: MutableList<JSONObject>) {
             if (arr == null) return
             for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { out.add(it) }
         }
@@ -327,17 +301,14 @@ class SlackPoster(
             return sec.coerceIn(1, 30) * 1000L
         }
 
-        /* History / files.list / replies all denied — waiting will not
-           produce a png. A png we already downloaded wins. A 503 or
-           network miss is not a deny. */
-        fun lookDenied(png: ByteArray?, readError: String?): Boolean =
-            png == null && readError != null && readDenied(readError)
-
-        /* Slack refused to let the bot read the channel at all. */
+        /* Slack refused to let the bot read the channel at all: waiting
+           will not produce a png. */
         fun readDenied(code: String): Boolean = when (code) {
             "missing_scope", "not_in_channel", "channel_not_found" -> true
             else -> false
         }
+
+        fun readDenied(e: Exception): Boolean = e is ApiException && readDenied(e.code)
 
         /* Whether a failed files.info leaves a gap in the answer being
            built. `code` is the ApiException code, null for any other
@@ -352,39 +323,8 @@ class SlackPoster(
             else -> true
         }
 
-        /* Slack answered and there is no png. Not a transport failure
-           and not a permission deny — the 30-day give-up may stop. */
-        fun lookMissing(png: ByteArray?, readError: String?): Boolean =
-            png == null && readError.isNullOrEmpty()
-
         fun threadGone(code: String): Boolean =
             code == "thread_not_found" || code == "message_not_found"
-
-        /* A stored Slack thread is enough — do not list the channel
-           looking for a png we already asked for in that thread. */
-        fun shouldListChannel(knownThreads: Collection<String>): Boolean =
-            knownThreads.none { it.isNotEmpty() }
-
-        /* The chapter post itself is gone: Slack answered, no png, no
-           {hash}.txt in history or files.list, and every stored thread
-           Slack was asked about came back as not there. A stored
-           thread we never got to ask about is not a confirmation. */
-        fun lookTopLevelMissing(
-            png: ByteArray?,
-            readError: String?,
-            txtSeen: Boolean,
-            knownThreadsGone: Boolean,
-        ): Boolean = png == null &&
-            readError.isNullOrEmpty() &&
-            !txtSeen &&
-            knownThreadsGone
-
-        fun lookTopLevelMissing(found: Existing): Boolean = lookTopLevelMissing(
-            found.png,
-            found.readError,
-            found.txtSeen,
-            found.knownThreadsGone,
-        )
 
         /* One history + files.list is reused for every missing hash
            in a burst. A post invalidates it so the wait sees new files. */
@@ -394,12 +334,13 @@ class SlackPoster(
         private var cachedAt = 0L
         private var cached: Catalog? = null
 
-        fun invalidateCatalog() {
-            synchronized(catalogLock) {
-                cached = null
-                cachedChannel = null
-                cachedAt = 0L
-            }
+        /* Counts the posts. A reading begun before one and finished after
+           it does not know that post, so it is not kept for others. */
+        private var posts = 0
+
+        private fun invalidateCatalog() = synchronized(catalogLock) {
+            cached = null
+            posts++
         }
     }
 
@@ -430,8 +371,7 @@ class SlackPoster(
         }
 
         /* The files named or titled {hash}.png or {hash}.txt, in
-           catalog order: every file catalogHit or a png match could
-           pick for this hash. */
+           catalog order. */
         fun filesFor(hash: String): List<CatFile> {
             val h = hash.lowercase()
             val at = sortedSetOf<Int>()
@@ -456,7 +396,7 @@ class SlackPoster(
         val bytes = text.toByteArray(Charsets.UTF_8)
         val hash = Scenes.contentHash(text)
         val name = Scenes.slackFileName(text)
-        val ticket = apiForm(
+        val ticket = api(
             "files.getUploadURLExternal",
             FormBody.Builder()
                 .add("filename", name)
@@ -477,199 +417,113 @@ class SlackPoster(
         }
         tryJoin()
         val files = JSONArray().put(JSONObject().put("id", fileId).put("title", name))
-        val done = apiJson(
-            "files.completeUploadExternal",
-            JSONObject()
-                .put("files", files)
-                .put("channel_id", channelId),
-        )
-        if (!done.optBoolean("ok", true)) {
-            throw ApiException(done.optString("error", "unknown"))
+        val done = try {
+            api(
+                "files.completeUploadExternal",
+                JSONObject()
+                    .put("files", files)
+                    .put("channel_id", channelId)
+                    .toString().toRequestBody(JSON),
+            )
+        } finally {
+            /* On a failure too: when only the reply was lost, Slack has the
+               chapter and the last reading of the channel does not say so.
+               A second try within two minutes then posted it again, a
+               picture paid for twice. */
+            invalidateCatalog()
         }
         /* completeUpload often omits shares — the thread ChatGPT replies
            in is then unknown. files.info is the second look for that
            share timestamp. */
-        var ts = shareTs(done)
-        if (ts.isNullOrEmpty()) ts = shareTs(fileInfo(fileId))
-        invalidateCatalog()
+        val ts = shareTs(done) ?: fileInfo(fileId)?.let { shareTs(it) }
         return Post(hash, ts)
     }
 
-    /* ChatGPT replies in the .txt thread as {hash}.png. Walk that
-       thread first. Replies often carry a file stub (id only); ask
-       files.info for the name and download URL. files.list is the
-       fallback when Slack omitted the share timestamp. */
-    fun waitForImage(hash: String, threadTs: String?, timeoutMs: Long = MAX_WAIT_MS): FoundPng =
-        waitForImage(hash, listOfNotNull(threadTs?.takeIf { it.isNotEmpty() }), timeoutMs)
-
-    fun waitForImage(hash: String, threads: Collection<String>, timeoutMs: Long = MAX_WAIT_MS): FoundPng {
+    /* Looks for {hash}.png until it is there, its thread is gone or the
+       time is up, and returns the last look. ChatGPT replies in the
+       .txt thread. The newest files in the channel stand in when Slack
+       never said which thread that is. */
+    fun waitForImage(hash: String, threads: Collection<String>, timeoutMs: Long): Existing {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (true) {
-            findPng(hash, threads)?.let { return it }
-            if (System.currentTimeMillis() >= deadline) {
-                throw IOException("No image came back from Slack.")
-            }
+            val found = if (threads.isEmpty()) findNewest(hash) else findInThreads(hash, threads)
+            if (found.png != null || found.threadsGone || System.currentTimeMillis() >= deadline) return found
             Thread.sleep(POLL_MS)
         }
     }
 
-    private fun findPng(hash: String, threadTs: String?): FoundPng? {
-        if (!threadTs.isNullOrEmpty()) {
-            try {
-                return pickImage(hash, replies(threadTs))
-            } catch (e: ApiException) {
-                if (threadGone(e.code)) throw e
-                if (e.code == "missing_scope") return null
-                throw e
-            }
-        }
-        try {
-            return pickImage(hash, listedFiles())
-        } catch (e: ApiException) {
-            if (e.code == "missing_scope") return null
-            throw e
-        }
+    private fun findNewest(hash: String): Existing {
+        val got = pickImage(hash, listedFiles(maxPages = 1))
+        return Existing(got?.bytes, emptyList(), alt = got?.alt.orEmpty())
     }
 
-    fun findExistingMany(
-        wants: List<Pair<String, Collection<String>>>,
-    ): Map<String, Existing> {
-        if (wants.isEmpty()) return emptyMap()
-        val out = linkedMapOf<String, Existing>()
-        var cat: Catalog? = null
-        for ((hash, threads) in wants) {
-            if (hash.isEmpty() || hash in out) continue
-            val known = threads.filter { it.isNotEmpty() }
-            out[hash] = if (!shouldListChannel(known)) {
-                findInThreads(hash, known)
-            } else {
-                val loaded = cat ?: catalog().also { cat = it }
-                findExisting(hash, threads, loaded)
-            }
-        }
-        return out
-    }
+    /* A stored thread is enough: the channel is listed only for a chapter
+       with none. Throws when Slack would not let the app read and no png
+       turned up anyway. */
+    fun findExisting(hash: String, threads: Collection<String>): Existing =
+        if (threads.isNotEmpty()) findInThreads(hash, threads) else findInCatalog(hash, catalog())
 
-    /* Stored request threads, then every {hash}.txt in channel
-       history, then files.list. History first — files.list missed
-       Chapter 374's first upload of the same hash. Threads are
-       returned even when the png cannot be downloaded, so a miss
-       does not post a second {hash}.txt. */
-    fun findExisting(hash: String, knownThreads: Collection<String> = emptyList()): Existing {
-        val known = knownThreads.filter { it.isNotEmpty() }
-        if (!shouldListChannel(known)) return findInThreads(hash, known)
-        return findExisting(hash, known, catalog())
-    }
-
-    /* Walk only the stored threads. Slack saying the message is gone
-       is how the chapter row drops that link — a miss is not. */
-    fun findInThreads(hash: String, threads: Collection<String>): Existing {
-        val known = threads.filter { it.isNotEmpty() }.toSet()
-        var png: ByteArray? = null
-        var alt = ""
-        var readError: String? = null
-        var txtSeen = false
+    /* Walk these threads only, as far as the one holding the png. */
+    private fun findInThreads(hash: String, threads: Collection<String>): Existing {
+        var refused: ApiException? = null
         var complete = true
-        val knownLive = mutableSetOf<String>()
-        val knownGone = mutableSetOf<String>()
-        for (ts in known) {
+        var gone = 0
+        for (ts in threads) {
             try {
-                val files = replies(ts)
-                knownLive.add(ts)
-                txtSeen = true
-                if (png == null) {
-                    val got = pickImage(hash, files) { complete = false }
-                    if (got != null) {
-                        png = got.bytes
-                        alt = got.alt
-                    }
-                }
+                val got = pickImage(hash, replies(ts)) { complete = false } ?: continue
+                return Existing(got.bytes, threads.toList(), got.alt, complete = complete)
             } catch (e: ApiException) {
                 log("Slack thread: ${describe(e.code)}")
-                if (readError == null && readDenied(e.code)) {
-                    readError = e.code
-                }
-                if (threadGone(e.code)) knownGone.add(ts)
-                if (e.code != "missing_scope" && !threadGone(e.code)) {
-                    throw e
+                when {
+                    threadGone(e.code) -> gone++
+                    e.code == "missing_scope" -> refused = e
+                    else -> throw e
                 }
             }
         }
-        val knownThreadsGone = known.isNotEmpty() &&
-            knownLive.isEmpty() &&
-            knownGone.containsAll(known)
-        return Existing(png, known.toList(), readError, alt, txtSeen, knownThreadsGone, complete)
+        refused?.let { throw it }
+        return Existing(
+            null, threads.toList(),
+            threadsGone = threads.isNotEmpty() && gone == threads.size, complete = complete,
+        )
     }
 
-    fun findExisting(
-        hash: String,
-        knownThreads: Collection<String>,
-        catalog: Catalog,
-    ): Existing {
+    /* The png if files.list names it, else the thread of every {hash}.txt
+       in channel history and files.list. History first — files.list missed
+       Chapter 374's first upload of the same hash. Threads are returned
+       even when there is no png, so a miss does not post a second
+       {hash}.txt. */
+    fun findInCatalog(hash: String, catalog: Catalog): Existing {
         val candidates = catalog.filesFor(hash)
-        val named = candidates.map { NamedFile(it.name, it.title, it.threadTs) }
-        val hit = catalogHit(catalog.hist, named, hash, knownThreads)
-        var png: ByteArray? = null
-        var alt = ""
-        var readError = catalog.readError
-        var txtSeen = hit.txtSeen
+        val threads = txtThreads(catalog.hist, candidates.map { NamedFile(it.name, it.title, it.threadTs) }, hash)
         var complete = catalog.complete
-        val known = knownThreads.filter { it.isNotEmpty() }.toSet()
-        val knownLive = mutableSetOf<String>()
-        val knownGone = mutableSetOf<String>()
-        if (hit.pngName != null) {
-            val file = candidates.firstOrNull {
-                fileMatchesHash(hash, it.name, it.title)
-            }
-            if (file != null) {
-                val full = withDescription(file.file) { complete = false }
-                png = download(full)
-                alt = fileAlt(full)
+        candidates.firstOrNull { fileMatchesHash(hash, it.name, it.title) }?.let { listed ->
+            val full = withDescription(listed.file) { complete = false }
+            download(full)?.let {
+                return Existing(it, threads, fileAlt(full), complete = complete)
             }
         }
-        if (png == null) {
-            for (ts in hit.threads) {
-                try {
-                    val files = replies(ts)
-                    if (ts in known) knownLive.add(ts)
-                    txtSeen = true
-                    val got = pickImage(hash, files) { complete = false }
-                    if (got != null) {
-                        png = got.bytes
-                        alt = got.alt
-                        break
-                    }
-                } catch (e: ApiException) {
-                    log("Slack thread: ${describe(e.code)}")
-                    if (readError == null && readDenied(e.code)) {
-                        readError = e.code
-                    }
-                    if (threadGone(e.code) && ts in known) knownGone.add(ts)
-                    if (e.code != "missing_scope" && !threadGone(e.code)) {
-                        throw e
-                    }
-                }
-            }
-        }
-        val knownThreadsGone = known.isNotEmpty() &&
-            knownLive.isEmpty() &&
-            knownGone.containsAll(known)
-        return Existing(png, hit.threads, readError, alt, txtSeen, knownThreadsGone, complete)
+        val found = findInThreads(hash, threads)
+        if (found.png == null) catalog.readError?.let { throw ApiException(it) }
+        return found.copy(complete = complete && found.complete)
     }
 
     fun catalog(): Catalog {
         val now = System.currentTimeMillis()
-        synchronized(catalogLock) {
+        val before = synchronized(catalogLock) {
             val hit = cached
             if (hit != null && cachedChannel == channelId && now - cachedAt < CATALOG_TTL_MS) {
                 return hit
             }
+            posts
         }
         val fresh = loadCatalog()
         synchronized(catalogLock) {
-            cachedChannel = channelId
-            cachedAt = System.currentTimeMillis()
-            cached = fresh
+            if (posts == before) {
+                cachedChannel = channelId
+                cachedAt = System.currentTimeMillis()
+                cached = fresh
+            }
         }
         return fresh
     }
@@ -687,12 +541,12 @@ class SlackPoster(
         val files = mutableListOf<CatFile>()
         var complete = true
         try {
-            val listed = listedFilesAll()
+            val listed = listedFiles(maxPages = 20)
             for (stub in listed) {
                 val file = hydrate(stub) { complete = false }
                 val name = file.optString("name")
                 val title = file.optString("title")
-                val ts = threadTsOf(file).orEmpty()
+                val ts = shareTsOf(file).orEmpty()
                 files.add(CatFile(name, title, ts, file))
             }
             log("Read the Slack channel — ${msgs.size} messages and ${files.size} files")
@@ -702,25 +556,6 @@ class SlackPoster(
             if (e.code != "missing_scope") throw e
         }
         return Catalog(msgs, files, readError, complete)
-    }
-
-    private fun findPng(hash: String, threads: Collection<String>): FoundPng? {
-        val known = threads.filter { it.isNotEmpty() }
-        if (known.isEmpty()) return findPng(hash, null as String?)
-        var gone = 0
-        for (ts in known) {
-            try {
-                findPng(hash, ts)?.let { return it }
-            } catch (e: ApiException) {
-                if (threadGone(e.code)) {
-                    gone++
-                    continue
-                }
-                throw e
-            }
-        }
-        if (gone == known.size) throw ApiException("thread_not_found")
-        return null
     }
 
     /* `failed` hears of each files.info call that failed on the way
@@ -750,33 +585,28 @@ class SlackPoster(
     /* Fill name / url_private when the list or reply only had an id.
        Title alone is not enough to skip — Slack often invents a caption
        while leaving name blank. Does not fetch alt_txt: files.list
-       already has name+url, and catalog hydrate runs on every file.
-       A failed files.info answers `file` as it was, and calls `failed` if
-       that leaves a gap (fileInfoLeavesGap). */
-    private fun hydrate(file: JSONObject, failed: () -> Unit): JSONObject {
-        val url = file.optString("url_private_download").ifEmpty {
-            file.optString("url_private")
-        }
-        if (file.optString("name").isNotEmpty() && url.isNotEmpty()) return file
-        val id = file.optString("id")
-        if (id.isEmpty()) return file
-        val info = fileInfoOrNull(id, failed) ?: return file
-        return info.optJSONObject("file") ?: file
-    }
+       already has name+url, and catalog hydrate runs on every file. */
+    private fun hydrate(file: JSONObject, failed: () -> Unit): JSONObject =
+        if (file.optString("name").isNotEmpty() && fileUrl(file).isNotEmpty()) file
+        else lookedUp(file, failed)
 
     /* files.list omits Image description (alt_txt). After we have
-       matched {hash}.png, ask files.info for that one file. A failed
-       files.info answers `file` as it was, and calls `failed` if
-       that leaves a gap (fileInfoLeavesGap). */
-    private fun withDescription(file: JSONObject, failed: () -> Unit): JSONObject {
-        if (!needsFileInfo(file)) return file
-        val id = file.optString("id")
-        val info = fileInfoOrNull(id, failed) ?: return file
-        return info.optJSONObject("file") ?: file
+       matched {hash}.png, ask files.info for that one file. */
+    private fun withDescription(file: JSONObject, failed: () -> Unit): JSONObject =
+        if (needsFileInfo(file)) lookedUp(file, failed) else file
+
+    /* `file` as files.info has it. A failed call answers `file` as it was,
+       and calls `failed` if that leaves a gap (fileInfoLeavesGap). */
+    private fun lookedUp(file: JSONObject, failed: () -> Unit): JSONObject {
+        val id = file.optString("id").ifEmpty { return file }
+        return fileInfo(id, failed)?.optJSONObject("file") ?: file
     }
 
+    private fun fileUrl(file: JSONObject): String =
+        file.optString("url_private_download").ifEmpty { file.optString("url_private") }
+
     private fun replies(threadTs: String): List<JSONObject> {
-        val json = apiForm(
+        val json = api(
             "conversations.replies",
             FormBody.Builder()
                 .add("channel", channelId)
@@ -785,38 +615,21 @@ class SlackPoster(
                 .add("limit", "50")
                 .build(),
         )
-        val out = mutableListOf<JSONObject>()
-        val msgs = json.optJSONArray("messages") ?: return out
-        for (i in 0 until msgs.length()) {
-            val m = msgs.optJSONObject(i) ?: continue
-            collectMessageFiles(m, out)
-        }
-        return out
+        val messages = mutableListOf<JSONObject>()
+        addObjects(json.optJSONArray("messages"), messages)
+        return mutableListOf<JSONObject>().also { out -> messages.forEach { collectMessageFiles(it, out) } }
     }
 
-    /* Do not filter types=images — Slack then misses some thread uploads.
-       Match {hash}.png after hydrate. */
-    private fun listedFiles(): List<JSONObject> {
-        val json = apiForm(
-            "files.list",
-            FormBody.Builder()
-                .add("channel", channelId)
-                .add("count", "50")
-                .build(),
-        )
-        val out = mutableListOf<JSONObject>()
-        addFiles(json.optJSONArray("files"), out)
-        return out
-    }
-
-    /* Every file Slack will give us in this channel — a retry after
-       give-up has to see older {hash}.txt posts, not only the last 50. */
-    private fun listedFilesAll(): List<JSONObject> {
+    /* The channel's files, newest first, 100 to a page. A look after the
+       wait has to see older {hash}.txt posts, not only the last page.
+       Do not filter types=images — Slack then misses some thread uploads.
+       Each file carries its shares when Slack has them: asking files.info
+       for every one is what rate-limited a 344-file channel. */
+    private fun listedFiles(maxPages: Int): List<JSONObject> {
         val out = mutableListOf<JSONObject>()
         var page = 1
-        var pages = 1
-        while (page <= pages && page <= 20) {
-            val json = apiForm(
+        do {
+            val json = api(
                 "files.list",
                 FormBody.Builder()
                     .add("channel", channelId)
@@ -824,19 +637,11 @@ class SlackPoster(
                     .add("page", page.toString())
                     .build(),
             )
-            addFiles(json.optJSONArray("files"), out)
-            pages = json.optJSONObject("paging")?.optInt("pages", 1) ?: 1
-            if (pages < 1) break
-            page++
-        }
+            addObjects(json.optJSONArray("files"), out)
+            val pages = json.optJSONObject("paging")?.optInt("pages", 1) ?: 1
+        } while (page++ < minOf(pages, maxPages))
         return out
     }
-
-    /* files.list already carries shares when Slack has them.
-       Do not ask files.info for every listed file — that is what
-       rate-limited a 344-file channel. History is the source of
-       truth for {hash}.txt threads. */
-    private fun threadTsOf(file: JSONObject): String? = shareTsOf(file)
 
     /* Top-level channel messages. The png lives in the txt thread,
        so history is only used to find {hash}.txt and its ts. */
@@ -853,11 +658,8 @@ class SlackPoster(
                     .add("channel", channelId)
                     .add("limit", "200")
                 if (cursor.isNotEmpty()) body.add("cursor", cursor)
-                val json = apiForm("conversations.history", body.build())
-                val msgs = json.optJSONArray("messages") ?: JSONArray()
-                for (i in 0 until msgs.length()) {
-                    msgs.optJSONObject(i)?.let { out.add(it) }
-                }
+                val json = api("conversations.history", body.build())
+                addObjects(json.optJSONArray("messages"), out)
                 val next = json.optJSONObject("response_metadata")
                     ?.optString("next_cursor").orEmpty()
                 if (next.isEmpty()) break
@@ -865,35 +667,19 @@ class SlackPoster(
             }
         } catch (e: ApiException) {
             log("Could not read Slack history after ${out.size} messages: ${describe(e.code)}")
-            if (e.code != "missing_scope" && e.code != "not_in_channel" &&
-                e.code != "channel_not_found" &&
-                e.code != "method_not_supported_for_channel_type"
-            ) {
-                throw e
-            }
+            if (!readDenied(e.code) && e.code != "method_not_supported_for_channel_type") throw e
             return ChannelHist(out, e.code)
         }
         return ChannelHist(out)
     }
 
-    private fun addFiles(arr: JSONArray?, out: MutableList<JSONObject>) {
-        if (arr == null) return
-        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { out.add(it) }
-    }
-
     private fun download(file: JSONObject): ByteArray? {
-        val url = file.optString("url_private_download").ifEmpty {
-            file.optString("url_private")
-        }
+        val url = fileUrl(file)
         if (url.isEmpty()) {
             log("download ${file.optString("id")} ${file.optString("name")} no url")
             return null
         }
-        val req = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $token")
-            .build()
-        client.newCall(req).execute().use { r ->
+        client.newCall(authorized(url).build()).execute().use { r ->
             if (!r.isSuccessful) {
                 log("download ${file.optString("name")} http ${r.code}")
                 throw IOException("Could not download the Slack image (${r.code}).")
@@ -902,14 +688,11 @@ class SlackPoster(
         }
     }
 
-    private fun fileInfo(fileId: String): JSONObject = fileInfoOrNull(fileId) ?: JSONObject()
-
-    /* null when the call failed, which an empty answer cannot tell
-       apart. `gap` hears of a failure that leaves a gap
+    /* null when the call failed. `gap` hears of a failure that leaves a gap
        (fileInfoLeavesGap). */
-    private fun fileInfoOrNull(fileId: String, gap: () -> Unit = {}): JSONObject? {
+    private fun fileInfo(fileId: String, gap: () -> Unit = {}): JSONObject? {
         return try {
-            apiForm(
+            api(
                 "files.info",
                 FormBody.Builder().add("file", fileId).build(),
             )
@@ -933,7 +716,7 @@ class SlackPoster(
 
     private fun tryJoin() {
         try {
-            apiForm(
+            api(
                 "conversations.join",
                 FormBody.Builder().add("channel", channelId).build(),
             )
@@ -942,26 +725,11 @@ class SlackPoster(
         }
     }
 
-    private fun apiForm(method: String, body: FormBody): JSONObject {
-        val req = Request.Builder()
-            .url("$API/$method")
-            .header("Authorization", "Bearer $token")
-            .post(body)
-            .build()
-        return execute(req)
-    }
+    private fun authorized(url: String): Request.Builder =
+        Request.Builder().url(url).header("Authorization", "Bearer $token")
 
-    private fun apiJson(method: String, body: JSONObject): JSONObject {
-        val req = Request.Builder()
-            .url("$API/$method")
-            .header("Authorization", "Bearer $token")
-            .header("Content-Type", "application/json")
-            .post(body.toString().toRequestBody(JSON))
-            .build()
-        return execute(req)
-    }
-
-    private fun execute(req: Request): JSONObject {
+    private fun api(method: String, body: RequestBody): JSONObject {
+        val req = authorized("$API/$method").post(body).build()
         var attempt = 0
         while (true) {
             val wait = client.newCall(req).execute().use { r ->
