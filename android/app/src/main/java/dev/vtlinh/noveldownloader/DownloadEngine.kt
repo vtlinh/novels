@@ -464,11 +464,6 @@ class DownloadEngine(
         if (evicted > 0) log("$evicted file(s) the site no longer lists moved out of the numbering")
     }
 
-    /* Sites often append "- {author}" to the title. Folder names and the
-       novels list carry the bare title; the author is stored separately. */
-    private fun bareTitle(site: Site, doc: org.jsoup.nodes.Document): String? =
-        site.title(doc)?.let { Extractor.stripAuthor(it, site.author(doc)) }
-
     /* The novel's folder, as the download names it: the stored English
        title when there is one, otherwise the site's own title sanitised.
        Null when it isn't there yet — nothing downloaded, nothing to fix. */
@@ -490,7 +485,7 @@ class DownloadEngine(
            this one's listing. */
         val name = store.dirNameFor(folderKey, slug)
             ?: store.getTitle(folderKey, slug)
-            ?: Extractor.sanitize(bareTitle(site, doc) ?: slug)
+            ?: Extractor.sanitize(site.bareTitle(doc) ?: slug)
         DocumentFile.fromTreeUri(context, treeUri)?.findFile(name)?.takeIf { it.isDirectory }
     } catch (e: Exception) {
         null
@@ -975,7 +970,7 @@ class DownloadEngine(
             status("Error: could not read the book")
             return
         }
-        val book = ImportedBook.withSiteData(fileBook, bareTitle(site, doc), site.author(doc), site.description(doc))
+        val book = ImportedBook.withSiteData(fileBook, site.bareTitle(doc), site.author(doc), site.description(doc))
         try {
             BookImport.save(context, treeUri, book, slug, base) { line -> status(line) }
         } catch (e: ImportedBook.CannotRead) {
@@ -1080,7 +1075,7 @@ class DownloadEngine(
         if (first.body == null) return@withContext null
         val doc = Jsoup.parse(first.body, base)
         if (expectTitle != null && expectTitle.isNotBlank()) {
-            val pageTitle = bareTitle(site, doc).orEmpty()
+            val pageTitle = site.bareTitle(doc).orEmpty()
             if (!Extractor.sameNovelTitle(pageTitle, expectTitle)) {
                 log("! $slug: $base is \"$pageTitle\", not \"$expectTitle\" — not acting on it")
                 return@withContext null
@@ -1360,7 +1355,7 @@ class DownloadEngine(
             saveBookFile(site, base, slug, doc, treeUri, staged?.file)
             return@withContext
         }
-        val title = bareTitle(site, doc) ?: slug
+        val title = site.bareTitle(doc) ?: slug
         val listDoc = listingDoc(site, base, slug, doc)
         if (listDoc == null) {
             log("Could not load the chapter list for $base")

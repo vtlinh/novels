@@ -88,7 +88,7 @@ data class NovelPageInfo(
         private val client by lazy { SiteHttp.newClient() }
 
         fun from(site: Site, doc: Document) = NovelPageInfo(
-            title = site.title(doc)?.let { Extractor.stripAuthor(it, site.author(doc)) },
+            title = site.bareTitle(doc),
             author = site.author(doc),
             altNames = site.alternativeNames(doc),
             genres = site.genres(doc),

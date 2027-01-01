@@ -166,6 +166,10 @@ interface Site {
 
     fun title(doc: Document): String?
 
+    /* Sites often append "- {author}" to the title. Folder names and the
+       novels list carry the bare title; the author is stored separately. */
+    fun bareTitle(doc: Document): String? = title(doc)?.let { Extractor.stripAuthor(it, author(doc)) }
+
     fun author(doc: Document): String?
 
     /* Alternative / other titles the site lists for this novel. Null when the

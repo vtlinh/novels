@@ -61,15 +61,23 @@ object SiteCover {
        the details the page gives. The status check skips a finished novel for
        good, so without this one that came without a cover stays without.
 
-       Asked once per app run: a novel its site no longer has, or has no cover
-       for, would otherwise be asked about each time the Library is drawn. */
-    fun fill(context: Context, store: DownloadStore, folder: String, rec: NovelRec, display: String): Boolean {
+       Asked once per app run, whatever the answer: a novel its site no longer
+       has, or has no cover for, would otherwise be asked about each time the
+       Library is drawn. */
+    suspend fun fill(context: Context, store: DownloadStore, folder: String, rec: NovelRec, display: String): Boolean {
         for (url in NovelCheck.candidates(rec.url, rec.slug)) {
             val site = Sites.forUrl(url) ?: continue
-            /* the site asked the app to wait: leave this novel for a later turn */
-            if (Pace.heldFor(site) > 0) return false
-            if (!asked.add(url)) continue
-            val info = try { NovelPageInfo.fetch(url) } catch (e: Exception) { null } ?: continue
+            if (url in asked) continue
+            /* when the site asks the app to wait, leave this novel for a later turn */
+            if (!Pace.await(site) { Pace.heldFor(site) > 0 }) return false
+            asked.add(url)
+            val info = try {
+                NovelPageInfo.fetch(url)
+            } catch (e: Exception) {
+                null
+            } finally {
+                Pace.release(site)
+            } ?: continue
             /* the recorded address is this novel; a guessed one has to show it */
             if (url != rec.url && !Extractor.sameNovelTitle(info.title.orEmpty(), rec.title.ifEmpty { display })) continue
             try {
@@ -89,12 +97,12 @@ object SiteCover {
         isPicture: (ByteArray) -> Boolean,
         get: (String) -> ByteArray,
     ): ByteArray {
-        var problem = IOException("the site did not send a picture")
+        var problem: Exception = IOException("the site did not send a picture")
         for (url in urls) {
             try {
                 val image = get(url)
                 if (isPicture(image)) return image
-            } catch (e: IOException) {
+            } catch (e: Exception) {
                 problem = e
             }
         }

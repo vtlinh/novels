@@ -20,11 +20,12 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 
 /* Library (launcher): every novel in the saved download folder, resumable with
    one tap — no URLs to remember. Rows come from three sources, deduped by slug:
@@ -53,7 +54,6 @@ class NovelListActivity : AppCompatActivity() {
         private const val PREF_READ_TAB = "libraryShowRead"
 
         private const val COVERS_PER_REDRAW = 5
-        private const val COVER_GAP_MS = 300L
     }
 
     private val prefs by lazy { appPrefs }
@@ -1239,28 +1239,31 @@ class NovelListActivity : AppCompatActivity() {
 
     private var coverJob: Job? = null
 
+    /* covers saved that the list has not been drawn with yet */
+    private val coversToShow = AtomicInteger(0)
+
     /* Fill in missing covers, one novel at a time so a site is not hit with
        the whole library at once: from the novel's own page, or by a search for
        a book added from a file, which has no site. The list is drawn again as
-       covers arrive, so the pictures show. */
+       covers arrive, so the pictures show.
+
+       Each drawing starts this over with the rows it listed; a novel already
+       asked about is not asked again. */
     private fun fetchCovers(folder: String, rows: List<Row>) {
-        if (coverJob?.isActive == true) return
+        coverJob?.cancel()
         coverJob = lifecycleScope.launch(Dispatchers.IO) {
-            var unseen = 0
             suspend fun show() {
-                if (unseen == 0) return
-                unseen = 0
-                withContext(Dispatchers.Main) { render() }
+                if (coversToShow.getAndSet(0) > 0) withContext(Dispatchers.Main) { render() }
             }
             for (row in rows.filter { SiteCover.missing(this@NovelListActivity, it.rec.slug) }) {
+                ensureActive()
                 val rec = row.rec
                 val found = if (BookCover.needsLookup(rec.url, rec.slug, rec.title)) {
                     BookCoverFetch.forNovel(this@NovelListActivity, rec.slug, rec.title, rec.author)
                 } else {
                     SiteCover.fill(this@NovelListActivity, store, folder, rec, row.display)
                 }
-                if (found && ++unseen == COVERS_PER_REDRAW) show()
-                delay(maxOf(COVER_GAP_MS, Sites.forUrl(rec.url)?.requestGapMs ?: 0L))
+                if (found && coversToShow.incrementAndGet() >= COVERS_PER_REDRAW) show()
             }
             show()
         }
