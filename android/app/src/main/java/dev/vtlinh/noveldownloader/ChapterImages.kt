@@ -69,7 +69,7 @@ object ChapterImages {
 
     /* Around the check for a chapter's picture and the save of a new one:
        the reader's wait and the background pass can both be handed the
-       same png, and would write it twice. Only disk work runs under it. */
+       same png, and would write it twice. Nothing under it waits for Slack. */
     private val saveLocks = KeyedLocks()
     /* Polls and auto posts must outlive the chapter list: opening the
        reader finishes that screen and would cancel a lifecycle-scoped
@@ -948,6 +948,7 @@ object ChapterImages {
                         report("${ask.where} — asking Slack to make a picture")
                         val post = slack.postChapter(text)
                         ask.markAsked(post.hash, post.threadTs.orEmpty(), System.currentTimeMillis())
+                        report("${ask.where} — asked Slack to make a picture")
                         post.hash
                     }
                     Look.SAVED, Look.GAVE_UP -> return ask.answer(look)
@@ -1028,10 +1029,11 @@ object ChapterImages {
     private class Novel(val ctx: Context, val folder: String, val dirName: String, val slug: String) {
         private val treeUri = Uri.parse(folder)
         private val names by lazy {
-            val order = try {
-                DownloadStore.of(ctx).getChapterOrder(folder, slug)
-            } catch (e: Exception) { emptyMap() }
+            /* No order, no list: chapterNames keeps the list it makes, and
+               one made without the site's order would stay, and choose the
+               wrong chapters to pay for. The next pass asks again. */
             try {
+                val order = DownloadStore.of(ctx).getChapterOrder(folder, slug)
                 ChapterListActivity.chapterNames(ctx, treeUri, dirName, order, slug)
             } catch (e: Exception) { null }
         }
