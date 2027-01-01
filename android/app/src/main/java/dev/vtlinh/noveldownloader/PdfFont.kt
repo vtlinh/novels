@@ -113,7 +113,7 @@ internal class PdfFont private constructor(
                         for (code in first..minOf(last, 0xFFFF)) {
                             val k = code - first
                             out[code] = when (letter) {
-                                is ByteArray -> String(letter, Charsets.UTF_16BE).let { it.dropLast(1) + it.takeLast(1).map { last -> last + k }.joinToString("") }
+                                is ByteArray -> String(letter, Charsets.UTF_16BE).let { it.dropLast(1) + (it.last() + k) }
                                 is List<*> -> String(letter.getOrNull(k) as? ByteArray ?: break, Charsets.UTF_16BE)
                                 else -> break
                             }

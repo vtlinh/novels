@@ -70,7 +70,7 @@ internal class PdfFile(private val bytes: ByteArray) {
         repeat((pack.dict["N"] as? Double)?.toInt() ?: return) {
             val id = (head.next() as? Double)?.toInt() ?: return
             val at = (head.next() as? Double)?.toInt() ?: return
-            if (first + at in data.indices) out[id] = Obj(id, PdfReader(data, first + at).next(), null)
+            out[id] = Obj(id, PdfReader(data, first + at).next(), null)
         }
     }
 
