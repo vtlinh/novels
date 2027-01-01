@@ -30,10 +30,6 @@ object SmallPictures {
     const val EXT = ".webp"
     const val MIME = "image/webp"
 
-    /* Left and right of a picture in PictureGallery, the widest place one
-       is shown with the phone upright. */
-    const val EDGE_DP = 18
-
     private const val DONE_KEY = "smallPicturesDone"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -53,7 +49,7 @@ object SmallPictures {
     }
 
     internal fun shownWidth(screenW: Int, screenH: Int, density: Float): Int =
-        (minOf(screenW, screenH) - (2 * EDGE_DP * density).toInt()).coerceAtLeast(1)
+        (minOf(screenW, screenH) - (2 * PictureGallery.EDGE_DP * density).toInt()).coerceAtLeast(1)
 
     /* Never larger than the picture is. */
     internal fun fitWidth(w: Int, h: Int, maxW: Int): Pair<Int, Int> =
@@ -78,7 +74,7 @@ object SmallPictures {
         opts.inJustDecodeBounds = false
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             ?.let { scaled(it, maxW) }
-            ?.let { webp(it) }
+            ?.let { small -> webp(small).also { small.recycle() } }
             ?.takeIf { BitmapFactory.decodeByteArray(it, 0, it.size) != null }
     } catch (e: OutOfMemoryError) { null }
 
@@ -114,6 +110,8 @@ object SmallPictures {
                 convertAll(app)
             } catch (e: Exception) {
                 log("could not make the saved pictures smaller (${e.message})")
+            } catch (e: OutOfMemoryError) {
+                log("could not make the saved pictures smaller, the phone is short of memory")
             } finally {
                 running.set(false)
             }
@@ -128,8 +126,12 @@ object SmallPictures {
         var before = 0L
         var after = 0L
         var count = 0
+        val root = Uri.parse(folder)
+        val dirs = Saf.childrenOrNull(ctx.contentResolver, root, Saf.rootId(root), includeSize = false)
+            ?.mapTo(HashSet()) { it.name } ?: return
         for ((novel, images) in picturesByFolder(store, folder)) {
             val (slug, dirName) = novel
+            if (dirName !in dirs) continue
             try {
                 val shelf = ChapterImages.PictureFolder.open(ctx, folder, dirName, slug, make = false)
                 if (shelf == null) { settled = false; continue }
@@ -159,13 +161,13 @@ object SmallPictures {
     }
 
     /* The pictures to look at, by novel and the name of the folder they are
-       in. The address a picture was saved at says which folder that is; the
-       one on record, or the guess, is for an old row without one. */
+       in. The address a picture was saved at says which folder that is. An
+       old row without one goes by the folder on record, and is left alone
+       when there is none: a guess can be another novel's folder. */
     private fun picturesByFolder(store: DownloadStore, folder: String): Map<Pair<String, String>, List<String>> =
-        store.picturesNotEnding(folder, EXT).groupBy { (slug, image) ->
-            slug to (ChapterImages.novelFolderNameOf(image)
-                ?: store.dirNameFor(folder, slug) ?: store.dirNameOrGuess(folder, slug, ""))
-        }.mapValues { (_, pictures) -> pictures.map { it.second } }
+        store.picturesNotEnding(folder, EXT).mapNotNull { (slug, image) ->
+            (ChapterImages.novelFolderNameOf(image) ?: store.dirNameFor(folder, slug))?.let { (slug to it) to image }
+        }.groupBy({ it.first }, { it.second })
 
     private fun log(msg: String) = DownloadService.appendLog("image: $msg")
 }

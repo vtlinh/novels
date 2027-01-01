@@ -888,9 +888,12 @@ object ChapterImages {
         /* Write a new png, or only the caption when the file is already
            on disk. A blank incoming alt keeps a stored caption. */
         private fun keep(png: ByteArray, alt: String) = saveLocks.withLock(key) {
-            val existing = image
-            if (existing != null) {
-                store.setChapterImage(folder, slug, chapter, existing, alt)
+            /* read and written in one step, or the record could go back to a
+               file that was converted in between, and is gone */
+            val described = synchronized(placing) {
+                image?.also { store.setChapterImage(folder, slug, chapter, it, alt) }
+            }
+            if (described != null) {
                 if (showAlt(alt)) report("$where — saved the picture's description")
             } else {
                 val dir = PictureFolder.open(ctx, folder, dirName, slug)
@@ -1456,7 +1459,11 @@ object ChapterImages {
         val used = HashSet<String>()
         val saved = ArrayList<Pair<String, String>>()
         for ((bytes, alt) in images) {
-            val small = importedPicture(bytes) ?: continue
+            val small = importedPicture(bytes)
+            if (small == null) {
+                log("${describe(dirName, chapter)} — a picture in the file could not be opened")
+                continue
+            }
             try {
                 saved.add(dir.write(chapter, small, used) to alt)
             } catch (e: Exception) {
@@ -1555,7 +1562,7 @@ object ChapterImages {
             }
             keepCaptionLooks(ctx, slug, oldName, newName)
             files.remove(oldName)
-            if (!Saf.delete(cr, tree, oldId)) log("could not delete $oldName, its smaller copy is in use")
+            if (!Saf.delete(cr, tree, oldId)) log("could not delete the old $oldName, the app now uses $newName")
             fun uri(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree, id)
             Converted(uri(oldId), uri(newId), old.size, small.size)
         }

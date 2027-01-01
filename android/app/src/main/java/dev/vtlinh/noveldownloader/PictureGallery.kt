@@ -31,6 +31,9 @@ import kotlinx.coroutines.withContext
    This is an overlay on the activity window, not a Dialog. */
 object PictureGallery {
 
+    /* Left and right of each picture. No other place shows one wider. */
+    const val EDGE_DP = 18
+
     private var shown: Pair<View, OnBackPressedCallback>? = null
 
     /* The picture cache's size in bytes: an eighth of what this app
@@ -108,7 +111,7 @@ object PictureGallery {
                 setOnClickListener { close() }
             },
         )
-        val pad = dp(SmallPictures.EDGE_DP)
+        val pad = dp(EDGE_DP)
         val boxW = activity.resources.displayMetrics.widthPixels - pad * 2
         val slotH = ChapterImages.galleryImageSlot(
             activity.resources.displayMetrics.heightPixels,
