@@ -10,11 +10,8 @@ import org.junit.Test
 /* Auto-generate picks chapters N ≥ from where (N − from) is a
    multiple of every, at most one per the wait in Settings. The next due
    N that is not downloaded yet waits — a later due chapter is
-   not used in its place. A wait older than 30 days is dropped
-   only after a Slack look completed and found no png. The wait
-   also stops as soon as Slack confirms the chapter post itself
-   is gone. A network miss is not a look. A posted chapter
-   shows Poll image instead of Generate. */
+   not used in its place. A posted chapter shows Poll image instead
+   of Generate. */
 class ChapterImagesTest {
 
     @Test
@@ -29,37 +26,51 @@ class ChapterImagesTest {
         assertTrue(ChapterImages.expired(0L, ChapterImages.GIVE_UP_MS))
     }
 
+    private fun look(
+        png: ByteArray? = null,
+        threads: List<String> = listOf("1.1"),
+        gone: Boolean = false,
+        onDisk: Boolean = false,
+        askedAt: Long? = 1_000_000L,
+        after: Long = 60_000L,
+    ) = ChapterImages.lookOf(
+        SlackPoster.Existing(png, threads, threadsGone = gone), onDisk, askedAt, 1_000_000L + after,
+    )
+
+    /* One miss used to end the wait: a picture Slack finished later was
+       only fetched when the reader tapped Poll image. */
     @Test
-    fun `an expired wait is not dropped until Slack found nothing`() {
-        val start = 1_000_000L
-        val past = start + 2 * ChapterImages.GIVE_UP_MS
-        assertFalse(ChapterImages.mayDrop(start, looked = false, foundNothing = true, past))
-        assertTrue(ChapterImages.mayDrop(start, looked = true, foundNothing = true, past))
-        assertFalse(ChapterImages.mayDrop(start, looked = true, foundNothing = false, past))
-        assertFalse(ChapterImages.mayDrop(start, looked = true, foundNothing = true, start + ChapterImages.GIVE_UP_MS - 1))
-        assertFalse(ChapterImages.mayDrop(start, looked = false, foundNothing = true, start))
-        assertFalse(ChapterImages.mayDrop(start, looked = true, foundNothing = false, start))
+    fun `a posted chapter with no picture yet is looked for again until 30 days are up`() {
+        assertEquals(ChapterImages.Look.WAITING, look())
+        assertEquals(ChapterImages.Look.WAITING, look(after = ChapterImages.GIVE_UP_MS - 1))
+        assertEquals(ChapterImages.Look.GAVE_UP, look(after = ChapterImages.GIVE_UP_MS))
+        /* posted, but Slack never said in which thread */
+        assertEquals(ChapterImages.Look.WAITING, look(threads = emptyList()))
     }
 
     @Test
-    fun `a missing Slack post stops the wait before 30 days are up`() {
-        val start = 1_000_000L
-        val soon = start + 60_000L
-        assertTrue(
-            ChapterImages.mayDrop(
-                start, looked = true, foundNothing = true, soon, topLevelMissing = true,
-            ),
+    fun `a chapter is posted only when Slack has no post of it`() {
+        assertEquals(ChapterImages.Look.NOT_POSTED, look(threads = emptyList(), askedAt = null))
+        assertEquals(
+            ChapterImages.Look.NOT_POSTED,
+            look(threads = emptyList(), after = ChapterImages.GIVE_UP_MS),
         )
-        assertFalse(
-            ChapterImages.mayDrop(
-                start, looked = true, foundNothing = true, soon, topLevelMissing = false,
-            ),
-        )
-        assertTrue(
-            ChapterImages.mayDrop(
-                start, looked = false, foundNothing = false, soon, topLevelMissing = true,
-            ),
-        )
+        /* found in the channel with no record here: not posted twice */
+        assertEquals(ChapterImages.Look.WAITING, look(askedAt = null))
+        assertEquals(ChapterImages.Look.GAVE_UP, look(after = 2 * ChapterImages.GIVE_UP_MS))
+    }
+
+    @Test
+    fun `a deleted Slack post stops the wait before 30 days are up`() {
+        assertEquals(ChapterImages.Look.GONE, look(gone = true))
+        assertEquals(ChapterImages.Look.GONE, look(gone = true, after = 2 * ChapterImages.GIVE_UP_MS))
+    }
+
+    @Test
+    fun `a picture found or already here needs nothing more`() {
+        assertEquals(ChapterImages.Look.SAVED, look(png = ByteArray(1)))
+        assertEquals(ChapterImages.Look.SAVED, look(png = ByteArray(1), after = 2 * ChapterImages.GIVE_UP_MS))
+        assertEquals(ChapterImages.Look.SAVED, look(onDisk = true, threads = emptyList(), askedAt = null))
     }
 
     @Test
@@ -532,14 +543,6 @@ class ChapterImagesTest {
     }
 
     @Test
-    fun `do not post again when this chapter already has a Slack file`() {
-        assertFalse(ChapterImages.shouldPost(postIfMissing = true, alreadyPosted = true))
-        assertFalse(ChapterImages.shouldPost(postIfMissing = false, alreadyPosted = true))
-        assertFalse(ChapterImages.shouldPost(postIfMissing = false, alreadyPosted = false))
-        assertTrue(ChapterImages.shouldPost(postIfMissing = true, alreadyPosted = false))
-    }
-
-    @Test
     fun `a zero or negative step matches nothing`() {
         assertFalse(ChapterImages.due(1, 1, 0))
         assertFalse(ChapterImages.due(21, 1, 0))
@@ -695,14 +698,6 @@ class ChapterImagesTest {
     }
 
     @Test
-    fun `the Slack thread is dropped only when Slack says it is gone or the picture is saved`() {
-        assertTrue(ChapterImages.shouldClearSlack(threadGone = true, imageSaved = false))
-        assertTrue(ChapterImages.shouldClearSlack(threadGone = false, imageSaved = true))
-        assertTrue(ChapterImages.shouldClearSlack(threadGone = true, imageSaved = true))
-        assertFalse(ChapterImages.shouldClearSlack(threadGone = false, imageSaved = false))
-    }
-
-    @Test
     fun `a tap on the object-replacement char is a tap on the picture`() {
         assertTrue(ChapterImages.objectReplacementAt("A\uFFFC\nmore", 1))
         assertTrue(ChapterImages.objectReplacementAt("A\uFFFC\nmore", 2))
@@ -725,14 +720,6 @@ class ChapterImagesTest {
                     "river gunboat at full speed ahead from its compact command room.",
             ),
         )
-    }
-
-    @Test
-    fun `a saved png with no caption still asks Slack`() {
-        assertTrue(ChapterImages.needsAltRefresh(true, ""))
-        assertTrue(ChapterImages.needsAltRefresh(true, "   "))
-        assertFalse(ChapterImages.needsAltRefresh(true, "A lantern in the rain"))
-        assertFalse(ChapterImages.needsAltRefresh(false, ""))
     }
 
     @Test
@@ -851,19 +838,19 @@ class ChapterImagesTest {
 
     @Test
     fun `an automatic attempt is kept only when Slack could not be reached`() {
-        assertTrue(ChapterImages.autoAttemptSpent(null))
-        assertFalse(ChapterImages.autoAttemptSpent(java.net.UnknownHostException("slack.com")))
-        assertFalse(ChapterImages.autoAttemptSpent(java.net.SocketTimeoutException("timeout")))
-        assertFalse(ChapterImages.autoAttemptSpent(javax.net.ssl.SSLException("handshake")))
-        assertFalse(
-            ChapterImages.autoAttemptSpent(
+        assertFalse(ChapterImages.slackOutOfReach(null))
+        assertTrue(ChapterImages.slackOutOfReach(java.net.UnknownHostException("slack.com")))
+        assertTrue(ChapterImages.slackOutOfReach(java.net.SocketTimeoutException("timeout")))
+        assertTrue(ChapterImages.slackOutOfReach(javax.net.ssl.SSLException("handshake")))
+        assertTrue(
+            ChapterImages.slackOutOfReach(
                 java.io.IOException("wrapped", java.net.ConnectException("refused")),
             ),
         )
         /* Not the network: these chapters must not hold the queue. */
-        assertTrue(ChapterImages.autoAttemptSpent(java.io.IOException("This chapter is empty.")))
-        assertTrue(ChapterImages.autoAttemptSpent(SlackPoster.ApiException("invalid_auth")))
-        assertTrue(ChapterImages.autoAttemptSpent(IllegalStateException("closed")))
+        assertFalse(ChapterImages.slackOutOfReach(java.io.IOException("This chapter is empty.")))
+        assertFalse(ChapterImages.slackOutOfReach(SlackPoster.ApiException("invalid_auth")))
+        assertFalse(ChapterImages.slackOutOfReach(IllegalStateException("closed")))
     }
 
     @Test
@@ -942,27 +929,14 @@ class ChapterImagesTest {
     }
 
     @Test
-    fun `a spent caption look is added once`() {
-        val mine = ChapterImages.captionLookEntry("Chapter 3.txt", "scenes/3.png")
-        val other = ChapterImages.captionLookEntry("Chapter 4.txt", "scenes/4.png")
-        val looked = setOf(mine)
-        assertEquals(setOf(mine, other), ChapterImages.addCaptionLooks(looked, listOf(mine, other)))
-        /* nothing new: an equal set, so nothing is written */
-        assertEquals(looked, ChapterImages.addCaptionLooks(looked, listOf(mine)))
-        assertEquals(looked, ChapterImages.addCaptionLooks(looked, emptyList()))
-    }
-
-    @Test
     fun `only a full answer with its picture saved spends the caption look`() {
         val png = byteArrayOf(1, 2, 3)
         val blank = SlackPoster.Existing(png, listOf("1.1"), alt = "")
         val nothing = SlackPoster.Existing(null, listOf("1.1"))
-        val refused = SlackPoster.Existing(null, emptyList(), readError = "not_in_channel")
         val partial = SlackPoster.Existing(png, listOf("1.1"), alt = "", complete = false)
         /* answered with no description: spent, so it is not asked again */
         assertTrue(ChapterImages.captionLookSpent(blank, saveFailed = false))
         assertTrue(ChapterImages.captionLookSpent(nothing, saveFailed = false))
-        assertFalse(ChapterImages.captionLookSpent(refused, saveFailed = false))
         assertFalse(ChapterImages.captionLookSpent(blank, saveFailed = true))
         assertFalse(ChapterImages.captionLookSpent(partial, saveFailed = false))
     }
