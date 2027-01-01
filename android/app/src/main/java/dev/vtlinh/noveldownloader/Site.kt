@@ -28,17 +28,16 @@ interface Site {
     /* the site publishes in English, so there is nothing to translate to */
     val english: Boolean get() = false
 
-    fun matches(url: String): Boolean
-
     /* The hosts this site serves, most canonical first.
 
-       `matches` is a predicate and cannot be enumerated, so the browser's
-       start screen had no way to name a site the user had not already
-       visited — it listed browsing history and nothing else, which means a
-       newly supported site stayed invisible until you knew to type it in.
-       This is that list, and it lives here because which hosts a site
+       The browser's start screen lists them, so a newly supported site is
+       there before it was ever visited. The list lives here because which hosts a site
        answers to is the site's own business. */
     val hosts: List<String>
+
+    /* any address on those hosts, with or without the www */
+    fun matches(url: String): Boolean =
+        webRe.containsMatchIn(url) && WebAddress.site(url).let { h -> hosts.any { it.removePrefix("www.") == h } }
 
     /* One short line under the site's name on the browser's start screen,
        saying in the reader's words what they will find there. Required, and
@@ -51,7 +50,8 @@ interface Site {
     /* any url of this site -> (the novel's listing base, its slug) */
     fun normalize(url: String): Pair<String, String>
 
-    fun listPageUrl(base: String, slug: String, page: Int): String
+    /* Asked even of a site whose list is one page; never fetched there. */
+    fun listPageUrl(base: String, slug: String, page: Int): String = "$base?page=$page"
 
     /* The page holding the chapter list, when it is not the novel page.
        Null — most sites — means the novel page lists its own chapters.
@@ -156,9 +156,13 @@ interface Site {
        same oldest-first order the other sites serve natively. */
     val listDescending: Boolean get() = false
 
-    fun maxPage(doc: Document, slug: String): Int
+    /* A paginating site has to say; SiteContract holds its answer to the
+       captured pages. */
+    fun maxPage(doc: Document, slug: String): Int = 1
 
-    fun isCompleted(doc: Document): Boolean
+    /* Every book of a site with nothing unfinished is complete; any other
+       has to read its page. */
+    fun isCompleted(doc: Document): Boolean = !publishesUnfinished
 
     fun title(doc: Document): String?
 
@@ -203,6 +207,8 @@ interface Site {
 
 /* A POST of `form` to `url`, answered with the book file. */
 data class FileRequest(val url: String, val form: Map<String, String>)
+
+private val webRe = Regex("^\\s*https?://", RegexOption.IGNORE_CASE)
 
 /* Shared helpers for the implementations. Not on the interface: a site is free
    to answer any of these differently, and several will. */
@@ -253,6 +259,13 @@ internal object SiteHelp {
        is load-bearing rather than academic. */
     fun anyOf(doc: Document, selectors: List<String>): Element? =
         doc.selectFirst(selectors.joinToString(", "))
+
+    /* what follows "/<slug>/" in `path`; null when nothing does */
+    fun under(path: String, slug: String): String? {
+        val marker = "/$slug/"
+        val i = path.indexOf(marker)
+        return if (i < 0) null else path.substring(i + marker.length).ifEmpty { null }
+    }
 
     /* highest N across every url on the page matching `re` */
     fun highestLink(doc: Document, re: Regex): Int {

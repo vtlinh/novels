@@ -3,13 +3,13 @@ package dev.vtlinh.noveldownloader.sites
 import dev.vtlinh.noveldownloader.Listing
 import dev.vtlinh.noveldownloader.Site
 import dev.vtlinh.noveldownloader.SiteHelp
+import dev.vtlinh.noveldownloader.WebAddress
 import org.jsoup.nodes.Comment
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
 import java.lang.ref.SoftReference
-import java.net.URI
 
 /* gutenberg.org — Project Gutenberg, the oldest library of public-domain
    ebooks: some 78,000 books, four in five of them English, every one
@@ -62,17 +62,13 @@ object Gutenberg : Site {
 
     override val chaptersShareAPage = true
 
-    private val urlRe = Regex("^https?://(www\\.)?gutenberg\\.org(/|$)", RegexOption.IGNORE_CASE)
-
-    override fun matches(url: String) = urlRe.containsMatchIn(url.trim())
-
     /* The book's number, from any of its own urls: the book page and its
        formats, the read-online file and the file directory. A category,
        an author or a search names no book. */
     private val bookPath = Regex("^/(?:ebooks/(\\d+)(?:\\.[a-z0-9.-]+)?|cache/epub/(\\d+)/.*|files/(\\d+)(?:/.*)?)/?$")
 
     override fun normalize(url: String): Pair<String, String> {
-        val path = try { URI(url.trim()).path.orEmpty() } catch (e: Exception) { "" }
+        val path = WebAddress.path(url)
         val m = bookPath.matchEntire(path) ?: return Pair("", "")
         val id = m.groupValues.drop(1).first { it.isNotEmpty() }
         return Pair("https://www.gutenberg.org/ebooks/$id", id)
@@ -80,11 +76,6 @@ object Gutenberg : Site {
 
     override fun listingUrl(base: String, slug: String) =
         "https://www.gutenberg.org/cache/epub/$slug/pg$slug-images.html"
-
-    /* Never fetched — maxPage is always 1 — but the engine still asks what
-       page 2 would be called. */
-    override fun listPageUrl(base: String, slug: String, page: Int) =
-        "${listingUrl(base, slug)}?page=$page"
 
     /* No link is ever a chapter here; the list is the page's headings. */
     override fun isChapterPath(path: String, slug: String) = false
@@ -94,10 +85,6 @@ object Gutenberg : Site {
     /* A fragment counts sections, not chapters: the contents and the title
        page are sections too. */
     override fun chapterNumFromUrl(url: String): Int? = null
-
-    override fun maxPage(doc: Document, slug: String) = 1
-
-    override fun isCompleted(doc: Document) = true
 
     override fun title(doc: Document) =
         SiteHelp.textOf(doc, "table.bibrec td[itemprop=headline]")

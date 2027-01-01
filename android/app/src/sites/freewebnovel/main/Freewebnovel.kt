@@ -2,9 +2,9 @@ package dev.vtlinh.noveldownloader.sites
 
 import dev.vtlinh.noveldownloader.Site
 import dev.vtlinh.noveldownloader.SiteHelp
+import dev.vtlinh.noveldownloader.WebAddress
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.net.URI
 
 /* freewebnovel.com — English, paginated as ?page=N, 40 chapters a page.
 
@@ -27,18 +27,11 @@ object Freewebnovel : Site {
 
     override val blurb = "English web novels, translated and original"
 
-    private val urlRe = Regex("^https://(www\\.)?freewebnovel\\.com/", RegexOption.IGNORE_CASE)
-
-    override fun matches(url: String) = urlRe.containsMatchIn(url.trim())
-
     override fun normalize(url: String): Pair<String, String> {
-        val u = URI(url.trim())
-        val parts = u.path.orEmpty().trimStart('/').split('/')
+        val parts = WebAddress.path(url).trimStart('/').split('/')
         val slug = if (parts.firstOrNull() == "novel" && parts.size > 1) parts[1] else parts.first()
-        return Pair("https://${u.host}/novel/$slug", slug)
+        return Pair("https://${WebAddress.host(url)}/novel/$slug", slug)
     }
-
-    override fun listPageUrl(base: String, slug: String, page: Int) = "$base?page=$page"
 
     private val chapterRe = Regex("/chapter-\\d+", RegexOption.IGNORE_CASE)
 

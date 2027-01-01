@@ -13,7 +13,6 @@ import android.widget.TextView
 import android.view.View
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -90,14 +89,10 @@ class AboutActivity : AppCompatActivity() {
     }
 
     /* reflect whatever the background check left on disk */
-    private fun showPendingIfAny(): Boolean {
-        val pending = Updater.pendingUpdateName(this) ?: run {
-            btn.text = "Check for updates"
-            return false
-        }
-        btn.text = "Install v$pending"
-        status.text = "v$pending is downloaded and ready to install."
-        return true
+    private fun showPendingIfAny() {
+        val pending = Updater.pendingUpdateName(this)
+        btn.text = if (pending == null) "Check for updates" else "Install v$pending"
+        if (pending != null) status.text = "v$pending is downloaded and ready to install."
     }
 
     private fun checkForUpdate() {
@@ -105,28 +100,22 @@ class AboutActivity : AppCompatActivity() {
         Updater.setInstallStatus(null)
         status.text = "Checking…"
         lifecycleScope.launch {
-            val latest = Updater.latestVersion()
-            if (latest == null) {
-                status.text = "Couldn't reach the update server — check your connection."
-                btn.isEnabled = true
-                return@launch
-            }
-            if (latest.first <= Updater.currentVersionCode(this@AboutActivity)) {
-                status.text = "You're on the latest version (v${latest.second})."
-                btn.isEnabled = true
-                return@launch
-            }
-            status.text = "Downloading v${latest.second}…"
-            val apk = Updater.ensureApk(this@AboutActivity, latest.first)
+            val problem = fetchUpdate()
             btn.isEnabled = true
-            if (apk == null) {
-                status.text = "Update download failed — try again."
-                return@launch
-            }
             /* downloaded, not installed: the button becomes Install */
-            Updater.rememberPendingName(this@AboutActivity, latest.second)
-            if (!showPendingIfAny()) status.text = "Update download failed — try again."
+            if (problem == null) showPendingIfAny() else status.text = problem
         }
+    }
+
+    /* Null once a newer build is here, or else why there is none. */
+    private suspend fun fetchUpdate(): String? {
+        val latest = Updater.latestVersion()
+            ?: return "Couldn't reach the update server — check your connection."
+        if (latest.code <= Updater.currentVersionCode(this)) {
+            return "You're on the latest version (v${latest.name})."
+        }
+        status.text = "Downloading v${latest.name}…"
+        return if (Updater.fetchApk(this, latest)) null else "Update download failed — try again."
     }
 
     private fun installPending(versionName: String) {
@@ -188,8 +177,8 @@ class AboutActivity : AppCompatActivity() {
     }
 
     private fun formatReleaseNotes(sections: List<ReleaseNotes.Section>): CharSequence {
-        val fg = ContextCompat.getColor(this, R.color.fg)
-        val muted = ContextCompat.getColor(this, R.color.muted)
+        val fg = getColor(R.color.fg)
+        val muted = getColor(R.color.muted)
         val sb = SpannableStringBuilder()
         for ((i, sec) in sections.withIndex()) {
             if (i > 0) sb.append("\n\n")
