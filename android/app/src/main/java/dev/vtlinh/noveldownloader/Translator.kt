@@ -174,11 +174,8 @@ class Translator(
        recovered chapter reports failure through writeTranslated's return
        value (it catches everything), never by throwing, so a write that fails
        still takes the counted path. */
-    private fun verdictOf(e: Exception): Translations.RecoveryVerdict = when (e) {
-        is ApiException -> Translations.recoveryVerdict(e.code, transport = false)
-        is IOException -> Translations.recoveryVerdict(null, transport = true)
-        else -> Translations.recoveryVerdict(null, transport = false)
-    }
+    private fun verdictOf(e: Exception) =
+        Translations.recoveryVerdict((e as? ApiException)?.code, transport = e is IOException)
 
     /* The status check of a batch being waited on. A batch takes minutes to
        hours and `call` gives up after about fifteen seconds, so a tunnel or a
@@ -200,10 +197,7 @@ class Translator(
             val text = try {
                 call("GET", "/v1/messages/batches/$id", null, isStopped, ignoreStop = true)
             } catch (e: Exception) {
-                val wait = when (e) {
-                    is ApiException -> Translations.worthWaitingOut(e.code, transport = false)
-                    else -> Translations.worthWaitingOut(null, transport = e is IOException)
-                }
+                val wait = Translations.worthWaitingOut((e as? ApiException)?.code, transport = e is IOException)
                 if (isStopped() || !wait) throw e
                 if (!failing) log("[$label] could not check on the batch (${e.message}); still waiting")
                 failing = true
