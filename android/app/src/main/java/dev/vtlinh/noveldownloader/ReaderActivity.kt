@@ -99,28 +99,15 @@ class ReaderActivity : AppCompatActivity() {
             }
         }
 
-        /* Which chapter to reopen for this novel: the one TTS stopped in when
-           there is one, else the last chapter the reader showed.
-
-           lastCh alone is not trustworthy for this. It is written from the
-           chapter at the TOP OF THE VIEWPORT, and TTS parks the spoken line a
-           fifth of a page below that — so pausing early in a chapter rewrites
-           lastCh to the PREVIOUS one. Reopening then landed on a chapter the
-           saved position doesn't belong to, and the restore found nothing. */
+        /* Which chapter to reopen for this novel. */
         fun resumeChapter(ctx: android.content.Context, slug: String): String? {
             val p = ctx.appPrefs
-            val tts = ReadingSpot.parse(p.getString(ReadingSpot.TTS_POS + slug, null))
-                ?.first?.takeIf { it.isNotEmpty() }
-            val last = p.getString(ReadingSpot.LAST_CH + slug, null)
-            if (tts == null) return last
-            if (last == null) return tts
-            /* Whichever is more recent. Preferring the read-aloud spot
-               unconditionally meant an evening of scroll-reading was thrown
-               away by a TTS position from days earlier: reopening the novel
-               jumped back fifty chapters, and the chapter list highlighted
-               that one too, with hand-picking the only way out. */
-            val lastAt = p.getLong(ReadingSpot.LAST_CH_AT + slug, 0L)
-            return if (lastAt > p.getLong(ReadingSpot.TTS_POS_AT + slug, 0L)) last else tts
+            return ReadingSpot.latest(
+                spoken = ReadingSpot.parse(p.getString(ReadingSpot.TTS_POS + slug, null))?.first,
+                spokenAt = p.getLong(ReadingSpot.TTS_POS_AT + slug, 0L),
+                shown = p.getString(ReadingSpot.LAST_CH + slug, null),
+                shownAt = p.getLong(ReadingSpot.LAST_CH_AT + slug, 0L),
+            )
         }
     }
 
@@ -256,16 +243,7 @@ class ReaderActivity : AppCompatActivity() {
            chapter no longer leaves a mark that could compete with it. */
     }
 
-    /* The read-aloud spot saved for this novel: the chapter it is in, the
-       paragraph, and that paragraph's text to check the number against. */
-    private class SavedSpot(val chapter: String, val para: Int, val anchor: String?)
-
-    private fun savedSpot(): SavedSpot? {
-        val slug = slug ?: return null
-        val (chapter, para) = ReadingSpot.parse(prefs.getString(ReadingSpot.TTS_POS + slug, null))
-            ?: return null
-        return SavedSpot(chapter, para, prefs.getString(ReadingSpot.TTS_PARA_TEXT + slug, null))
-    }
+    private fun savedSpot(): ReadingSpot.Spot? = slug?.let { ReadingSpot.load(prefs, it) }
 
     /* Go to chapter idx from a restart or a chapter pick, landing on the spot
        TTS stopped at if it stopped in THIS chapter. Any other chapter opens at
@@ -274,7 +252,7 @@ class ReaderActivity : AppCompatActivity() {
     private fun goToSaved(idx: Int, play: Boolean = false) {
         val name = chapters?.ordered?.getOrNull(idx)
         val spot = savedSpot()?.takeIf { name != null && ChapterName.same(it.chapter, name) }
-        goTo(idx, spot?.para ?: 0, spot?.anchor, play = play)
+        goTo(idx, spot?.para ?: 0, spot?.text, play = play)
     }
 
     private fun takePlayRequest(): Boolean {
@@ -402,18 +380,10 @@ class ReaderActivity : AppCompatActivity() {
 
     /* remember the chapter being read, per novel — the chapter list reopens
        scrolled to (and highlighting) it */
-    /* Given an editor, only puts into it and leaves the apply to the caller,
-       so saveTtsPos rewrites the preferences file once, not twice. */
-    private fun saveLastChapter(idx: Int, editor: android.content.SharedPreferences.Editor? = null) {
+    private fun saveLastChapter(idx: Int) {
         if (!spotWritable()) return
-        slug?.let { slug ->
-            chapters?.ordered?.getOrNull(idx)?.let { name ->
-                val e = editor ?: prefs.edit()
-                e.putString(ReadingSpot.LAST_CH + slug, name)
-                    .putLong(ReadingSpot.LAST_CH_AT + slug, System.currentTimeMillis())
-                if (editor == null) e.apply()
-            }
-        }
+        val slug = slug ?: return
+        chapters?.ordered?.getOrNull(idx)?.let { ReadingSpot.saveShown(prefs, slug, it) }
     }
     @Volatile private var loading = false
     /* set by the first openAt — until then the buffer is empty because nothing
@@ -1012,9 +982,7 @@ class ReaderActivity : AppCompatActivity() {
                 return@launch
             }
             if (slug != null) {
-                val e = prefs.edit()
-                for (key in ReadingSpot.PER_NOVEL) e.remove(key + slug)
-                e.apply()
+                ReadingSpot.forget(prefs, slug)
             }
             if (speaking) stopTts()
             startActivity(
@@ -1526,10 +1494,10 @@ class ReaderActivity : AppCompatActivity() {
                and corrected by the stored paragraph text when the number has
                drifted. */
             if (lc != null) {
-                startTtsFrom(ReaderPlace(row, lc.offsetOf(saved.para, saved.anchor)))
+                startTtsFrom(ReaderPlace(row, lc.offsetOf(saved.para, saved.text)))
             } else {
                 pendingSpeakAfterOpen = true
-                openAt(idx, saved.para, saved.anchor)
+                openAt(idx, saved.para, saved.text)
             }
             return
         }
@@ -2009,30 +1977,9 @@ class ReaderActivity : AppCompatActivity() {
         val ch = loadedChapters.getOrNull(place.row) ?: return
         val name = chapterNameAt(place) ?: return
         val para = ch.paragraphAt(place.off)
-        /* Once per paragraph, not per sentence: the spot and the chapter
-           saveLastChapter would store are what is already there, so the
-           timestamps and the paragraph text wait for the next paragraph. */
-        if (ReadingSpot.unchanged(
-                prefs.getString(ReadingSpot.TTS_POS + slug, null),
-                prefs.getString(ReadingSpot.LAST_CH + slug, null),
-                name, para,
-            )
-        ) return
         val pStart = ReaderText.paraStartOf(ch.body, place.off)
         val pEnd = ReaderText.paraEndOf(ch.body, pStart)
-        /* The paragraph INDEX alone is positional and can't detect that it
-           landed on the wrong line, so keep the paragraph's TEXT as an anchor
-           too: the restore verifies against it and re-finds the paragraph if
-           the index doesn't line up. */
-        val paraText = ch.body.subSequence(pStart, pEnd).toString()
-        val e = prefs.edit().putString(ReadingSpot.TTS_POS + slug, ReadingSpot.encode(name, para))
-            .putLong(ReadingSpot.TTS_POS_AT + slug, System.currentTimeMillis())
-            .putString(ReadingSpot.TTS_PARA_TEXT + slug, paraText)
-            .putString("lastTtsPara", paraText)
-        /* keep "where I left off" pointing at the chapter being spoken, so
-           reopening the novel lands on the chapter this position belongs to */
-        saveLastChapter(ch.idx, e)
-        e.apply()
+        ReadingSpot.saveSpoken(prefs, slug, name, para, ch.body.subSequence(pStart, pEnd).toString())
     }
 
     /* Everything that goes on while a sentence is read, ended. */

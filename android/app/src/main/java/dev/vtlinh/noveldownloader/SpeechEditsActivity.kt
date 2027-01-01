@@ -685,7 +685,7 @@ class SpeechEditsActivity : AppCompatActivity() {
         form.addView(label("Test"))
         val SAMPLE = "There is a tinge of annoyance on Azure Dragon's face."
         val ttsPara = appPrefs
-            .getString("lastTtsPara", null)?.takeIf { it.isNotBlank() }
+            .getString(ReadingSpot.LAST_SPOKEN_PARA, null)?.takeIf { it.isNotBlank() }
         val applyAll = optionBox("Apply all active edits", top = 0, bottom = 4)
         form.addView(applyAll)
         val testInput = field(ttsPara ?: SAMPLE, "text to test against")
