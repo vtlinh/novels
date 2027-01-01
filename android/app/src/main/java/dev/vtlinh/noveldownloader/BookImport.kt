@@ -52,13 +52,10 @@ object BookImport {
         val cr = ctx.contentResolver
         val folder = tree.toString()
         val store = DownloadStore.of(ctx)
-        val rootId = Saf.rootId(tree)
-        val takenNames = Saf.children(cr, tree, rootId, includeSize = false).map { it.name }.toSet()
+        val takenNames = Saf.children(cr, tree, Saf.rootId(tree), includeSize = false).map { it.name }.toSet()
         val wanted = Documents.freeName(Extractor.folderName(book.title, slug), takenNames)
-        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
-        val made = DocumentsContract.createDocument(
-            cr, parent, DocumentsContract.Document.MIME_TYPE_DIR, wanted,
-        ) ?: throw ImportedBook.CannotRead(ImportedBook.SAVE)
+        val made = DocumentFiles.createDir(cr, tree, wanted)
+            ?: throw ImportedBook.CannotRead(ImportedBook.SAVE)
         val dirId = DocumentsContract.getDocumentId(made)
         val dirName = Zips.docName(cr, made) ?: wanted
         store.registerNovel(folder, slug, url, book.title, System.currentTimeMillis())
