@@ -31,11 +31,7 @@ class App : Application() {
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
                     AutoInstall.cancel(applicationContext)
-                    scope.launch(Dispatchers.IO) {
-                        UpdateLog.send(applicationContext)
-                        OldFormats.countOnce(applicationContext)
-                        UpdateLog.send(applicationContext)   // sends nothing unless a line was added
-                    }
+                    scope.launch(Dispatchers.IO) { UpdateLog.send(applicationContext) }
                     Updater.autoCheck(applicationContext, scope)
                     StatusAutoCheck.autoCheck(applicationContext, scope)
                     TtsWarmup.onForeground(applicationContext)
