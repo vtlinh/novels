@@ -1781,78 +1781,23 @@ class ReaderActivity : AppCompatActivity() {
         if (!asked) stopTts()
     }
 
-    /* Speech edits (managed on the Speech-edits screen) applied before a
-       sentence is spoken. User rules always; the English abbreviation
-       defaults only on an English chapter — a Vietnamese chapter used to
-       skip the user's own edits too, so a quote→empty rule never reached
-       the engine. Reloaded on resume so edits take effect immediately. */
-    private var userSpeechRules: List<Pair<Regex, String>> = emptyList()
-    private var defaultSpeechRules: List<Pair<Regex, String>> = emptyList()
+    private val speechRules = SpeechRules()
 
-    /* generous for any sane rule on one sentence, far short of a stall the
-       user would notice between two spoken lines */
-    private val RULE_BUDGET_MS = 150L
-
-    /* The rules that blew the budget. They stay off while they are the same
-       rules: every return to the reader reloads them, and from then on every
-       single sentence paid the timeout and abandoned another spinning thread.
-       Once one is changed they get another go. */
-    private var slowRules: List<Triple<String, Set<RegexOption>, String>>? = null
-
-    private fun ruleTexts() =
-        (userSpeechRules + defaultSpeechRules).map { (re, say) -> Triple(re.pattern, re.options, say) }
-
-    private fun noSpeechRules() {
-        userSpeechRules = emptyList()
-        defaultSpeechRules = emptyList()
+    /* on resume, so a change made on the Speech-edits screen is heard */
+    private fun reloadSpeechRules() = try {
+        speechRules.load(
+            SpeechEdits.enabledUserRules(this, slug), SpeechEdits.enabledDefaultRules(this, slug),
+        )
+    } catch (e: Exception) {
+        speechRules.load(emptyList(), emptyList())
     }
 
-    private fun reloadSpeechRules() {
-        try {
-            userSpeechRules = SpeechEdits.enabledUserRules(this, slug)
-            defaultSpeechRules = SpeechEdits.enabledDefaultRules(this, slug)
-        } catch (e: Exception) {
-            noSpeechRules()
-        }
-        if (slowRules != null) {
-            if (ruleTexts() == slowRules) noSpeechRules() else slowRules = null
-        }
-    }
-
-    /* Speech rules are arbitrary user-authored regexes, imported wholesale
-       from @Voice files, and they run between sentences. A pattern with
-       nested quantifiers backtracks exponentially — and that is not an
-       exception, it is a hang, so no catch here can help.
-
-       This used to hand the matcher a CharSequence that threw once a deadline
-       passed. It never fired: Android's java.util.regex is ICU-backed and
-       copies its input to a String before matching, so the matcher never read
-       through the wrapper and the guard was inert on every version. Run the
-       rules off the main thread with a budget instead, and if one blows it,
-       drop the rule set for the rest of the session rather than abandon a
-       fresh runaway thread on every sentence. */
-    private fun cleanForSpeech(sentence: String, lang: String): String {
-        val rules = if (lang == "en") userSpeechRules + defaultSpeechRules else userSpeechRules
-        val fold = prefs.getBoolean(SpeechText.FOLD_ALL_CAPS_KEY, SpeechText.FOLD_ALL_CAPS_DEFAULT)
-        /* Folding and joining ". . ." have to happen even with no rules —
-           Google still shouts an all-caps sentence, and a timeout must not
-           put the shout back.
-           English also says 300000 as words; a Vietnamese chapter
-           keeps the digits. */
-        val say = lang == "en"
-        fun plain() = SpeechText.apply(emptyList(), sentence, fold, sayNumbers = say)
-        if (rules.isEmpty()) return plain()
-        val out = SpeechEdits.within(RULE_BUDGET_MS) {
-            SpeechText.apply(rules, sentence, fold, sayNumbers = say)
-        }
-        if (out == null) {
-            slowRules = ruleTexts()
-            noSpeechRules()
-            toast("A speech-edit rule is too slow — rules turned off for now")
-            return plain()
-        }
-        return out
-    }
+    private fun cleanForSpeech(sentence: String, lang: String): String = speechRules.clean(
+        sentence,
+        english = lang == "en",
+        foldCaps = prefs.getBoolean(SpeechText.FOLD_ALL_CAPS_KEY, SpeechText.FOLD_ALL_CAPS_DEFAULT),
+        onSlow = { toast("A speech-edit rule is too slow — rules turned off for now") },
+    )
 
     /* Keep the line being read vertically centered while TTS plays. Posted a
        frame so the layout reflects any chapter text just appended; without

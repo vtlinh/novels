@@ -49,6 +49,9 @@ object ReaderText {
        edit can make one longer. A page pasted without full stops is cut. */
     private const val LONGEST = 2_000
 
+    /* what can stand between a sentence's last mark and the space after it */
+    private const val CLOSING = "\"'\u201d\u2019)]\u3011\u300f\u300d"
+
     /* Next sentence at/after `from`: bounded by paragraph breaks, split
        on terminator punctuation followed by a space (so "3.5" stays
        intact). A period that is an abbreviation does not split — "Mt. Tai"
@@ -68,12 +71,7 @@ object ReaderText {
             if (c == '\n') break
             if (c == '.' || c == '!' || c == '?' || c == '\u2026') {
                 var k = j + 1
-                while (k < body.length &&
-                    (body[k] == '"' || body[k] == '\u201d' || body[k] == '\u2019' ||
-                        body[k] == ')' || body[k] == '\u3011' || body[k] == '\u300f')
-                ) {
-                    k++
-                }
+                while (k < body.length && body[k] in CLOSING) k++
                 if (k >= body.length || body[k] == ' ' || body[k] == '\n') {
                     if (c != '.' || endsSentence(body, j, k)) {
                         j = k
@@ -232,7 +230,7 @@ object ReaderText {
     private fun nextWord(body: CharSequence, after: Int): String? {
         var i = after
         while (i < body.length &&
-            (body[i] == ' ' || body[i] == '"' || body[i] == '\u201c' || body[i] == '\u2018')
+            (body[i] == ' ' || body[i] == '"' || body[i] == '\'' || body[i] == '\u201c' || body[i] == '\u2018')
         ) {
             i++
         }

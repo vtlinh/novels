@@ -54,6 +54,14 @@ class ReaderTextTest {
         assertEquals("Hello.", body.substring(s.first, s.second).trim())
     }
 
+    @Test
+    fun `a sentence ends after whichever mark closes its speech`() {
+        for (said in listOf("'Go away.'", "’Go away.’", "\"Go away.\"", "[Go away.]", "「Go away.」")) {
+            assertEquals(said, sentence("$said Ren left at once."))
+        }
+        assertEquals("'Go away.' he said.", sentence("'Go away.' he said. Ren left."))
+    }
+
     /* THE DEFECT. The highlight stopped at "Mt." and "Tai!" was the next
        sentence. The period is the abbreviation, and the name is Mount Tai. */
     @Test
