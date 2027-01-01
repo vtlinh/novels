@@ -1473,6 +1473,11 @@ object ChapterImages {
         )
     }
 
+    fun fullScreen(ctx: Context, uri: Uri): android.graphics.Bitmap? {
+        val screen = ctx.resources.displayMetrics
+        return thumb(ctx, uri, maxOf(screen.widthPixels, screen.heightPixels))
+    }
+
     fun thumb(ctx: Context, uri: Uri, edgePx: Int): android.graphics.Bitmap? {
         return try {
             val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
