@@ -1855,6 +1855,11 @@ object ChapterImages {
         return if (image.isEmpty()) base else "$base/$image"
     }
 
+    /* The pictures folder a stored document id lies in; null for an older
+       record, which is a bare file name. */
+    fun picturesFolderOf(stored: String): String? =
+        stored.substringBeforeLast('/', "").takeIf { it.endsWith("/" + Scenes.DIR) }
+
     /* A stored value with a slash is the provider's document id from
        the write. A bare filename is the older row — guess the path. */
     fun resolveImageDocId(rootId: String, dirName: String, stored: String): String {
