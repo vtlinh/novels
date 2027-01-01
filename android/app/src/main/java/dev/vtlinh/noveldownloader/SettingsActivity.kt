@@ -274,12 +274,8 @@ class SettingsActivity : AppCompatActivity() {
     private fun bindHelp(id: Int, title: String, message: String) =
         findViewById<View>(id).showsHelp(title) { message }
 
-    private fun bindCheck(id: Int, on: Boolean, changed: (Boolean) -> Unit) {
-        findViewById<CheckBox>(id).apply {
-            isChecked = on
-            setOnCheckedChangeListener { _, checked -> changed(checked) }
-        }
-    }
+    private fun bindCheck(id: Int, on: Boolean, changed: (Boolean) -> Unit) =
+        findViewById<CheckBox>(id).bind(on, changed)
 
     private fun saveKeys() {
         val edit = prefs.edit()
@@ -313,30 +309,27 @@ class SettingsActivity : AppCompatActivity() {
             label.text = "—"
             return
         }
-        val preview = try {
-            val known = DownloadStore.of(this).diskCaches(tree).map { it.bytes }.filter { it >= 0L }
-            if (known.isEmpty()) null else Storage.format(known.sum())
-        } catch (e: Exception) { null }
-        if (label.text.isNullOrBlank() || label.text == "—" || label.text == "…") {
-            label.text = preview ?: "…"
-        }
+        /* What was measured before, straight away. The count that follows
+           starts from nothing, so it is shown only once it has passed that. */
+        val known = try {
+            DownloadStore.of(this).diskCaches(tree).sumOf { it.bytes.coerceAtLeast(0L) }
+        } catch (e: Exception) { 0L }
+        label.text = if (known > 0L) Storage.format(known) else "…"
         lifecycleScope.launch {
             val text = try {
                 withContext(Dispatchers.IO) {
                     measure(tree, gen) { partial ->
-                        val shown = Storage.label(partial)
-                        runOnUiThread {
-                            if (gen == storageGen && !isDestroyed) label.text = shown
+                        if (partial.bytes > known) runOnUiThread {
+                            if (gen == storageGen && !isDestroyed) label.text = Storage.label(partial)
                         }
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
-                return@launch
+                throw e
             } catch (e: Exception) {
-                preview ?: "—"
+                if (known > 0L) Storage.format(known) else "—"
             }
-            if (text == null || gen != storageGen) return@launch
-            label.text = text
+            if (text != null && gen == storageGen) label.text = text
         }
     }
 
@@ -358,10 +351,7 @@ class SettingsActivity : AppCompatActivity() {
         for (row in caches) {
             if (gen != storageGen || isDestroyed) return null
             val dir = byName[row.dirName] ?: continue
-            val dirMod = Saf.modified(contentResolver, treeUri, dir.docId)
-            val trId = row.stamp?.trId ?: ""
-            val trMod = if (trId.isEmpty()) 0L else Saf.modified(contentResolver, treeUri, trId)
-            val now = Folder.Stamp(dir.docId, dirMod, trId, trMod)
+            val now = ChapterListActivity.stampNow(contentResolver, treeUri, dir.docId, row.stamp?.trId ?: "")
             val hit = Storage.remembered(row.bytes, row.stamp, now)
             if (hit != null) {
                 acc += Storage.Total(hit, if (hit == 0L) 0 else 1, 0)
@@ -372,7 +362,7 @@ class SettingsActivity : AppCompatActivity() {
             val listing = kids(dir.docId)
             val translated = listing.firstOrNull { it.isDir && it.name == Translations.DIR }
             val trNow = translated?.let { Saf.modified(contentResolver, treeUri, it.ref) } ?: 0L
-            val stamp = Folder.Stamp(dir.docId, dirMod, translated?.ref ?: "", trNow)
+            val stamp = Folder.Stamp(dir.docId, now.dirMod, translated?.ref ?: "", trNow)
             val got = Storage.ofNovel(listing, ::kids)
             acc += got
             if (got.files == 0 || got.files != got.unknown) {

@@ -64,7 +64,7 @@ class ReadPicturesTest {
     fun `without a folder on record the pictures are found where they were saved`() {
         val dir = "p:Novels/Library of Heaven's Path"
         val files = listOf(file(dir, "Chapter 1.png"))
-        assertEquals("$dir/scenes", ReadPictures.storedFolder(files[0].docId))
+        assertEquals("$dir/scenes", ChapterImages.picturesFolderOf(files[0].docId))
         assertEquals(
             listOf(Removal(files[0].docId, files[0].docId)),
             removals(listOf(picture(1, files[0].docId)), mapOf(dir to files), own = null),

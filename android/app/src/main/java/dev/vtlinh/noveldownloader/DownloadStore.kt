@@ -856,6 +856,12 @@ class DownloadStore private constructor(context: Context) :
             "$NOVEL AND image<>''", arrayOf(folder, slug),
         ) { it.getString(0) to (it.getString(1) to it.getString(2).orEmpty()) }.toMap()
 
+    /* The picture files the folder's other novels hold. */
+    fun picturesOfOthers(folder: String, slug: String): Set<String> =
+        listOf("chapters", "chapter_picture").flatMapTo(HashSet()) { table ->
+            rows(table, arrayOf("image"), "folder=? AND slug<>? AND image<>''", arrayOf(folder, slug)) { it.getString(0) }
+        }
+
     /* Drop one picture from whichever chapter holds it now. By its file,
        not by chapter: a download can move the row to another name. */
     fun forgetPicture(folder: String, slug: String, image: String) = writableDatabase.transaction {

@@ -27,7 +27,7 @@ object ReadPictures {
        on what another is about to change. */
     private val locks = KeyedLocks()
 
-    private val reported = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val reported = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     fun setRead(ctx: Context, slug: String, read: Boolean) {
         ctx.appPrefs.edit()
@@ -80,7 +80,8 @@ object ReadPictures {
        from the title can be another novel's, whose files have the same
        names. Only in its own folder may a picture be found by name (the
        folder was renamed, so the stored id is old). A picture is gone when
-       the folder that should hold it was read and does not. */
+       its novel's own folder was read and does not hold it, or, with none
+       on record, the folder it was saved in. */
     fun removals(
         pictures: List<ChapterImage>,
         asked: Set<String>,
@@ -96,15 +97,10 @@ object ReadPictures {
         val ownByName = free(folders[own].orEmpty()).associateBy { it.name }
         return go.mapNotNull { picture ->
             val file = byId[picture.image] ?: ownByName[picture.image.substringAfterLast('/')]
-            val goneIfMissing = (own ?: storedFolder(picture.image)) in folders
+            val goneIfMissing = (own ?: ChapterImages.picturesFolderOf(picture.image)) in folders
             if (file == null && !goneIfMissing) null else Removal(picture.image, file?.docId)
         }
     }
-
-    /* The pictures folder a stored document id lies in; null for an older
-       record, which is a bare file name. */
-    fun storedFolder(image: String): String? =
-        image.substringBeforeLast('/', "").takeIf { it.endsWith("/" + Scenes.DIR) }
 
     private fun sweep(ctx: Context) {
         val folder = ctx.appPrefs.libraryFolder.orEmpty()
@@ -125,7 +121,7 @@ object ReadPictures {
             try {
                 locks.withLock(slug) { removeFrom(ctx, store, folder, slug, url) }
             } catch (e: Exception) {
-                logOnce(slug, "could not remove the pictures of $slug (${e.message})")
+                logOnce("could not remove the pictures of $slug (${e.message})")
             }
         }
     }
@@ -140,9 +136,13 @@ object ReadPictures {
         val tree = Uri.parse(folder)
         val own = store.dirNameFor(folder, slug)
             ?.let { ChapterImages.imageDocId(Saf.rootId(tree), it, "") }
+        /* a novel's folder is not always on record, its pictures are */
+        val others = store.picturesOfOthers(folder, slug)
         val folders = HashMap<String, List<Saf.Entry>>()
-        for (id in (pictures.map { storedFolder(it.image) } + own).filterNotNull().distinct()) {
-            filesIn(ctx, tree, id)?.let { folders[id] = it }
+        val saved = pictures.mapNotNull { ChapterImages.picturesFolderOf(it.image) }.distinct()
+            .filter { it == own || !isAnothers(store, folder, slug, it) }
+        for (id in (saved + own).filterNotNull().distinct()) {
+            filesIn(ctx, tree, id)?.let { files -> folders[id] = files.filter { it.docId !in others } }
         }
         var removed = 0
         for (r in removals(pictures, asked, folders, own)) {
@@ -156,8 +156,17 @@ object ReadPictures {
             store.forgetDiskBytes(folder, slug)
             log("$slug is marked as read, removed $removed picture(s)")
         } else if (folders.isEmpty()) {
-            logOnce(slug, "the pictures folder of $slug was not found, so its pictures were left alone")
+            logOnce("the pictures folder of $slug was not found, so its pictures were left alone")
         }
+    }
+
+    /* A novel can take the folder name an earlier one gave up, and its
+       files then have the very ids the earlier one's old records hold. */
+    private fun isAnothers(store: DownloadStore, folder: String, slug: String, picturesId: String): Boolean {
+        val dir = picturesId.substringBeforeLast('/').substringAfterLast('/')
+        val me = Ownership.normKey(slug)
+        return (store.diskCaches(folder).filter { it.dirName == dir }.map { it.slug } +
+            listOfNotNull(store.slugOwningName(folder, dir))).any { Ownership.normKey(it) != me }
     }
 
     /* What a pictures folder holds, null when that cannot be told. Asked of
@@ -178,8 +187,8 @@ object ReadPictures {
         ctx.appPrefs.getStringSet(ASKED_PREFIX + slug, null) ?: emptySet()
 
     /* The sweep runs each time the app opens, and the log is short. */
-    private fun logOnce(slug: String, msg: String) {
-        if (reported.add(slug)) log(msg)
+    private fun logOnce(msg: String) {
+        if (reported.add(msg)) log(msg)
     }
 
     private fun log(msg: String) = DownloadService.appendLog("image: $msg")
