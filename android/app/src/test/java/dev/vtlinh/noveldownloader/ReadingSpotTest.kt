@@ -58,4 +58,14 @@ class ReadingSpotTest {
             ReadingSpot.PER_NOVEL,
         )
     }
+
+    @Test
+    fun `reading goes on from whichever chapter was read last`() {
+        assertEquals("aloud", ReadingSpot.latest("aloud", 20, "shown", 10))
+        assertEquals("shown", ReadingSpot.latest("aloud", 10, "shown", 20))
+        assertEquals("saved together", "aloud", ReadingSpot.latest("aloud", 10, "shown", 10))
+        assertEquals("shown", ReadingSpot.latest("", 20, "shown", 10))
+        assertEquals("aloud", ReadingSpot.latest("aloud", 20, null, 0))
+        assertNull(ReadingSpot.latest(null, 0, null, 0))
+    }
 }
