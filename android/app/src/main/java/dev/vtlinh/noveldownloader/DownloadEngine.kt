@@ -148,11 +148,8 @@ class DownloadEngine(
     private var heldStatus = 0
 
     /* under heldLock */
-    private suspend fun heldPage(url: String): org.jsoup.nodes.Document? {
+    private suspend fun heldPage(site: Site, url: String): org.jsoup.nodes.Document? {
         if (heldUrl == url) heldPage?.get()?.let { return it }
-        /* not through `fetch`, which comes back here for a section's address
-           and would wait for a lock this already holds */
-        val site = Sites.forUrl(url) ?: return null
         val res = paced(site) { SiteHttp.page(client, url) }
         heldStatus = res.status
         val doc = res.body?.let { Jsoup.parse(it, url) } ?: return null
@@ -162,7 +159,7 @@ class DownloadEngine(
     }
 
     private suspend fun fetchSection(site: Site, url: String): SiteHttp.Answer<String> = heldLock.withLock {
-        val page = heldPage(url.substringBefore('#')) ?: return SiteHttp.Answer(null, heldStatus)
+        val page = heldPage(site, url.substringBefore('#')) ?: return SiteHttp.Answer(null, heldStatus)
         val html = site.section(page, url) ?: return SiteHttp.Answer(null, 404)
         SiteHttp.Answer(html, 200)
     }
@@ -1028,7 +1025,7 @@ class DownloadEngine(
         novel: org.jsoup.nodes.Document,
     ): org.jsoup.nodes.Document? {
         val url = site.listingUrl(base, slug) ?: return novel
-        if (site.chaptersShareAPage) return heldLock.withLock { heldPage(url) }
+        if (site.chaptersShareAPage) return heldLock.withLock { heldPage(site, url) }
         return fetch(url).body?.let { Jsoup.parse(it, url) }
     }
 
@@ -1646,7 +1643,7 @@ class DownloadEngine(
                20,000 calls for a 7,000-file folder. */
             val kids = try {
                 Saf.childrenOrNull(context.contentResolver, treeUri, DocumentsContract.getDocumentId(dir.uri))
-            } catch (e: Exception) { null }
+            } catch (e: Exception) { log("! ${e.message}"); null }
             /* A folder that would not list is not an empty one: going on
                fetched every chapter of the novel again beside the files
                already there. The next run lists it again. */

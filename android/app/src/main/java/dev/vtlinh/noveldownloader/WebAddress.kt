@@ -10,15 +10,16 @@ import java.net.URI
    page, a link a browser follows without complaint. Read as "no address",
    such a chapter simply was not in the listing; positions name files, so
    every chapter after it was renamed onto its neighbour. What URI refuses is
-   therefore read by hand, the way the browser reads it: a backslash ends the host as a slash does. */
+   therefore read by hand, the way the browser reads it. */
 internal object WebAddress {
 
-    private val PARTS = Regex("^(?:[a-z][a-z0-9+.-]*://([^/\\\\?#]*))?([^?#]*)", RegexOption.IGNORE_CASE)
+    private val PARTS = Regex("^(?:[a-z][a-z0-9+.-]*://([^/?#]*))?([^?#]*)", RegexOption.IGNORE_CASE)
 
     private fun parsed(url: String): URI? =
         try { URI(url.trim()) } catch (e: Exception) { null }
 
-    private fun byHand(url: String, part: Int) = PARTS.find(url.trim())?.groupValues?.get(part).orEmpty()
+    /* a browser takes a backslash for a slash */
+    private fun byHand(url: String, part: Int) = PARTS.find(url.trim().replace('\\', '/'))?.groupValues?.get(part).orEmpty()
 
     /* lower case; null when the address names none */
     fun host(url: String): String? =
