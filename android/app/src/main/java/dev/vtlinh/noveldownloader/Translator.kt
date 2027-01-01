@@ -656,9 +656,9 @@ class Translator(
             if (uri == null) { unreadable++; return@mapNotNull null }
             val text = readText(uri)
             if (text == null) { unreadable++; return@mapNotNull null }
-            /* not the stamps of other websites: they would be paid for, and
-               come back in the English in a shape nothing recognises */
-            Pair(fn, SiteStamps.strip(text))
+            /* not the stamps of other websites, nor code: they would be paid
+               for, and come back in the English in a shape nothing recognises */
+            Pair(fn, SiteStamps.strip(CodeWords.remove(text)))
         }
         /* Say so rather than calling the novel translated: a chapter we can't
            read is not a chapter that needs no work. */

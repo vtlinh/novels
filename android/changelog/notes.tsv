@@ -4,6 +4,7 @@
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
 	A little smaller: the app no longer looks for old kinds of chapter files, since none are left
+1.53.43	Long strings of random letters and numbers that a site left in a chapter are no longer shown or read aloud
 1.53.42	More older chapters are matched to their pages on the site, a chapter missing from a finished novel now shows as missing, and every folder with chapters shows in the Library
 1.53.41	A check now looks at every older chapter, in finished novels and ones found in your folder too, and matches it to its page on the site
 1.53.40	After a check, the app notes how many older chapters it could not match to their pages on the site
