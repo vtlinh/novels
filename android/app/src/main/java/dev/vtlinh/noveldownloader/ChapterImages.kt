@@ -66,6 +66,11 @@ object ChapterImages {
     /* Guards the stored caption-look sets and every use of captionSaves. */
     private val captionLookedLock = Any()
     private val requestLocks = KeyedLocks()
+
+    /* Around the check for a chapter's picture and the save of a new one:
+       the reader's wait and the background pass can both be handed the
+       same png, and would write it twice. Only disk work runs under it. */
+    private val saveLocks = KeyedLocks()
     /* Polls and auto posts must outlive the chapter list: opening the
        reader finishes that screen and would cancel a lifecycle-scoped
        wait. The process-wide loop owns each look; this scope is only
@@ -878,17 +883,18 @@ object ChapterImages {
 
         /* Write a new png, or only the caption when the file is already
            on disk. A blank incoming alt keeps a stored caption. */
-        private fun keep(png: ByteArray, alt: String) {
+        private fun keep(png: ByteArray, alt: String) = saveLocks.withLock(key) {
             val existing = image
             if (existing != null) {
                 store.setChapterImage(folder, slug, chapter, existing, alt)
                 if (showAlt(alt)) report("$where — saved the picture's description")
-                return
+            } else {
+                val dir = PictureFolder.open(ctx, folder, dirName, slug)
+                    ?: throw IOException("the novel's folder could not be opened")
+                store.setChapterImage(folder, slug, chapter, dir.write(chapter, png), alt)
+                pictureSaved(ctx, folder, slug, chapter)
+                report("$where — saved (${sizeLabel(png.size)})")
             }
-            val dir = PictureFolder.open(ctx, folder, dirName, slug) ?: throw IOException("Could not open scenes/.")
-            store.setChapterImage(folder, slug, chapter, dir.write(chapter, png), alt)
-            pictureSaved(ctx, folder, slug, chapter)
-            report("$where — saved (${sizeLabel(png.size)})")
         }
 
         fun answer(look: Look): Result<Boolean> = when (look) {
@@ -934,7 +940,10 @@ object ChapterImages {
                 val hash = ask.hash(reqs) ?: Scenes.contentHash(text)
                 report("${ask.where} — checking Slack for a picture already made")
                 when (val look = ask.settle(hash, slack.findExisting(hash, ask.threads(reqs)))) {
-                    Look.WAITING -> hash
+                    Look.WAITING -> {
+                        report("${ask.where} — Slack is already making this picture")
+                        hash
+                    }
                     Look.NOT_POSTED, Look.GONE -> {
                         report("${ask.where} — asking Slack to make a picture")
                         val post = slack.postChapter(text)
@@ -944,10 +953,7 @@ object ChapterImages {
                     Look.SAVED, Look.GAVE_UP -> return ask.answer(look)
                 }
             }
-            if (!wait) {
-                report("${ask.where} — asked Slack to make a picture")
-                return Result.success(true)
-            }
+            if (!wait) return Result.success(true)
             report("${ask.where} — waiting for Slack")
             ask.answer(ask.settle(hash, slack.waitForImage(hash, ask.threads(ask.reqs), SlackPoster.MAX_WAIT_MS)))
         } catch (e: Exception) {
@@ -1022,8 +1028,10 @@ object ChapterImages {
     private class Novel(val ctx: Context, val folder: String, val dirName: String, val slug: String) {
         private val treeUri = Uri.parse(folder)
         private val names by lazy {
+            val order = try {
+                DownloadStore.of(ctx).getChapterOrder(folder, slug)
+            } catch (e: Exception) { emptyMap() }
             try {
-                val order = DownloadStore.of(ctx).getChapterOrder(folder, slug)
                 ChapterListActivity.chapterNames(ctx, treeUri, dirName, order, slug)
             } catch (e: Exception) { null }
         }
@@ -1042,7 +1050,7 @@ object ChapterImages {
             val line = try {
                 ctx.contentResolver.openInputStream(uri)?.use { ins ->
                     val text = if (Zips.isGzRef(ref)) java.util.zip.GZIPInputStream(ins) else ins
-                    text.bufferedReader().readLine()
+                    text.bufferedReader().use { it.readLine() }
                 }
             } catch (e: Exception) { null }
             return headingTitle(line.orEmpty())
@@ -1418,7 +1426,8 @@ object ChapterImages {
         images: List<Pair<ByteArray, String>>,
     ) {
         if (images.isEmpty()) return
-        val dir = PictureFolder.open(ctx, folder, dirName, slug) ?: return
+        val dir = PictureFolder.open(ctx, folder, dirName, slug)
+            ?: return log("${describe(dirName, chapter)} — could not save its pictures, the novel's folder could not be opened")
         val used = HashSet<String>()
         val saved = ArrayList<Pair<String, String>>()
         for ((bytes, alt) in images) {
@@ -1477,7 +1486,7 @@ object ChapterImages {
                 val holder = files[n]?.let { DownloadStore.of(ctx).chapterWithImage(folder, slug, it) }
                 n in used || (holder != null && holder != chapter)
             }
-            files[name]?.let { Saf.delete(cr, tree, it) }
+            files.remove(name)?.let { Saf.delete(cr, tree, it) }
             val parent = DocumentsContract.buildDocumentUriUsingTree(tree, docId)
             val saved = Zips.writeUnder(cr, parent, Zips.partName(name), name, "image/png") { it.write(png) }
             used.add(name)
@@ -1486,7 +1495,9 @@ object ChapterImages {
 
         companion object {
             /* Made if it is missing. null when the folders cannot be listed:
-               taking that for "no scenes/ here" would make a second one. */
+               taking that for "no scenes/ here" would make a second one. So
+               would two saves at once, hence one caller at a time. */
+            @Synchronized
             fun open(ctx: Context, folder: String, dirName: String, slug: String): PictureFolder? {
                 val cr = ctx.contentResolver
                 val tree = Uri.parse(folder)

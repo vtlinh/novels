@@ -334,7 +334,14 @@ class SlackPoster(
         private var cachedAt = 0L
         private var cached: Catalog? = null
 
-        private fun invalidateCatalog() = synchronized(catalogLock) { cached = null }
+        /* Counts the posts. A reading begun before one and finished after
+           it does not know that post, so it is not kept for others. */
+        private var posts = 0
+
+        private fun invalidateCatalog() = synchronized(catalogLock) {
+            cached = null
+            posts++
+        }
     }
 
     class Catalog(
@@ -503,17 +510,20 @@ class SlackPoster(
 
     fun catalog(): Catalog {
         val now = System.currentTimeMillis()
-        synchronized(catalogLock) {
+        val before = synchronized(catalogLock) {
             val hit = cached
             if (hit != null && cachedChannel == channelId && now - cachedAt < CATALOG_TTL_MS) {
                 return hit
             }
+            posts
         }
         val fresh = loadCatalog()
         synchronized(catalogLock) {
-            cachedChannel = channelId
-            cachedAt = System.currentTimeMillis()
-            cached = fresh
+            if (posts == before) {
+                cachedChannel = channelId
+                cachedAt = System.currentTimeMillis()
+                cached = fresh
+            }
         }
         return fresh
     }
