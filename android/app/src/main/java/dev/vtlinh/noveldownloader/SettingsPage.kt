@@ -2,29 +2,26 @@ package dev.vtlinh.noveldownloader
 
 import android.app.Dialog
 import android.view.View
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.ScrollView
+import android.view.ViewGroup
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.isInvisible
+import androidx.core.view.isVisible
 
 /* The full-page reading settings: a header, a tab bar at the top, one tab
    per settings page. Reading is always there; Novel is there whenever the
    page is about a novel (not a document). */
 object SettingsPage {
 
-    class Tab(
-        val title: String,
-        val content: View,
-        /* each time the tab comes into view / goes out of it */
-        val shown: () -> Unit = {},
-        val hidden: () -> Unit = {},
-        /* once, when the page closes, whichever tab was open */
-        val closed: () -> Unit = {},
-    )
-
     const val TAB_READING = 0
     const val TAB_NOVEL = 1
+
+    private class Tab(val cell: Int, val label: Int, val line: Int, val page: Int)
+
+    private val TABS = listOf(
+        Tab(R.id.readingTab, R.id.readingTabLabel, R.id.readingTabLine, R.id.readingPage),
+        Tab(R.id.novelTab, R.id.novelTabLabel, R.id.novelTabLine, R.id.novelPage),
+    )
 
     /* `slug` null or empty → Reading only. `reader` is the reader the page
        is opened from, or null from the chapter list. `setUpNovel` lets the
@@ -39,146 +36,44 @@ object SettingsPage {
         setUpNovel: (NovelSettingsPanel) -> Unit = {},
         onClose: () -> Unit = {},
     ): Dialog {
-        val reading = ReadingSettingsPanel(host, reader)
-        val tabs = mutableListOf(
-            Tab("Reading", reading.view, closed = { reading.close() }),
-        )
-        if (!slug.isNullOrEmpty()) {
-            val novel = NovelSettingsPanel(host, slug, dirName, title.ifEmpty { dirName })
-            setUpNovel(novel)
-            tabs += Tab("Novel", novel.view, shown = { novel.shown() }, hidden = { novel.hidden() })
-        }
-        val dialog = show(host, "Reading settings", tabs, startTab, onClose)
-        reading.closePage = { dialog.dismiss() }
-        return dialog
-    }
-
-    fun show(
-        host: AppCompatActivity,
-        heading: String,
-        tabs: List<Tab>,
-        startTab: Int,
-        onClose: () -> Unit = {},
-    ): Dialog {
-        fun dp(v: Int) = host.dp(v)
+        val root = host.layoutInflater.inflate(R.layout.settings_page, null)
         val dialog = Dialog(host, android.R.style.Theme_DeviceDefault_NoActionBar)
-        val root = LinearLayout(host).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(host.getColor(R.color.bg))
-        }
+        root.findViewById<View>(R.id.pageBack).setOnClickListener { dialog.dismiss() }
 
-        val header = LinearLayout(host).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(8))
-        }
-        header.addView(
-            TextView(host).apply {
-                text = "←"; textSize = 24f; setTextColor(host.getColor(R.color.fg))
-                setPadding(0, dp(2), dp(14), dp(2))
-                isClickable = true; isFocusable = true
-                setOnClickListener { dialog.dismiss() }
-            },
-        )
-        header.addView(
-            TextView(host).apply {
-                text = heading; textSize = 22f
-                setTextColor(host.getColor(R.color.fg))
-                setTypeface(null, android.graphics.Typeface.BOLD)
-            },
-        )
-        root.addView(header)
+        val reading = ReadingSettingsPanel(host, reader)
+        reading.closePage = { dialog.dismiss() }
+        root.findViewById<ViewGroup>(R.id.readingContent).addView(reading.view)
+        val novel = if (slug.isNullOrEmpty()) null
+        else NovelSettingsPanel(host, slug, dirName, title.ifEmpty { dirName }).also(setUpNovel)
+        novel?.let { root.findViewById<ViewGroup>(R.id.novelContent).addView(it.view) }
+        root.findViewById<View>(R.id.pageTabs).isVisible = novel != null
+        root.findViewById<View>(R.id.pageTabsEdge).isVisible = novel != null
 
-        val bar = LinearLayout(host).apply {
-            orientation = LinearLayout.HORIZONTAL
-            visibility = if (tabs.size > 1) View.VISIBLE else View.GONE
-        }
-        root.addView(bar)
-        root.addView(
-            View(host).apply {
-                setBackgroundColor(host.getColor(R.color.muted))
-                alpha = 0.3f
-                visibility = bar.visibility
-            },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1),
-        )
-
-        val pages = FrameLayout(host)
-        root.addView(
-            pages,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
-        )
-        val scrolls = tabs.map { tab ->
-            ScrollView(host).apply {
-                isFillViewport = true
-                addView(
-                    LinearLayout(host).apply {
-                        orientation = LinearLayout.VERTICAL
-                        setPadding(dp(16), dp(14), dp(16), dp(24))
-                        addView(
-                            tab.content,
-                            LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.MATCH_PARENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT,
-                            ),
-                        )
-                    },
-                )
-                visibility = View.GONE
-                pages.addView(this)
-            }
-        }
-
-        val labels = mutableListOf<TextView>()
-        val lines = mutableListOf<View>()
         var current = -1
         fun select(i: Int) {
             if (i == current) return
-            if (current >= 0) {
-                tabs[current].hidden()
-                scrolls[current].visibility = View.GONE
-            }
+            if (current == TAB_NOVEL) novel?.hidden()
             current = i
-            scrolls[i].visibility = View.VISIBLE
-            labels.forEachIndexed { j, tv ->
-                tv.setTextColor(host.getColor(if (j == i) R.color.fg else R.color.muted))
-                lines[j].visibility = if (j == i) View.VISIBLE else View.INVISIBLE
+            TABS.forEachIndexed { j, tab ->
+                root.findViewById<View>(tab.page).isVisible = j == i
+                root.findViewById<View>(tab.line).isInvisible = j != i
+                root.findViewById<TextView>(tab.label)
+                    .setTextColor(host.getColor(if (j == i) R.color.fg else R.color.muted))
             }
-            tabs[i].shown()
+            if (i == TAB_NOVEL) novel?.shown()
         }
-        tabs.forEachIndexed { i, tab ->
-            val cell = LinearLayout(host).apply {
-                orientation = LinearLayout.VERTICAL
-                isClickable = true; isFocusable = true
-                setOnClickListener { select(i) }
-            }
-            val label = TextView(host).apply {
-                text = tab.title; textSize = 15f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                gravity = android.view.Gravity.CENTER
-                setPadding(0, dp(12), 0, dp(10))
-            }
-            val line = View(host).apply { setBackgroundColor(host.getColor(R.color.accent)) }
-            cell.addView(label)
-            cell.addView(line, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(3)))
-            bar.addView(cell, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            labels += label
-            lines += line
-        }
+        TABS.forEachIndexed { i, tab -> root.findViewById<View>(tab.cell).setOnClickListener { select(i) } }
 
         dialog.setOnDismissListener {
-            if (current >= 0) tabs[current].hidden()
-            tabs.forEach { it.closed() }
+            if (current == TAB_NOVEL) novel?.hidden()
+            reading.close()
             onClose()
         }
         SystemBars.keepClear(root)
         dialog.setContentView(root)
-        dialog.window?.setLayout(
-            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-        )
+        dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         dialog.show()
-        select(startTab.coerceIn(0, tabs.size - 1))
+        select(if (novel == null) TAB_READING else startTab)
         return dialog
     }
 }
