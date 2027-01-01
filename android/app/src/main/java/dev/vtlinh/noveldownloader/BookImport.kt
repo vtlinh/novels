@@ -96,6 +96,7 @@ object BookImport {
             } catch (e: OutOfMemoryError) {
                 /* a picture too big for the phone to open costs the book
                    that chapter's pictures, not the whole import */
+                DownloadService.appendLog("${book.title}: the pictures of $file are too big to open, left out")
             }
         }
         store.setNovelInfo(
