@@ -36,6 +36,9 @@ object NovelCheck {
        would not answer" — the two deserve different messages */
     fun isChecking(slug: String): Boolean = Ownership.normKey(slug) in checking
 
+    /* any check at all, whichever screen asked for it */
+    fun anyRunning(): Boolean = StatusAutoCheck.isRunning() || checking.isNotEmpty()
+
     /* Chapters of this novel on this device.
 
        The cached resolved listing when there is one — it is a real directory
@@ -316,11 +319,13 @@ object NovelCheck {
        snapshotted its targets — the busy test got a re-ask for the same
        reason, and a sweep runs for minutes: un-ticking auto-download mid-sweep
        must stick, because with translation pinned on it is money. Either the
-       app-wide switch or the novel's own box is enough. */
-    private fun wantsDownload(context: Context, store: DownloadStore, folder: String, row: Target): Boolean =
-        StatusAutoCheck.downloadAll(context) || try {
-            store.novel(folder, row.rec.slug)?.autoDownload == true
-        } catch (e: Exception) { false }
+       app-wide switch or the novel's own box is enough, and neither for a
+       novel deleted or marked as garbage meanwhile. */
+    private fun wantsDownload(context: Context, store: DownloadStore, folder: String, row: Target): Boolean = try {
+        val now = store.novel(folder, row.rec.slug)
+        now != null && !Garbage.isMarked(context.appPrefs, Ownership.normKey(row.rec.slug)) &&
+            (now.autoDownload || StatusAutoCheck.downloadAll(context))
+    } catch (e: Exception) { false }
 
     /* Queue this novel for download. The service lines it up behind whatever
        is already running, so calling this for several novels in a sweep just

@@ -1084,7 +1084,7 @@ class NovelListActivity : AppCompatActivity() {
                 return@launch
             }
             prefs.edit().apply {
-                for (k in NovelErase.prefKeys(slug)) remove(k)
+                for (k in NovelErase.prefKeys(slug, prefs.all.keys)) remove(k)
             }.apply()
             try { store.removeNovel(folder, slug) } catch (e: Exception) {}
             try { store.clear(folder, slug) } catch (e: Exception) {}
@@ -1228,7 +1228,7 @@ class NovelListActivity : AppCompatActivity() {
             /* A manual sweep counts as "checked recently" for the automatic
                interval — otherwise opening the app tomorrow would re-hit every
                site the user just asked. */
-            StatusAutoCheck.markChecked(this@NovelListActivity)
+            StatusAutoCheck.markChecked(this@NovelListActivity, result.reachedNothing)
             /* through render, not before it — render overwrites the status
                twice in the same turn, so a message set here was never seen */
             val summary = "Status checked (${result.asked} novel(s))." + result.downloads()

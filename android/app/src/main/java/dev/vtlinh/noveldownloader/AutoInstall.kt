@@ -79,7 +79,7 @@ object AutoInstall {
         editing = openEditors > 0,
         downloading = DownloadService.isBusy(),
         compressing = CompressService.isBusy(),
-        checking = StatusAutoCheck.isRunning(),
+        checking = NovelCheck.anyRunning(),
         makingPicture = ImageService.runningFlow.value && !ChapterImages.waitingForNext,
     )
 
