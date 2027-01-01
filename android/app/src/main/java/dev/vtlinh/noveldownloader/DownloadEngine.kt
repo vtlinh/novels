@@ -109,12 +109,10 @@ class DownloadEngine(
         return if (site == null) SiteHttp.page(client, url) else paced(site) { SiteHttp.page(client, url) }
     }
 
-    @Volatile private var anyAnswer = false
-    @Volatile private var anySilence = false
+    private val reach = SiteHttp.Reach()
 
-    /* Every request so far went without any answer, a refusal included: the
-       phone is offline, or as good as. */
-    val reachedNothing get() = anySilence && !anyAnswer
+    /* over every request this engine has made */
+    val reachedNothing get() = reach.nothing
 
     private suspend fun <T> paced(site: Site, ask: () -> SiteHttp.Answer<T>): SiteHttp.Answer<T> {
         var attempt = 0
@@ -122,7 +120,7 @@ class DownloadEngine(
             if (!Pace.await(site) { stopRequested }) return SiteHttp.Answer(null, 0)
             val sentAt = Pace.now()
             val res = try { ask() } finally { Pace.release(site) }
-            if (res.status == 0) anySilence = true else anyAnswer = true
+            reach.note(res.status)
             /* reported even on the last try: every refusal closes the gate */
             noteSlowDown(SiteHttp.report(site, res, sentAt))
             if (!res.slowDown || attempt >= SLOW_DOWN_TRIES) return res

@@ -76,4 +76,13 @@ class NovelCheckTest {
         assertFalse(StatusAutoCheck.due(now, 0, 0))
         assertTrue(StatusAutoCheck.due(now, 0, 1))
     }
+
+    @Test
+    fun `only silence from every site counts as reaching none`() {
+        fun nothing(vararg statuses: Int) = SiteHttp.Reach().apply { statuses.forEach(::note) }.nothing
+        assertTrue(nothing(0, 0))
+        assertFalse(nothing())
+        assertFalse(nothing(0, 200, 0))
+        assertFalse(nothing(0, 404))   // the novel is gone, the phone is online
+    }
 }
