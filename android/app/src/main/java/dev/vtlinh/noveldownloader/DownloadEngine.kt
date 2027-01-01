@@ -498,9 +498,9 @@ class DownloadEngine(
 
     /* The saved reading spot and read-aloud spot both name their chapter by
        filename, so a rename has to carry them across, and so does removing a
-       duplicate the reader was in. Fed only the moves a pass really made,
-       once it has finished — the marks are a pointer, not a file, and
-       nothing reads them mid-pass.
+       duplicate the reader was in. Fed only moves that really happened: a
+       whole renumbering at once, because its moves chain, and a duplicate as
+       it goes, so a pass cut short has moved the marks it owed.
 
        Every SPELLING of the slug, not just the engine's. The reader keys
        these prefs by whatever slug its screen was opened with, and a novel
@@ -1008,9 +1008,10 @@ class DownloadEngine(
     /* The listing had a hole in it, or the novel's folder would not list, so
        the check refused to act. Distinct from "this URL isn't this novel" —
        which the caller answers by asking the site's other host — because the
-       right answer here is to stop asking. Another host's listing names its chapters with its own URLs, so
-       every recorded page reads as unlisted against it, and the very deletion
-       this refusal exists to prevent is what happens instead. */
+       right answer here is to stop asking. Another host's listing names its
+       chapters with its own URLs, so every recorded page reads as unlisted
+       against it, and the very deletion this refusal exists to prevent is
+       what happens instead. */
     class CannotAct : Exception()
 
     /* Page 1 of the chapter list: the novel page itself, or the page the
@@ -1147,7 +1148,8 @@ class DownloadEngine(
         val busy = try {
             DownloadService.isBusy(Ownership.normKey(slug))
         } catch (e: Exception) { false }
-        /* A folder that fails to list leaves the novel for the next check:
+        /* Any failure here, mostly a folder that will not list, leaves the
+           novel for the next check:
            recording this listing over files not yet renamed to it would put
            them in the wrong order. Thrown on as it was, the failure sent the
            caller to the novel's other host. */
