@@ -938,11 +938,6 @@ class DownloadStore private constructor(context: Context) :
     fun dirNameOrGuess(folder: String, slug: String, title: String): String =
         Ownership.recordedDir(dirNameFor(folder, slug), getTitle(folder, slug), title, slug)
 
-    /* The library folder and the novel's own, for resuming a wait for a picture. */
-    fun imageResumeDir(folder: String, slug: String): Pair<String, String>? =
-        if (folder.isEmpty() || slug.isEmpty()) null
-        else folder to dirNameOrGuess(folder, slug, novel(folder, slug)?.title.orEmpty())
-
     fun setDirName(folder: String, slug: String, name: String) =
         updateNovel(folder, slug, "dir_name=?", name)
 

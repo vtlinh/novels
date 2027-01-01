@@ -1010,12 +1010,14 @@ object ChapterImages {
         }
         for ((novel, chapters) in byLastRead(novels, { it.third }, { it.first.second })) {
             val (folder, slug) = novel
-            val found = try { store.imageResumeDir(folder, slug) } catch (e: Exception) { null }
-            if (found == null) {
+            val dir = try {
+                store.dirNameOrGuess(folder, slug, store.novel(folder, slug)?.title.orEmpty())
+            } catch (e: Exception) { null }
+            if (dir == null) {
                 report("$slug — could not find this novel's folder")
                 continue
             }
-            adoptFromSlack(slack, Novel(app, found.first, found.second, slug), chapters)
+            adoptFromSlack(slack, Novel(app, folder, dir, slug), chapters)
         }
     }
 

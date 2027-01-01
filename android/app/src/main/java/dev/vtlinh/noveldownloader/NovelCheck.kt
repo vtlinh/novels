@@ -347,7 +347,6 @@ object NovelCheck {
                 /* the app-wide switch; the service asks the novel's own
                    setting whether to follow it — see DownloadStore.translateFor */
                 translate = p.getBoolean("translate", false),
-                apiKey = p.getString("apiKey", "") ?: "",
             )
             true
         } catch (e: Exception) {

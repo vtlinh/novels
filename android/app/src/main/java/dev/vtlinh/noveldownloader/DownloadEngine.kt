@@ -610,7 +610,7 @@ class DownloadEngine(
 
         /* the first line of a chapter file, for the heading-title fallback */
         fun firstLine(f: OnDisk): String? =
-            textOf(f)?.lineSequence()?.firstOrNull()?.trim()?.ifEmpty { null }
+            Zips.firstLine(cr, treeUri, if (f.name.endsWith(".gz")) Zips.gzRef(f.docId) else f.docId)
 
         /* Each kept chapter's heading TITLE, built once and only if a
            translated leftover actually needs it: this is the fallback
