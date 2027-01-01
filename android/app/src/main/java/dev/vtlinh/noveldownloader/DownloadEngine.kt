@@ -458,6 +458,11 @@ class DownloadEngine(
         if (evicted > 0) log("$evicted file(s) the site no longer lists moved out of the numbering")
     }
 
+    /* Sites often append "- {author}" to the title. Folder names and the
+       novels list carry the bare title; the author is stored separately. */
+    private fun bareTitle(site: Site, doc: org.jsoup.nodes.Document): String? =
+        site.title(doc)?.let { Extractor.stripAuthor(it, site.author(doc)) }
+
     /* The novel's folder, as the download names it: the stored English
        title when there is one, otherwise the site's own title sanitised.
        Null when it isn't there yet — nothing downloaded, nothing to fix. */
@@ -479,9 +484,7 @@ class DownloadEngine(
            this one's listing. */
         val name = store.dirNameFor(folderKey, slug)
             ?: store.getTitle(folderKey, slug)
-            ?: Extractor.sanitize(
-                Extractor.stripAuthor(site.title(doc) ?: slug, site.author(doc)),
-            )
+            ?: Extractor.sanitize(bareTitle(site, doc) ?: slug)
         DocumentFile.fromTreeUri(context, treeUri)?.findFile(name)?.takeIf { it.isDirectory }
     } catch (e: Exception) {
         null
@@ -575,9 +578,7 @@ class DownloadEngine(
            Sizes still narrow the field: only the heading differs, so a twin
            is within a few dozen bytes. */
         val known = store.fingerprints(folderKey, slug)
-        fun textOf(f: OnDisk): String? =
-            if (f.name.endsWith(".gz")) Zips.readGz(cr, treeUri, f.docId)
-            else Saf.readText(cr, treeUri, f.docId)
+        fun textOf(f: OnDisk): String? = readChapter(treeUri, f.name, f.docId)
         fun bodyHash(f: OnDisk): String? {
             known[f.base]?.let { if (it.first == f.size) return it.second }
             val text = textOf(f) ?: return null
@@ -847,6 +848,19 @@ class DownloadEngine(
         return kept + suspect
     }
 
+    /* Told apart by name, not by its bytes: a damaged .gz must fail here and
+       be passed over, never be read as if it were the chapter. */
+    private fun readChapter(treeUri: Uri, name: String, docId: String): String? {
+        val cr = context.contentResolver
+        return if (name.endsWith(".gz")) Zips.readGz(cr, treeUri, docId) else Saf.readText(cr, treeUri, docId)
+    }
+
+    /* False when `f` is still there. A provider reports a refusal by
+       RETURNING false; only a missing file throws, and one that was already
+       gone by the time we asked returns false as well. */
+    private fun removed(f: DocumentFile): Boolean =
+        Saf.delete(context.contentResolver, f.uri) || !(try { f.exists() } catch (e: Exception) { true })
+
     /* Is the chapter already at this name the SAME CHAPTER we just fetched?
 
        By its heading, not by its bytes. Byte-identity looked stricter and was
@@ -867,17 +881,9 @@ class DownloadEngine(
         ambiguousTitle: (String) -> Boolean = { false },
     ): Boolean {
         val want = body.lineSequence().firstOrNull()?.trim() ?: return false
-        val cr = context.contentResolver
         for (n in listOf("$name.gz", name)) {
-            val f = try { look(n) } catch (e: Exception) { null } ?: continue
-            val text = try {
-                /* by name: a damaged .gz must fail here and be passed over,
-                   not be compared as if it were the chapter */
-                cr.openInputStream(f.uri)?.use { ins ->
-                    if (n.endsWith(".gz")) java.util.zip.GZIPInputStream(ins).use { it.readBytes() }
-                    else ins.readBytes()
-                }?.toString(Charsets.UTF_8)
-            } catch (e: Exception) { null } ?: continue
+            val f = look(n) ?: continue
+            val text = readChapter(f.uri, n, DocumentsContract.getDocumentId(f.uri)) ?: continue
             /* an empty stub says nothing — try the other form before giving up */
             val head = text.lineSequence().firstOrNull()?.trim().orEmpty()
             if (head.isEmpty()) continue
@@ -901,7 +907,6 @@ class DownloadEngine(
             val tdir = dir.findFile(Translations.DIR)?.takeIf { it.isDirectory } ?: return
             for (n in listOf(name, "$name.gz")) {
                 val f = try { tdir.findFile(n) } catch (e: Exception) { null } ?: continue
-                val ok = try { f.delete() } catch (e: Exception) { false }
                 /* A refusal is REPORTED, not thrown. This runs after the source
                    has already been overwritten, so a delete that quietly failed
                    leaves the PREVIOUS chapter's English under a name that now
@@ -909,7 +914,7 @@ class DownloadEngine(
                    for good, and never re-bought because the name exists. It
                    cannot be fixed from here; say so, since nothing downstream
                    can detect it. */
-                if (!ok && (try { f.exists() } catch (e: Exception) { true })) {
+                if (!removed(f)) {
                     log("! could not remove the old translation of $n — it may show the previous chapter's text")
                 }
             }
@@ -940,7 +945,6 @@ class DownloadEngine(
         site: Site,
         base: String,
         slug: String,
-        author: String?,
         doc: org.jsoup.nodes.Document,
         treeUri: Uri,
         stagedFile: ByteArray?,
@@ -971,8 +975,7 @@ class DownloadEngine(
             status("Error: could not read the book")
             return
         }
-        val title = site.title(doc)?.let { Extractor.stripAuthor(it, author) }
-        val book = ImportedBook.withSiteData(fileBook, title, author, site.description(doc))
+        val book = ImportedBook.withSiteData(fileBook, bareTitle(site, doc), site.author(doc), site.description(doc))
         try {
             BookImport.save(context, treeUri, book, slug, base) { line -> status(line) }
         } catch (e: ImportedBook.CannotRead) {
@@ -1076,7 +1079,7 @@ class DownloadEngine(
         if (first.body == null) return@withContext null
         val doc = Jsoup.parse(first.body, base)
         if (expectTitle != null && expectTitle.isNotBlank()) {
-            val pageTitle = Extractor.stripAuthor(site.title(doc) ?: "", site.author(doc))
+            val pageTitle = bareTitle(site, doc).orEmpty()
             if (!Extractor.sameNovelTitle(pageTitle, expectTitle)) {
                 log("! $slug: $base is \"$pageTitle\", not \"$expectTitle\" — not acting on it")
                 return@withContext null
@@ -1344,17 +1347,11 @@ class DownloadEngine(
             return@withContext
         }
         val doc = Jsoup.parse(first.body, base)
-        val author = site.author(doc)
-        /* sites often append "- {author}" to the title — folder names and the
-           novels list carry the bare title, the author is stored separately */
-        val title = Extractor.stripAuthor(
-            site.title(doc) ?: slug,
-            author,
-        )
         if (site.servesFiles) {
-            saveBookFile(site, base, slug, author, doc, treeUri, staged?.file)
+            saveBookFile(site, base, slug, doc, treeUri, staged?.file)
             return@withContext
         }
+        val title = bareTitle(site, doc) ?: slug
         val listDoc = listingDoc(site, base, slug, doc)
         if (listDoc == null) {
             log("Could not load the chapter list for $base")
@@ -1643,43 +1640,23 @@ class DownloadEngine(
             /* One provider query for the whole folder. DocumentFile asks the
                provider again for each file's name, size and type — about
                20,000 calls for a 7,000-file folder. A listing that fails
-               reads as empty and a nameless entry is skipped, both as
-               DocumentFile reads them. */
+               reads as empty, as DocumentFile reads it. */
             val kids = try {
                 Saf.children(context.contentResolver, treeUri, DocumentsContract.getDocumentId(dir.uri))
             } catch (e: Exception) { emptyList() }
             for (e in kids) {
-                val n = e.name.ifEmpty { null } ?: continue
-                /* Half-written files are invisible to every other lister by
-                   design; this one indexed them as chapters, so a run killed
-                   mid-write left rows pointing at documents the sweep then
-                   deleted — a count the Library shows and the ownership check
-                   trusts, backed by nothing. */
-                if (Zips.isPartName(n)) continue
-                val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, e.docId).toString()
-                if (Zips.isGzName(n)) {
-                    /* A compressed chapter IS that chapter — index it under
-                       its plain name against the .gz document. Counting it as
-                       present without recording it left the row with no
-                       location, and the translator, which reaches chapters
-                       through the index, then found nothing to translate and
-                       reported the novel already done. Chapters are written
-                       gzipped now, so this was every chapter. */
-                    val base = n.removeSuffix(".gz")
-                    /* An empty .gz is a chapter that never finished writing.
-                       Counting it as present kept it out of every later fetch,
-                       so it stayed broken for good — the loose branch has
-                       always guarded on length; this one didn't. */
-                    if (e.size > 0) {
-                        existing.add(base)
-                        rows.add(base to uri)
-                    }
-                    continue
-                }
-                /* translated/ and scenes/ report a size too (4096 on the
-                   external-storage provider) and became chapter rows, which
-                   pushed the local count past a missing chapter. */
-                if (e.size > 0 && !e.isDir) { existing.add(n); rows.add(n to uri) }
+                /* Chapters only: a half-written file, a folder (which reports
+                   a size too) or a file of the user's own counted as one more
+                   chapter, and pushed the count past a missing one. An empty
+                   file is a chapter that never finished writing; counted as
+                   present, it was never fetched again. */
+                if (e.isDir || e.size <= 0 || !ChapterName.isStored(e.name)) continue
+                /* A compressed chapter IS that chapter: indexed under its
+                   plain name against the .gz document, or the translator,
+                   which reaches chapters through the index, finds nothing. */
+                val name = e.name.removeSuffix(".gz")
+                existing.add(name)
+                rows.add(name to DocumentsContract.buildDocumentUriUsingTree(treeUri, e.docId).toString())
             }
             store.addAll(folderKey, slug, rows)
         }
@@ -1917,8 +1894,7 @@ class DownloadEngine(
 
         fun discardNamed(name: String) {
             try {
-                look(name)?.let { f -> try { f.delete() } catch (e: Exception) {} }
-                look("$name.gz")?.let { f -> try { f.delete() } catch (e: Exception) {} }
+                for (n in listOf(name, "$name.gz")) look(n)?.let { removed(it) }
             } catch (e: Exception) {}
             dropTranslation(dir, name)
             try { store.removeChapter(folderKey, slug, name) } catch (e: Exception) {}
@@ -2111,21 +2087,14 @@ class DownloadEngine(
            just fetched. Clear the old document first when we know one is
            there. (Only then: findFile is a query per call, and the normal
            path never collides.) */
-        /* A provider reports a refusal by RETURNING false; only a missing
-           file throws. Ignoring the result meant going on to create a name
-           that is still taken — which is the very thing this block exists
-           to prevent, and it left "Chapter 5 (1).txt" behind: invisible to
+        /* Ignoring a refusal meant going on to create a name that is still
+           taken — which is the very thing this block exists to prevent, and
+           it left "Chapter 5 (1).txt" behind: invisible to
            the reader, and deleted by the next sweep as surplus. Stop
            instead; the chapter stays as it was and the next run retries. */
         fun clear(n: String) {
             val f = find(n) ?: return
-            val ok = try { f.delete() } catch (e: Exception) { false }
-            if (ok) return
-            /* delete() also returns false for a file that was already gone
-               by the time we asked, so confirm before giving up */
-            if (try { f.exists() } catch (e: Exception) { true }) {
-                throw RuntimeException("could not replace $n")
-            }
+            if (!removed(f)) throw RuntimeException("could not replace $n")
         }
         if (replace) {
             clear(name)
@@ -2152,12 +2121,8 @@ class DownloadEngine(
                that would delete a perfectly good chapter — the very thing this
                narrowing exists to prevent. */
             val squatterEmpty = !replace && listOf(name, "$name.gz").any { n ->
-                val f = find(n)
-                if (f == null || !f.isFile) return@any false
-                val bytes = try {
-                    context.contentResolver.openInputStream(f.uri)?.use { it.readBytes() }
-                } catch (e: Exception) { null }
-                bytes != null && bytes.isEmpty()
+                val f = find(n)?.takeIf { it.isFile } ?: return@any false
+                Saf.readBytes(context.contentResolver, f.uri, DocumentsContract.getDocumentId(f.uri))?.isEmpty() == true
             }
             if (squatterEmpty) {
                 try { clear(name); clear("$name.gz") } catch (e: Exception) {}
@@ -2165,11 +2130,6 @@ class DownloadEngine(
                     ?.let { return it.toString() }
             }
         }
-        val done = try {
-            Zips.writeText(context.contentResolver, dir.uri, name, text, compress = false)
-        } catch (e: java.io.IOException) {
-            throw RuntimeException(e.message)
-        }
-        return done.toString()
+        return Zips.writeText(context.contentResolver, dir.uri, name, text, compress = false).toString()
     }
 }
