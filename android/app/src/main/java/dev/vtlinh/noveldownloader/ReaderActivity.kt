@@ -1724,8 +1724,12 @@ class ReaderActivity : AppCompatActivity() {
         /* an engine that cannot be asked is not speaking */
         val busy = try { tts?.isSpeaking == true } catch (e: Exception) { false }
         when {
-            revivingEngine ->
-                if (android.os.SystemClock.elapsedRealtime() > reviveBy) pauseTts() else watchEngine()
+            revivingEngine -> if (android.os.SystemClock.elapsedRealtime() > reviveBy) {
+                dropEngine()   // still connecting, it would keep the next play from binding
+                pauseTts()
+            } else {
+                watchEngine()
+            }
             /* between sentences while the next chapters load, it is idle rightly */
             loading || relisting || resyncing -> watchEngine()
             /* whatever was loading has finished, and was not what speech waits for */
