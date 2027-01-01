@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import java.io.IOException
 
 /* Fast Storage Access Framework helpers: one ContentResolver query per
    directory (DocumentFile's per-file metadata lookups are a query per file). */
@@ -14,7 +15,11 @@ object Saf {
         fun toItem() = Folder.Item(name, docId, isDir, size)
     }
 
-    /* `includeSize` is for files. Asking a provider for COLUMN_SIZE of a
+    /* What is in a folder. Throws when the provider gives no answer: a caller
+       that took silence for an empty folder would save a listing without its
+       chapters, or buy a novel's translation again.
+
+       `includeSize` is for files. Asking a provider for COLUMN_SIZE of a
        DIRECTORY can make it recursively sum every child before the cursor
        returns — a root listing of a large library then looks hung. Callers
        that only need names pass false. */
@@ -23,29 +28,16 @@ object Saf {
         treeUri: Uri,
         docId: String,
         includeSize: Boolean = true,
-    ): List<Entry> = childrenOrNull(cr, treeUri, docId, includeSize) ?: emptyList()
-
-    /* The same, with null when the provider gave no answer, for a caller
-       that must not take that for an empty folder. */
-    fun childrenOrNull(
-        cr: ContentResolver,
-        treeUri: Uri,
-        docId: String,
-        includeSize: Boolean = true,
-    ): List<Entry>? {
+    ): List<Entry> {
         val out = ArrayList<Entry>()
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
-        val cols = if (includeSize) arrayOf(
+        val cols = listOfNotNull(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_SIZE,
-        ) else arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE,
-        )
-        val cursor = cr.query(uri, cols, null, null, null) ?: return null
+            DocumentsContract.Document.COLUMN_SIZE.takeIf { includeSize },
+        ).toTypedArray()
+        val cursor = cr.query(uri, cols, null, null, null) ?: throw IOException("could not list a folder")
         cursor.use { c ->
             while (c.moveToNext()) {
                 out.add(
@@ -59,6 +51,14 @@ object Saf {
         }
         return out
     }
+
+    /* The same, with null for no answer. */
+    fun childrenOrNull(
+        cr: ContentResolver,
+        treeUri: Uri,
+        docId: String,
+        includeSize: Boolean = true,
+    ): List<Entry>? = try { children(cr, treeUri, docId, includeSize) } catch (e: Exception) { null }
 
     fun rootId(treeUri: Uri): String = DocumentsContract.getTreeDocumentId(treeUri)
 

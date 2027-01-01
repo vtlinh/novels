@@ -153,7 +153,7 @@ class Translator(
                 if (!retryOnDrop) throw e
                 lastErr = e
             }
-            pause(1000L shl i, isStopped, ignoreStop)
+            if (i < MAX_RETRIES - 1) pause(1000L shl i, isStopped, ignoreStop)
         }
         throw lastErr ?: IOException("request failed")
     }
@@ -848,16 +848,15 @@ class Translator(
         }
     }
 
-    /* translated/, made if the novel has none, with the chapters in it. Null
-       when either folder would not list. "Chapter N.txt.gz" is Chapter N:
-       matching raw names made a compressed translation look missing, and it
-       was paid for again. */
+    /* translated/, made if the novel has none, with the chapters in it.
+       "Chapter N.txt.gz" is Chapter N: matching raw names made a compressed
+       translation look missing, and it was paid for again. */
     private fun openTranslated(dir: DocumentFile): Pair<Uri, HashSet<String>>? {
-        fun list(docId: String) = Saf.childrenOrNull(context.contentResolver, dir.uri, docId, includeSize = false)
-        val kids = list(DocumentsContract.getDocumentId(dir.uri)) ?: return null
-        val docId = kids.firstOrNull { it.isDir && it.name == Translations.DIR }?.docId
+        fun list(docId: String) = Saf.children(context.contentResolver, dir.uri, docId, includeSize = false)
+        val docId = list(DocumentsContract.getDocumentId(dir.uri))
+            .firstOrNull { it.isDir && it.name == Translations.DIR }?.docId
             ?: return dir.createDirectory(Translations.DIR)?.let { it.uri to HashSet() }
-        val done = list(docId)?.mapTo(HashSet()) { it.name.removeSuffix(".gz") } ?: return null
+        val done = list(docId).mapTo(HashSet()) { it.name.removeSuffix(".gz") }
         return DocumentsContract.buildDocumentUriUsingTree(dir.uri, docId) to done
     }
 

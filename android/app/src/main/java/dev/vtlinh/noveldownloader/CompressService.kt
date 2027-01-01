@@ -131,8 +131,7 @@ class CompressService : Service() {
            and not isReservedDir, which also matches Android's Documents
            folder and would gzip the user's own .txt files there. */
         val owned = store.ownedDirNames(treeStr)
-        val dirs = Saf.childrenOrNull(cr, treeUri, Saf.rootId(treeUri), includeSize = false)
-            ?.filter { it.isDir } ?: return Pass.UNFINISHED
+        val dirs = Saf.children(cr, treeUri, Saf.rootId(treeUri), includeSize = false).filter { it.isDir }
         val (novels, others) = dirs.partition { CompressWalk.includeNovelDir(it.name, owned) }
         val documents = others.filter { Documents.isStoreDir(it.name) }
 

@@ -348,8 +348,7 @@ object Zips {
     ): Boolean {
         var changed = false
         fun folder(docId: String): List<Saf.Entry> {
-            /* a folder that would not list is not one with nothing to do */
-            val (parts, kids) = (Saf.childrenOrNull(cr, treeUri, docId) ?: throw java.io.IOException("could not list"))
+            val (parts, kids) = Saf.children(cr, treeUri, docId)
                 .partition { !it.isDir && isPartName(it.name, ours) }
             for (p in parts) if (Saf.delete(cr, treeUri, p.docId)) changed = true
             if (convert(kids, docUri(treeUri, docId))) changed = true
