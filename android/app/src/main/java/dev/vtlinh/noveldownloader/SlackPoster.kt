@@ -347,13 +347,7 @@ class SlackPoster(
         private var cachedAt = 0L
         private var cached: Catalog? = null
 
-        fun invalidateCatalog() {
-            synchronized(catalogLock) {
-                cached = null
-                cachedChannel = null
-                cachedAt = 0L
-            }
-        }
+        private fun invalidateCatalog() = synchronized(catalogLock) { cached = null }
     }
 
     class Catalog(
@@ -430,18 +424,25 @@ class SlackPoster(
         }
         tryJoin()
         val files = JSONArray().put(JSONObject().put("id", fileId).put("title", name))
-        val done = api(
-            "files.completeUploadExternal",
-            JSONObject()
-                .put("files", files)
-                .put("channel_id", channelId)
-                .toString().toRequestBody(JSON),
-        )
+        val done = try {
+            api(
+                "files.completeUploadExternal",
+                JSONObject()
+                    .put("files", files)
+                    .put("channel_id", channelId)
+                    .toString().toRequestBody(JSON),
+            )
+        } finally {
+            /* On a failure too: when only the reply was lost, Slack has the
+               chapter and the last reading of the channel does not say so.
+               A second try within two minutes then posted it again, a
+               picture paid for twice. */
+            invalidateCatalog()
+        }
         /* completeUpload often omits shares — the thread ChatGPT replies
            in is then unknown. files.info is the second look for that
            share timestamp. */
         val ts = shareTs(done) ?: fileInfo(fileId)?.let { shareTs(it) }
-        invalidateCatalog()
         return Post(hash, ts)
     }
 

@@ -847,6 +847,10 @@ class ChapterImagesTest {
                 java.io.IOException("wrapped", java.net.ConnectException("refused")),
             ),
         )
+        /* the phone left Wi-Fi in the middle of the call */
+        assertTrue(ChapterImages.slackOutOfReach(java.net.SocketException("Software caused connection abort")))
+        assertTrue(ChapterImages.slackOutOfReach(java.io.InterruptedIOException("timeout")))
+        assertTrue(ChapterImages.slackOutOfReach(SlackPoster.ApiException("ratelimited")))
         /* Not the network: these chapters must not hold the queue. */
         assertFalse(ChapterImages.slackOutOfReach(java.io.IOException("This chapter is empty.")))
         assertFalse(ChapterImages.slackOutOfReach(SlackPoster.ApiException("invalid_auth")))

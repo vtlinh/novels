@@ -914,21 +914,22 @@ object ChapterImages {
         return true
     }
 
-    /* Whether Slack could not be reached, so the same call may well work
-       later. An automatic attempt that ended this
+    /* Whether Slack could not be reached or was too busy to answer, so the
+       same call may well work later. An automatic attempt that ended this
        way is not spent: the tried mark is never cleared, so a pass that
-       woke while the phone was offline spent the chapter for good. Such a
-       chapter is simply tried again one gap later. Any other failure is
-       final, an IOException included: "this chapter is empty" and Slack's
-       own errors are IOExceptions too, and leaving those untried would
-       block the queue on one chapter for ever. */
+       woke while the phone was offline, or lost its connection halfway as
+       the phone left Wi-Fi, spent the chapter for good. Such a chapter is
+       simply tried again one gap later. Any other failure is final, an
+       IOException included: "this chapter is empty" and Slack's own errors
+       are IOExceptions too, and leaving those untried would block the
+       queue on one chapter for ever. */
     fun slackOutOfReach(failure: Throwable?): Boolean =
         generateSequence(failure) { e -> e.cause }.take(8).any { e ->
             e is java.net.UnknownHostException ||
-                e is java.net.ConnectException ||
-                e is java.net.NoRouteToHostException ||
-                e is java.net.SocketTimeoutException ||
-                e is javax.net.ssl.SSLException
+                e is java.net.SocketException ||
+                e is java.io.InterruptedIOException ||
+                e is javax.net.ssl.SSLException ||
+                (e as? SlackPoster.ApiException)?.code == "ratelimited"
         }
 
     enum class ImageAction { HIDE, GENERATE, POLL }
