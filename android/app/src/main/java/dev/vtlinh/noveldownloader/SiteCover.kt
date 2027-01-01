@@ -2,21 +2,14 @@ package dev.vtlinh.noveldownloader
 
 import android.content.Context
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.nodes.Document
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 
 /* The cover a site's novel page shows, saved into the file the library, the
    novel page and read-aloud display. */
 object SiteCover {
-
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
 
     /* Every address the page gives for its cover, in the order to try them,
        and the site that shows it. truyenfull.live gives link previews one
@@ -114,7 +107,7 @@ object SiteCover {
             .header("User-Agent", DownloadEngine.UA)
             .header("Referer", referer)
             .build()
-        client.newCall(request).execute().use { r ->
+        BookCoverFetch.client.newCall(request).execute().use { r ->
             if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
             return r.body?.byteStream()?.let { BookBytes.readLimited(it, BookBytes.MAX_PICTURE) }
                 ?: throw IOException("the picture is too large")

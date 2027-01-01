@@ -8,10 +8,7 @@ import org.json.JSONObject
    The picture inside the file is that book's cover. An ISBN names one
    edition, and Open Library will return that edition's image. The title
    and author are the fallback, and the hit has to be the same book —
-   "Dune" must not receive the cover of "Dune Messiah".
-
-   Open Library answers a missing cover with a tiny blank image and a
-   normal 200, so a picture only counts when it is large enough to be one. */
+   "Dune" must not receive the cover of "Dune Messiah". */
 object BookCover {
 
     data class Identity(val title: String, val author: String, val isbn: String?)
@@ -52,15 +49,16 @@ object BookCover {
         null
     }
 
-    /* The cover image embedded in an EPUB or a Kindle file. */
-    fun embedded(bytes: ByteArray, displayName: String): ByteArray? = try {
+    /* The pictures inside an EPUB or a Kindle file that may be its cover,
+       best first. */
+    fun embedded(bytes: ByteArray, displayName: String): List<ByteArray> = try {
         when (ImportedBook.formatOf(bytes, displayName)) {
-            ImportedBook.Format.EPUB -> epubCover(bytes)
-            ImportedBook.Format.KINDLE -> kindleCover(bytes)
-            else -> null
+            ImportedBook.Format.EPUB -> epubCovers(bytes)
+            ImportedBook.Format.KINDLE -> kindleCovers(bytes)
+            else -> emptyList()
         }
     } catch (e: Exception) {
-        null
+        emptyList()
     }
 
     /* Where to ask, best first. An ISBN is one edition. The title search
@@ -164,35 +162,18 @@ object BookCover {
         return bestUrl?.let { enlarge(it) } ?: emptyList()
     }
 
-    /* JPEG, PNG, GIF, or WEBP, and big enough that it isn't the blank
-       placeholder Open Library returns for a missing cover. */
-    fun isCoverImage(bytes: ByteArray): Boolean {
-        val (w, h) = dimensions(bytes) ?: return false
-        if (w < MIN_SIDE || h < MIN_SIDE) return false
-        if (w > MAX_SIDE || h > MAX_SIDE) return false
-        return true
-    }
-
     /* The queries, in order, until one finds the book's cover. `get` returns
        the response body, or null when that URL has nothing. It may throw
        [Throttle]. */
-    fun resolve(id: Identity, get: (String) -> ByteArray?): ByteArray? {
+    fun resolve(id: Identity, isCover: (ByteArray) -> Boolean, get: (String) -> ByteArray?): ByteArray? {
         for (q in queries(id)) {
             val body = get(q.url) ?: continue
-            when (q.kind) {
-                QueryKind.IMAGE -> if (isCoverImage(body)) return body
-                QueryKind.OPEN_LIBRARY -> {
-                    val u = openLibraryCover(decode(body), id) ?: continue
-                    val pic = get(u) ?: continue
-                    if (isCoverImage(pic)) return pic
-                }
-                QueryKind.GOOGLE -> {
-                    for (u in googleCovers(decode(body), id)) {
-                        val pic = get(u) ?: continue
-                        if (isCoverImage(pic)) return pic
-                    }
-                }
+            val pictures = when (q.kind) {
+                QueryKind.IMAGE -> if (isCover(body)) return body else continue
+                QueryKind.OPEN_LIBRARY -> listOfNotNull(openLibraryCover(decode(body), id))
+                QueryKind.GOOGLE -> googleCovers(decode(body), id)
             }
+            pictures.firstNotNullOfOrNull { url -> get(url)?.takeIf(isCover) }?.let { return it }
         }
         return null
     }
@@ -228,8 +209,6 @@ object BookCover {
         return got.length < than.length
     }
 
-    private const val MIN_SIDE = 40
-    private const val MAX_SIDE = 6000
     private val COVER_KEYS = listOf(
         "extraLarge", "large", "medium", "small", "thumbnail", "smallThumbnail",
     )
@@ -319,72 +298,31 @@ object BookCover {
         return Identity(header.title.ifEmpty { file.name }, header.author, isbnOf(header.isbn))
     }
 
-    private fun epubCover(bytes: ByteArray): ByteArray? {
-        val epub = ImportedBook.openEpub(bytes) { false } ?: return null
-        val path = epub.pathOf(coverHref(epub) ?: return null)
-        val file = ImportedBook.readZip(bytes) { it.equals(path, ignoreCase = true) }.values.firstOrNull()
-        return file?.takeIf { isCoverImage(it) }
-    }
-
-    /* The picture the package calls its cover, in either of the two ways it
-       can; failing those, one whose name says so. */
-    private fun coverHref(epub: ImportedBook.Epub): String? {
+    /* The pictures the package calls its cover, in either of the two ways it
+       can, then any whose name says so. */
+    private fun epubCovers(bytes: ByteArray): List<ByteArray> {
+        val epub = ImportedBook.openEpub(bytes) { false } ?: return emptyList()
         val pictures = epub.items.filter {
             it.media.startsWith("image/") || ImportedBook.isImageName(it.href.lowercase())
         }
         val named = epub.opf.allElements
             .firstOrNull { ImportedBook.isNamed(it, "meta") && it.attr("name").equals("cover", ignoreCase = true) }
             ?.attr("content")
-        val cover = pictures.firstOrNull { it.isCover }
-            ?: pictures.firstOrNull { it.id == named }
-            ?: pictures.firstOrNull {
-                it.id.contains("cover", ignoreCase = true) ||
-                    it.href.substringAfterLast('/').contains("cover", ignoreCase = true)
-            }
-        return cover?.href
+        val covers = pictures.filter { it.isCover } + pictures.filter { it.id == named } + pictures.filter {
+            it.id.contains("cover", ignoreCase = true) ||
+                it.href.substringAfterLast('/').contains("cover", ignoreCase = true)
+        }
+        val paths = covers.map { epub.pathOf(it.href).lowercase() }.distinct()
+        val files = ImportedBook.readZip(bytes) { it.lowercase() in paths }.mapKeys { it.key.lowercase() }
+        return paths.mapNotNull { files[it] }
     }
 
     /* The record the header names, or the first picture when it names none;
        then the smaller copy kept for a list. */
-    private fun kindleCover(bytes: ByteArray): ByteArray? {
-        val file = KindleFile.open(bytes) ?: return null
-        val header = file.header(0) ?: return null
-        return sequenceOf(maxOf(header.cover, 0), header.thumbnail)
-            .mapNotNull { file.picture(header, it) }
-            .firstOrNull { isCoverImage(it) }
-    }
-
-    /* ---- images ---- */
-
-    private fun dimensions(b: ByteArray): Pair<Int, Int>? {
-        fun little(at: Int, bytes: Int) = (bytes - 1 downTo 0).fold(0) { n, k -> (n shl 8) or (b[at + k].toInt() and 0xFF) }
-        return when {
-            b.size < 30 -> null
-            BookBytes.hasAt(b, 0, "\u0089PNG") -> BookBytes.u32(b, 16) to BookBytes.u32(b, 20)
-            BookBytes.hasAt(b, 0, "GIF8") -> little(6, 2) to little(8, 2)
-            BookBytes.hasAt(b, 0, "RIFF") && BookBytes.hasAt(b, 8, "WEBPVP8X") -> 1 + little(24, 3) to 1 + little(27, 3)
-            else -> jpegSize(b)
-        }
-    }
-
-    private fun jpegSize(b: ByteArray): Pair<Int, Int>? {
-        if (!BookBytes.isPictureAt(b, 0)) return null
-        var i = 2
-        while (i + 3 < b.size) {
-            if (b[i] != 0xFF.toByte()) return null
-            while (i < b.size && b[i] == 0xFF.toByte()) i++
-            if (i >= b.size) return null
-            val marker = b[i].toInt() and 0xFF
-            i++
-            if (marker == 0xD9 || marker == 0xDA) return null
-            if (marker == 0x01 || marker in 0xD0..0xD7) continue
-            if (i + 1 >= b.size) return null
-            val len = BookBytes.u16(b, i)
-            if (len < 2 || i.toLong() + len > b.size) return null
-            if (marker in 0xC0..0xC3 && len >= 7) return BookBytes.u16(b, i + 5) to BookBytes.u16(b, i + 3)
-            i += len
-        }
-        return null
+    private fun kindleCovers(bytes: ByteArray): List<ByteArray> {
+        val file = KindleFile.open(bytes) ?: return emptyList()
+        val header = file.header(0) ?: return emptyList()
+        return listOf(maxOf(header.cover, 0), header.thumbnail).mapNotNull { file.picture(header, it) }
     }
 
     /* ---- the two cover responses ---- */

@@ -16,10 +16,13 @@ object BookCoverFetch {
 
     private const val UA = "NovelDownloader cover lookup (https://github.com/vtlinh/novels)"
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(true)
+    /* Open Library answers a missing cover with a tiny blank image and a
+       normal 200; anything smaller than this is no cover. */
+    private const val MIN_SIDE = 40
+
+    internal val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
     /* looked up since the app started, or being looked up now */
@@ -31,7 +34,7 @@ object BookCoverFetch {
     fun fromFile(context: Context, slug: String, bytes: ByteArray, displayName: String): Boolean {
         if (slug.isBlank() || bytes.isEmpty()) return false
         val dest = DownloadEngine.coverFile(context, slug)
-        val inside = BookCover.embedded(bytes, displayName)?.let { Covers.decodeFitted(it) }
+        val inside = BookCover.embedded(bytes, displayName).firstNotNullOfOrNull { Covers.decodeFitted(it, MIN_SIDE) }
         if (inside != null) return fromUser(context, slug, inside)
         if (Covers.isPicture(dest)) return false
         val id = BookCover.identity(bytes, displayName) ?: return false
@@ -80,7 +83,7 @@ object BookCoverFetch {
         if (!tried.add(slug)) return false
         val net = Net()
         val image = try {
-            BookCover.resolve(id, net::get)
+            BookCover.resolve(id, { Covers.isPicture(it, MIN_SIDE) }, net::get)
         } catch (e: BookCover.Throttle) {
             return false
         }

@@ -88,7 +88,6 @@ object OldFormats {
             listOf(
                 "bookFiles" to bookFiles,
                 "scenes" to scenes,
-                "documents" to dirs.count { it.name == Documents.LEGACY_DIR },
             ) + store.oldFormatRows(folder)
     }
 }
