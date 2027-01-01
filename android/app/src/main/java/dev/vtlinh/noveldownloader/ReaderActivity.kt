@@ -10,6 +10,8 @@ import android.widget.ListView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.GravityCompat
+import androidx.core.view.isInvisible
+import androidx.core.view.isVisible
 import androidx.drawerlayout.widget.DrawerLayout
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -310,8 +312,7 @@ class ReaderActivity : AppCompatActivity() {
         pictured = fresh.pictured
         drawerAdapter?.clear()
         drawerAdapter?.addAll(fresh.ordered.map { it.removeSuffix(".txt") })
-        syncDrawerSleep()
-        drawerAdapter?.notifyDataSetChanged()
+        refreshDrawer()
     }
 
     /* `then` runs once it has been tried; false when there is nothing to try,
@@ -444,9 +445,7 @@ class ReaderActivity : AppCompatActivity() {
             SleepCrumbs.save(prefs, slug, sleepArmedIn ?: stoppedIn, stoppedIn)
         }
         pauseTts()
-        /* the drawer adapter was built at play, hours before this save */
-        syncDrawerSleep()
-        drawerAdapter?.notifyDataSetChanged()
+        refreshDrawer()
     }
     /* chapter being spoken when the sleep timer was last armed — see SleepCrumbs */
     private var sleepArmedIn: String? = null
@@ -498,20 +497,17 @@ class ReaderActivity : AppCompatActivity() {
        resumes the reader, and the chapter list on screen is this drawer.
        Its adapter is built when reading starts, hours before the timer
        saves, so read the saved chapters again whenever the drawer is shown. */
-    private fun syncDrawerSleep() {
+    private fun refreshDrawer() {
         val ordered = chapters?.ordered
         val slug = if (asDocument()) null else slug
         val crumbs = if (ordered == null || slug == null) null else SleepCrumbs.load(prefs, slug)
         val rows = if (ordered == null || crumbs == null) null
             else SleepCrumbs.range(ordered, crumbs.first, crumbs.second)
         drawerSleepRows = rows
-        val note = findViewById<TextView>(R.id.drawerSleepNote) ?: return
-        if (crumbs != null && rows != null) {
-            note.text = SleepCrumbs.note(crumbs.first, crumbs.second)
-            note.visibility = android.view.View.VISIBLE
-        } else {
-            note.visibility = android.view.View.GONE
-        }
+        val note = findViewById<TextView>(R.id.drawerSleepNote)
+        note.isVisible = rows != null
+        if (crumbs != null) note.text = SleepCrumbs.note(crumbs.first, crumbs.second)
+        drawerAdapter?.notifyDataSetChanged()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -567,7 +563,7 @@ class ReaderActivity : AppCompatActivity() {
         list.itemAnimator = null
         pictureBtn = findViewById(R.id.pictureBtn)
         pictureBtn.setOnClickListener { openPictures(currentChapterFile()) }
-        if (!asDocument()) pictureBtn.visibility = android.view.View.VISIBLE
+        pictureBtn.isVisible = !asDocument()
         lastAutoPictureChapter = savedInstanceState?.getString(STATE_AUTO_PICTURE)
         titleBar.text = novelTitle
         /* no "Loading…" placeholder — the chapter renders almost immediately,
@@ -608,13 +604,8 @@ class ReaderActivity : AppCompatActivity() {
             }
             val ch = chapters
             if (ch == null || ch.ordered.isEmpty()) {
-                if (ch == null) titleBar.text = novelTitle
-                android.widget.Toast.makeText(
-                    this@ReaderActivity,
-                    if (asDocument()) "Could not read that document"
-                    else "Could not read that novel's folder",
-                    android.widget.Toast.LENGTH_LONG,
-                ).show()
+                toast(if (asDocument()) "Could not read that document"
+                    else "Could not read that novel's folder")
                 return@launch
             }
             if (!asDocument()) {
@@ -641,8 +632,7 @@ class ReaderActivity : AppCompatActivity() {
                     v.setBackgroundResource(
                         if (current) R.drawable.bg_chapter_current else 0,
                     )
-                    v.findViewById<android.view.View>(R.id.chapterAccent).visibility =
-                        if (current) android.view.View.VISIBLE else android.view.View.INVISIBLE
+                    v.findViewById<android.view.View>(R.id.chapterAccent).isInvisible = !current
                     val label = v.findViewById<TextView>(R.id.chapterLabel)
                     label.setTextColor(getColor(if (current) R.color.accent else R.color.fg))
                     label.setTypeface(
@@ -650,18 +640,14 @@ class ReaderActivity : AppCompatActivity() {
                         if (current) android.graphics.Typeface.BOLD
                         else android.graphics.Typeface.NORMAL,
                     )
-                    v.findViewById<android.view.View>(R.id.chapterNow).visibility =
-                        if (current) android.view.View.VISIBLE else android.view.View.GONE
-                    v.findViewById<android.view.View>(R.id.chapterAsleep).visibility =
-                        if (drawerSleepRows?.contains(position) == true) android.view.View.VISIBLE
-                        else android.view.View.GONE
+                    v.findViewById<android.view.View>(R.id.chapterNow).isVisible = current
+                    v.findViewById<android.view.View>(R.id.chapterAsleep).isVisible = drawerSleepRows?.contains(position) == true
                     val name = chapters?.ordered?.getOrNull(position)
                     val pic = v.findViewById<ImageView>(R.id.chapterPictureBtn)
                     val hasPic = ChapterImagePreview.shouldShowListButton(
                         name != null && pictured.contains(name),
                     )
-                    pic.visibility =
-                        if (hasPic) android.view.View.VISIBLE else android.view.View.GONE
+                    pic.isVisible = hasPic
                     pic.isFocusable = ChapterImagePreview.listButtonTakesFocus()
                     pic.isFocusableInTouchMode = ChapterImagePreview.listButtonTakesFocus()
                     pic.setOnClickListener {
@@ -682,8 +668,8 @@ class ReaderActivity : AppCompatActivity() {
                     return v
                 }
             }
-            syncDrawerSleep()
             drawerList.adapter = drawerAdapter
+            refreshDrawer()
             /* Not found means the saved chapter is gone — a dedupe removed it,
                or it was deleted outside the app. Coercing -1 to 0 opened
                chapter 1 of a 3000-chapter novel with no explanation, and then
@@ -695,12 +681,8 @@ class ReaderActivity : AppCompatActivity() {
                 startIdx = 0
                 if (!asDocument()) {
                     spotLost = true
-                    android.widget.Toast.makeText(
-                        this@ReaderActivity,
-                        "The chapter you left off at is no longer here — opened at the start. " +
-                            "Pick a chapter to set a new place.",
-                        android.widget.Toast.LENGTH_LONG,
-                    ).show()
+                    toast("The chapter you left off at is no longer here — opened at the start. " +
+                            "Pick a chapter to set a new place.")
                 }
             }
             /* After a process death the system hands back the launch intent,
@@ -777,9 +759,7 @@ class ReaderActivity : AppCompatActivity() {
             override fun onDrawerSlide(view: android.view.View, slideOffset: Float) {
                 if (slideOffset > 0f && !prepared) {
                     prepared = true
-                    /* crumbs are saved hours after this adapter was built */
-                    syncDrawerSleep()
-                    drawerAdapter?.notifyDataSetChanged()
+                    refreshDrawer()
                     drawerList.post {
                         drawerList.setSelectionFromTop(
                             currentChapterIdx, (drawerList.height * 0.2f).toInt(),
@@ -919,7 +899,7 @@ class ReaderActivity : AppCompatActivity() {
         chaptersBtn.setImageResource(R.drawable.ic_edit)
         chaptersBtn.contentDescription = "Edit"
         chaptersBtn.setOnClickListener { editDocument() }
-        findViewById<android.widget.ImageView>(R.id.speechEditsBtn).visibility = android.view.View.GONE
+        findViewById<android.widget.ImageView>(R.id.speechEditsBtn).isVisible = false
         val menuBtn = findViewById<android.widget.ImageView>(R.id.settingsBtn)
         menuBtn.setImageResource(R.drawable.ic_more)
         menuBtn.contentDescription = "More"
@@ -972,19 +952,14 @@ class ReaderActivity : AppCompatActivity() {
                 try { DocumentFiles.delete(this@ReaderActivity, treeUri, file) } catch (e: Exception) { false }
             }
             if (!ok) {
-                android.widget.Toast.makeText(
-                    this@ReaderActivity, "Could not delete that document", android.widget.Toast.LENGTH_LONG,
-                ).show()
+                toast("Could not delete that document")
                 return@launch
             }
             if (slug != null) {
                 ReadingSpot.forget(prefs, slug)
             }
             if (speaking) stopTts()
-            startActivity(
-                android.content.Intent(this@ReaderActivity, DocumentListActivity::class.java)
-                    .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
-            )
+            openDocuments()
             finish()
         }
     }
@@ -998,10 +973,11 @@ class ReaderActivity : AppCompatActivity() {
        list isn't loaded yet) a full rebuild via recreate. */
     override fun onNewIntent(newIntent: android.content.Intent) {
         super.onNewIntent(newIntent)
+        val sameNovel = newIntent.getStringExtra("slug") == slug
         /* Two quick taps on different novels: the second finds this reader
            already on top. Give that novel a reader of its own rather than
            rebuild the one being read aloud into it. */
-        if (holdsTts && newIntent.getStringExtra("slug") != slug) {
+        if (holdsTts && !sameNovel) {
             startActivity(android.content.Intent(newIntent).setFlags(0))
             return
         }
@@ -1010,14 +986,11 @@ class ReaderActivity : AppCompatActivity() {
         if (newIntent.getBooleanExtra(Documents.EXTRA_DOCUMENT, false) || asDocument()) {
             /* picked again from the list while it is read aloud: nothing
                changed, so there is nothing to cut the reading off for */
-            if (holdsTts && !newIntent.hasExtra(Documents.EXTRA_REPLACED) &&
-                newIntent.getStringExtra("slug") == slug
-            ) return
+            if (holdsTts && !newIntent.hasExtra(Documents.EXTRA_REPLACED)) return
             setIntent(newIntent)
             recreate()
             return
         }
-        val sameNovel = newIntent.getStringExtra("slug") == slug
         val start = newIntent.getStringExtra("start")
         /* by number when the name is not there, as onCreate does: a file
            renamed since is no reason to rebuild and stop reading */
@@ -1503,9 +1476,7 @@ class ReaderActivity : AppCompatActivity() {
     private fun startTtsFrom(place: ReaderPlace) {
         if (mediaVolumeOff()) {
             pendingPlayUntil = 0L
-            android.widget.Toast.makeText(
-                this, "Volume is off — turn it up to listen", android.widget.Toast.LENGTH_SHORT,
-            ).show()
+            toast("Volume is off — turn it up to listen", long = false)
             updatePlayBtn()
             return
         }
@@ -1551,8 +1522,7 @@ class ReaderActivity : AppCompatActivity() {
         val slug = slug
         if (!speaking && !asDocument() && slug != null) {
             SleepCrumbs.clear(prefs, slug)
-            syncDrawerSleep()
-            drawerAdapter?.notifyDataSetChanged()
+            refreshDrawer()
             lifecycleScope.launch(Dispatchers.IO) {
                 try { store.setLastRead(folder, slug, System.currentTimeMillis()) } catch (e: Exception) {}
             }
@@ -1917,9 +1887,7 @@ class ReaderActivity : AppCompatActivity() {
         if (out == null) {
             slowRules = ruleTexts()
             noSpeechRules()
-            android.widget.Toast.makeText(
-                this, "A speech-edit rule is too slow — rules turned off for now", android.widget.Toast.LENGTH_LONG,
-            ).show()
+            toast("A speech-edit rule is too slow — rules turned off for now")
             return plain()
         }
         return out
@@ -2134,12 +2102,9 @@ class ReaderActivity : AppCompatActivity() {
            spinner shows then. */
         val face = if (ownsTts) TtsPlay.face(speaking, ttsReady, hasOfferableVoices())
             else TtsPlay.Face.PLAY
-        findViewById<android.widget.ProgressBar>(R.id.ttsSpinner)?.visibility =
-            if (face == TtsPlay.Face.SPINNER) android.view.View.VISIBLE else android.view.View.GONE
+        findViewById<android.widget.ProgressBar>(R.id.ttsSpinner)?.isVisible = face == TtsPlay.Face.SPINNER
         findViewById<TextView>(R.id.ttsPlayBtn)?.apply {
-            visibility =
-                if (face == TtsPlay.Face.SPINNER) android.view.View.INVISIBLE
-                else android.view.View.VISIBLE
+            isInvisible = face == TtsPlay.Face.SPINNER
             text = if (face == TtsPlay.Face.PAUSE) "\u275a\u275a" else "\u25b6\ufe0e"
         }
         updateMediaSessionState()
@@ -2294,15 +2259,21 @@ class ReaderActivity : AppCompatActivity() {
        continues); otherwise it finishes. */
     private fun leaveReader() {
         if (asDocument()) {
-            startActivity(
-                android.content.Intent(this, DocumentListActivity::class.java)
-                    .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
-            )
+            openDocuments()
         } else {
             Nav.openLibrary(this)
         }
         if (!speaking) finish()
     }
+
+    private fun openDocuments() = startActivity(
+        android.content.Intent(this, DocumentListActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+    )
+
+    private fun toast(message: String, long: Boolean = true) = android.widget.Toast.makeText(
+        this, message, if (long) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT,
+    ).show()
 
     override fun onBackPressed() {
         /* Picture list first so Back returns to the chapter, not
@@ -2382,10 +2353,10 @@ class ReaderActivity : AppCompatActivity() {
         val chapter = currentChapterFile() ?: ""
         val action = ChapterImages.imageAction(this, folder, dir, slug, chapter)
         if (action == ChapterImages.ImageAction.HIDE) {
-            card.visibility = android.view.View.GONE
+            card.isVisible = false
             return
         }
-        card.visibility = android.view.View.VISIBLE
+        card.isVisible = true
         val poll = action == ChapterImages.ImageAction.POLL
         gen.text = if (poll) "Poll image" else "Generate image"
         setGenerateEnabled(gen, chapter.isNotEmpty())
@@ -2484,7 +2455,7 @@ class ReaderActivity : AppCompatActivity() {
             val own = voicesFor(lang)
             voices = own.ifEmpty { offerableVoices() }
             val unexplained = own.isEmpty() && voices.isNotEmpty()
-            note.visibility = if (unexplained) android.view.View.VISIBLE else android.view.View.GONE
+            note.isVisible = unexplained
             if (unexplained) note.text = noVoiceNote(lang)
             spinner.adapter = android.widget.ArrayAdapter(
                 ctx, android.R.layout.simple_spinner_dropdown_item,
@@ -2671,20 +2642,13 @@ class ReaderActivity : AppCompatActivity() {
     /* switch language and reload at the SAME chapter and paragraph — the
        translation keeps one paragraph per line, so paragraphs map 1:1 */
     private fun toggleLanguage() {
-        /* openAt refuses while a load is in flight, so flipping first left the
-           preference (and the menu label) changed with the text untouched —
-           and every later append then resolved the OTHER language, so the
-           buffer continued in the language the user wasn't reading, and the
-           switch "took effect" only on the next open. */
         /* All three of openAt's early returns, not just `loading`: flipping
            the preference for a switch that then doesn't happen leaves the
            menu label inverted and every later append resolving the other
            language. */
         val ready = chapters
         if (loading || ready == null || ready.ordered.isEmpty()) {
-            android.widget.Toast.makeText(
-                this, "Still loading — try again in a moment", android.widget.Toast.LENGTH_SHORT,
-            ).show()
+            toast("Still loading — try again in a moment", long = false)
             return
         }
         val pos = currentPosition()
@@ -2730,13 +2694,9 @@ class ReaderActivity : AppCompatActivity() {
         val refs = listOfNotNull(ch.source[name], ch.translated[name])
         if (refs.isEmpty()) return emptyList()
         return withContext(Dispatchers.IO) {
-            refs.mapNotNull { readRef(it)?.let(::headingOf)?.ifEmpty { null } }
+            refs.mapNotNull { Zips.readRef(contentResolver, treeUri, it)?.let(::headingOf)?.ifEmpty { null } }
         }
     }
-
-    /* a chapter file's text, or null when it cannot be read */
-    private fun readRef(ref: String): String? =
-        Zips.readRef(contentResolver, treeUri, ref)
 
     private fun savedHideForeign() =
         prefs.getBoolean(ForeignLetters.HIDE_KEY, ForeignLetters.HIDE_DEFAULT)
@@ -2763,7 +2723,7 @@ class ReaderActivity : AppCompatActivity() {
         val name = ch.ordered.getOrNull(i) ?: return null
         val ref = if (english) ch.translated[name] ?: ch.source[name] else ch.source[name]
         val body = withContext(Dispatchers.IO) {
-            ref?.let { readRef(it) }?.let {
+            ref?.let { Zips.readRef(contentResolver, treeUri, it) }?.let {
                 LeftOut.dim(decorateChapter(name, it), hideForeign, getColor(R.color.left_out))
             }
         }
@@ -2821,9 +2781,7 @@ class ReaderActivity : AppCompatActivity() {
                 items, chapter, chapters?.ordered ?: emptyList(),
             )
             if (start < 0) {
-                android.widget.Toast.makeText(
-                    this@ReaderActivity, "No pictures in this novel yet", android.widget.Toast.LENGTH_SHORT,
-                ).show()
+                toast("No pictures in this novel yet", long = false)
                 return@launch
             }
             PictureGallery.show(this@ReaderActivity, items.map { it to null }, start)
@@ -3042,12 +3000,8 @@ class ReaderActivity : AppCompatActivity() {
                        reached — the same treatment as a chapter that is gone
                        outright, cleared as soon as one is picked. */
                     spotLost = true
-                    android.widget.Toast.makeText(
-                        this@ReaderActivity,
-                        "That chapter can't be read — it may not have finished downloading. " +
-                            "Re-download the novel, or pick another chapter.",
-                        android.widget.Toast.LENGTH_LONG,
-                    ).show()
+                    toast("That chapter can't be read — it may not have finished downloading. " +
+                            "Re-download the novel, or pick another chapter.")
                 }
             }
             loadedChapters.clear()
@@ -3573,8 +3527,7 @@ class ReaderActivity : AppCompatActivity() {
             val lc = loadedChapters[position]
             /* INVISIBLE, not GONE: the first row keeps the same height so
                showing the mark after a prepend does not push the text down. */
-            sep.visibility =
-                if (position == 0) android.view.View.INVISIBLE else android.view.View.VISIBLE
+            sep.isInvisible = position == 0
             text.setText(lc.body, TextView.BufferType.SPANNABLE)
             applyFont(fontSp)
             text.isFocusable = textFocusable
@@ -3668,8 +3621,7 @@ class ReaderActivity : AppCompatActivity() {
         override fun onViewAttachedToWindow(holder: ChapterHolder) {
             val pos = holder.bindingAdapterPosition
             if (pos != RecyclerView.NO_POSITION) {
-                holder.sep.visibility =
-                    if (pos == 0) android.view.View.INVISIBLE else android.view.View.VISIBLE
+                holder.sep.isInvisible = pos == 0
             }
         }
     }
