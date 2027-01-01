@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.DocumentsContract
-import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -1510,7 +1509,10 @@ object ChapterImages {
             }
             return
         }
-        savePng(ctx, folder, dirName, slug, chapter, bytes, alt)
+        val dir = PictureFolder.open(ctx, folder, dirName, slug) ?: throw IOException("Could not open scenes/.")
+        DownloadStore.of(ctx).setChapterImage(folder, slug, chapter, dir.write(chapter, bytes), alt)
+        pictureSaved(ctx, folder, slug, chapter)
+        report("${describe(dirName, chapter)} — saved (${sizeLabel(bytes.size)})")
     }
 
     /* Pictures from a file the reader added. Each one is saved the same
@@ -1525,28 +1527,26 @@ object ChapterImages {
         images: List<Pair<ByteArray, String>>,
     ) {
         if (images.isEmpty()) return
-        val dir = scenesDir(ctx, folder, dirName, create = true) ?: return
-        val store = DownloadStore.of(ctx)
+        val dir = PictureFolder.open(ctx, folder, dirName, slug) ?: return
         val used = HashSet<String>()
         val saved = ArrayList<Pair<String, String>>()
         for ((bytes, alt) in images) {
             val png = toPng(bytes) ?: continue
-            val name = Scenes.freeImageName(chapter) { n ->
-                if (n in used) return@freeImageName true
-                val f = dir.findFile(n) ?: return@freeImageName false
-                val id = try { DocumentsContract.getDocumentId(f.uri) } catch (e: Exception) { n }
-                val holder = store.chapterWithImage(folder, slug, id)
-                holder != null && holder != chapter
+            try {
+                saved.add(dir.write(chapter, png, used) to alt)
+            } catch (e: Exception) {
+                log("${describe(dirName, chapter)} — could not save a picture (${e.message})")
             }
-            val docId = writeBytes(ctx, dir, name, "image/png", png) ?: continue
-            used.add(name)
-            saved.add(docId to alt)
         }
         if (saved.isNotEmpty()) {
-            store.setChapterPictures(folder, slug, chapter, saved)
-            forgetCaptionLooks(ctx, slug, chapter)
-            try { store.forgetDiskBytes(folder, slug) } catch (e: Exception) {}
+            DownloadStore.of(ctx).setChapterPictures(folder, slug, chapter, saved)
+            pictureSaved(ctx, folder, slug, chapter)
         }
+    }
+
+    private fun pictureSaved(ctx: Context, folder: String, slug: String, chapter: String) {
+        forgetCaptionLooks(ctx, slug, chapter)
+        try { DownloadStore.of(ctx).forgetDiskBytes(folder, slug) } catch (e: Exception) {}
     }
 
     private fun toPng(bytes: ByteArray): ByteArray? {
@@ -1565,63 +1565,54 @@ object ChapterImages {
         }
     }
 
-    private fun savePng(
-        ctx: Context,
-        folder: String,
-        dirName: String,
-        slug: String,
-        chapter: String,
-        bytes: ByteArray,
-        alt: String = "",
+    /* A novel's scenes/ folder. It is listed once: DocumentFile.findFile
+       asks the provider about every file there, one by one, each time it
+       looks for a name, which made adding an illustrated book slower with
+       every picture it had. */
+    private class PictureFolder(
+        private val ctx: Context,
+        private val folder: String,
+        private val slug: String,
+        private val docId: String,
+        private val files: MutableMap<String, String>,
     ) {
-        val dir = scenesDir(ctx, folder, dirName, create = true)
-            ?: throw IOException("Could not create scenes/.")
-        val store = DownloadStore.of(ctx)
-        val name = Scenes.freeImageName(chapter) { n ->
-            val f = dir.findFile(n) ?: return@freeImageName false
-            val id = try { DocumentsContract.getDocumentId(f.uri) } catch (e: Exception) { n }
-            store.chapterWithImage(folder, slug, id).let { it != null && it != chapter }
-        }
-        val docId = writeBytes(ctx, dir, name, "image/png", bytes)
-        if (docId == null) {
-            report("${describe(dirName, chapter)} — could not save the picture (${sizeLabel(bytes.size)})")
-            throw IOException("Could not save the image.")
-        }
-        store.setChapterImage(folder, slug, chapter, docId, alt)
-        forgetCaptionLooks(ctx, slug, chapter)
-        report("${describe(dirName, chapter)} — saved (${sizeLabel(bytes.size)})")
-        try { store.forgetDiskBytes(folder, slug) } catch (e: Exception) {}
-    }
-
-    private fun scenesDir(
-        ctx: Context,
-        folder: String,
-        dirName: String,
-        create: Boolean,
-    ): DocumentFile? {
-        val tree = DocumentFile.fromTreeUri(ctx, Uri.parse(folder)) ?: return null
-        val novel = tree.findFile(dirName)?.takeIf { it.isDirectory } ?: return null
-        val existing = novel.findFile(Scenes.DIR)?.takeIf { it.isDirectory }
-        if (existing != null || !create) return existing
-        return novel.createDirectory(Scenes.DIR)
-    }
-
-    private fun writeBytes(
-        ctx: Context,
-        dir: DocumentFile,
-        name: String,
-        mime: String,
-        bytes: ByteArray,
-    ): String? {
-        return try {
-            dir.findFile(name)?.delete()
-            val done = Zips.writeUnder(ctx.contentResolver, dir.uri, Zips.partName(name), name, mime) {
-                it.write(bytes)
+        /* Saves one picture of `chapter` and returns its document id. It
+           takes the place of the chapter's own file of that name, unless
+           that is in `used`, the names this save has taken so far. */
+        fun write(chapter: String, png: ByteArray, used: MutableSet<String> = HashSet()): String {
+            val cr = ctx.contentResolver
+            val tree = Uri.parse(folder)
+            val name = Scenes.freeImageName(chapter) { n ->
+                val holder = files[n]?.let { DownloadStore.of(ctx).chapterWithImage(folder, slug, it) }
+                n in used || (holder != null && holder != chapter)
             }
-            try { DocumentsContract.getDocumentId(done) } catch (e: Exception) { name }
-        } catch (e: Exception) {
-            log("could not write $name (${e.message})")
-            null
+            files[name]?.let { Saf.delete(cr, tree, it) }
+            val parent = DocumentsContract.buildDocumentUriUsingTree(tree, docId)
+            val saved = Zips.writeUnder(cr, parent, Zips.partName(name), name, "image/png") { it.write(png) }
+            used.add(name)
+            return DocumentsContract.getDocumentId(saved).also { files[name] = it }
+        }
+
+        companion object {
+            /* Made if it is missing. null when the folders cannot be listed:
+               taking that for "no scenes/ here" would make a second one. */
+            fun open(ctx: Context, folder: String, dirName: String, slug: String): PictureFolder? {
+                val cr = ctx.contentResolver
+                val tree = Uri.parse(folder)
+                fun list(id: String) = try {
+                    Saf.childrenOrNull(cr, tree, id, includeSize = false)
+                } catch (e: Exception) { null }
+                fun List<Saf.Entry>.dir(name: String) = firstOrNull { it.isDir && it.name == name }?.docId
+                val novel = list(Saf.rootId(tree))?.dir(dirName) ?: return null
+                val scenes = (list(novel) ?: return null).dir(Scenes.DIR)
+                    ?: DocumentsContract.createDocument(
+                        cr, DocumentsContract.buildDocumentUriUsingTree(tree, novel),
+                        DocumentsContract.Document.MIME_TYPE_DIR, Scenes.DIR,
+                    )?.let { DocumentsContract.getDocumentId(it) }
+                    ?: return null
+                val files = (list(scenes) ?: return null).associateTo(HashMap()) { it.name to it.docId }
+                return PictureFolder(ctx, folder, slug, scenes, files)
+            }
         }
     }
 }
