@@ -94,13 +94,13 @@ class DownloadEngine(
        asked again, up to SLOW_DOWN_TRIES times — so a site that wants a
        breather gets one, instead of every chapter in flight burning its
        end-of-run retries inside the same refusal. */
-    private fun fetch(url: String): SiteHttp.Answer<String> {
+    private suspend fun fetch(url: String): SiteHttp.Answer<String> {
         val site = Sites.forUrl(url)
         if (site != null && site.chaptersShareAPage && '#' in url) return fetchSection(site, url)
         return if (site == null) SiteHttp.page(client, url) else paced(site) { SiteHttp.page(client, url) }
     }
 
-    private fun <T> paced(site: Site, ask: () -> SiteHttp.Answer<T>): SiteHttp.Answer<T> {
+    private suspend fun <T> paced(site: Site, ask: () -> SiteHttp.Answer<T>): SiteHttp.Answer<T> {
         var attempt = 0
         while (true) {
             if (!Pace.await(site) { stopRequested }) return SiteHttp.Answer(null, 0)
@@ -133,22 +133,23 @@ class DownloadEngine(
        Held softly: a parsed book can run to tens of megabytes, and once
        the run is over nothing needs it — the worst a collected page costs
        is fetching the book once more. */
-    private val heldLock = Any()
+    private val heldLock = Mutex()
     private var heldUrl: String? = null
     private var heldPage: java.lang.ref.SoftReference<org.jsoup.nodes.Document>? = null
     private var heldStatus = 0
 
-    private fun heldPage(url: String): org.jsoup.nodes.Document? = synchronized(heldLock) {
+    /* under heldLock */
+    private suspend fun heldPage(url: String): org.jsoup.nodes.Document? {
         if (heldUrl == url) heldPage?.get()?.let { return it }
         val res = fetch(url)
         heldStatus = res.status
         val doc = res.body?.let { Jsoup.parse(it, url) } ?: return null
         heldUrl = url
         heldPage = java.lang.ref.SoftReference(doc)
-        doc
+        return doc
     }
 
-    private fun fetchSection(site: Site, url: String): SiteHttp.Answer<String> = synchronized(heldLock) {
+    private suspend fun fetchSection(site: Site, url: String): SiteHttp.Answer<String> = heldLock.withLock {
         val page = heldPage(url.substringBefore('#')) ?: return SiteHttp.Answer(null, heldStatus)
         val html = site.section(page, url) ?: return SiteHttp.Answer(null, 404)
         SiteHttp.Answer(html, 200)
@@ -935,7 +936,7 @@ class DownloadEngine(
        registered or created until the file is in hand and has been read,
        so a refused or garbled download leaves the library as it was. Never
        translated: these sites serve books in English. */
-    private fun saveBookFile(
+    private suspend fun saveBookFile(
         site: Site,
         base: String,
         slug: String,
@@ -988,7 +989,7 @@ class DownloadEngine(
 
     /* The file a FileRequest asks for, whole, up to the size a book may be.
        Null when the site would not answer with one. */
-    private fun fetchBookFile(site: Site, request: FileRequest): ByteArray? {
+    private suspend fun fetchBookFile(site: Site, request: FileRequest): ByteArray? {
         val res = paced(site) { SiteHttp.file(client, request) }
         if (res.body == null && !stopRequested) {
             log(if (res.status == 0) "Network error — ${res.error}" else "The site answered HTTP ${res.status}")
@@ -1013,14 +1014,14 @@ class DownloadEngine(
        site keeps its list on instead (Site.listingUrl). Null when that page
        would not load — which is a listing with a hole in it, never a novel
        with no chapters. */
-    private fun listingDoc(
+    private suspend fun listingDoc(
         site: Site,
         base: String,
         slug: String,
         novel: org.jsoup.nodes.Document,
     ): org.jsoup.nodes.Document? {
         val url = site.listingUrl(base, slug) ?: return novel
-        if (site.chaptersShareAPage) return heldPage(url)
+        if (site.chaptersShareAPage) return heldLock.withLock { heldPage(url) }
         return fetch(url).body?.let { Jsoup.parse(it, url) }
     }
 
@@ -1895,6 +1896,8 @@ class DownloadEngine(
                                 }
                             }
                             }
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             outcome = -1   // parse/write error, not a throttle signal
                             failed.add(ch)

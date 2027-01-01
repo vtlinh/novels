@@ -1,8 +1,14 @@
 package dev.vtlinh.noveldownloader
 
+import dev.vtlinh.noveldownloader.sites.Novelfull
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -193,5 +199,30 @@ class PaceTest {
     fun `a named wait is kept within bounds`() {
         assertEquals(1_000L, Pace.throttled(key(), 1_500, "0", now))
         assertEquals(3_600_000L, Pace.throttled(key(), 1_500, "86400", now))
+    }
+
+    /* Fifty chapters waiting out an hour's pause held fifty threads, and the
+       rest of the app had none left to open a chapter with. */
+    @Test
+    fun `waiting out a pause leaves its thread to others`() = runBlocking {
+        val site = object : Site by Novelfull { override val name = key() }
+        Pace.throttled(site, "30", now)
+        val waiting = async { Pace.await(site) { false } }
+        yield()
+        assertFalse(waiting.isCompleted)
+        now += 30_000   // reached only if the wait gave the one thread back
+        assertTrue(waiting.await())
+        Pace.release(site)
+    }
+
+    @Test
+    fun `Stop ends a wait`() = runBlocking {
+        val site = object : Site by Novelfull { override val name = key() }
+        Pace.throttled(site, "30", now)
+        var stop = false
+        val waiting = async { Pace.await(site) { stop } }
+        yield()
+        stop = true
+        assertFalse(waiting.await())
     }
 }
