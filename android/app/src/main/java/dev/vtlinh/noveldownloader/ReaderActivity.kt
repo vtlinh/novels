@@ -45,9 +45,6 @@ class ReaderActivity : AppCompatActivity() {
            onNewIntent for another novel rebuilds before landing */
         private const val STATE_PLAY = "playPending"
         private const val READER_LINE_MULT = 1.45f
-        /* AudioManager's own names for these are @hide */
-        private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
-        private const val STREAM_MUTE_CHANGED_ACTION = "android.media.STREAM_MUTE_CHANGED_ACTION"
 
         /* Start reading aloud once the opened chapter has landed — the novel
            page's Start / Continue button. Taken off the intent when read, so
@@ -733,19 +730,7 @@ class ReaderActivity : AppCompatActivity() {
         }
         updatePlayBtn()   // engine still binding at this point → show the spinner
 
-        /* Bluetooth headphones disconnecting (or wired unplugging) fires the
-           system's "audio becoming noisy" broadcast — stop reading right there
-           instead of continuing out loud on the phone speaker. pauseTts keeps
-           the position + notification, so play resumes where it stopped. */
-        noisyReceiver = onBroadcast(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-            if (speaking) pauseTts()
-        }
-
-        /* Media volume turned all the way down (or muted) means stop. Reading
-           on unheard would only carry the listening spot past what was heard. */
-        volumeReceiver = onBroadcast(VOLUME_CHANGED_ACTION, STREAM_MUTE_CHANGED_ACTION) {
-            if (speaking && mediaVolumeOff()) pauseTts()
-        }
+        sound.watch()
 
         findViewById<android.widget.ImageView>(R.id.backBtn).setOnClickListener {
             if (ChapterImages.backFromPictures(PictureGallery.closeIfOpen())) return@setOnClickListener
@@ -779,21 +764,6 @@ class ReaderActivity : AppCompatActivity() {
         if (asDocument()) bindDocumentChrome(drawer)
     }
 
-    private fun onBroadcast(
-        vararg actions: String,
-        then: () -> Unit,
-    ): android.content.BroadcastReceiver {
-        val receiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(c: android.content.Context?, i: android.content.Intent?) = then()
-        }
-        androidx.core.content.ContextCompat.registerReceiver(
-            this, receiver,
-            android.content.IntentFilter().apply { actions.forEach { addAction(it) } },
-            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-        return receiver
-    }
-
     /* ---- who owns TTS ---- */
 
     /* Take TTS unless another reader is using it: opening a novel must not
@@ -825,7 +795,7 @@ class ReaderActivity : AppCompatActivity() {
         holdsTts = false
         ttsHandler.removeCallbacks(voicePoll)
         dropEngine()
-        abandonAudioFocus()
+        sound.release()
         try { mediaSession?.release() } catch (e: Exception) {}
         mediaSession = null
         try { ttsToggleReceiver?.let { unregisterReceiver(it) } } catch (e: Exception) {}
@@ -1034,7 +1004,7 @@ class ReaderActivity : AppCompatActivity() {
                 ttsInitState = "connected to Google TTS"
                 /* speak as MEDIA/SPEECH so the system routes and ducks this
                    like any other player (and silences it during a call) */
-                try { tts?.setAudioAttributes(ttsAudioAttributes()) } catch (e: Exception) {}
+                try { tts?.setAudioAttributes(sound.attributes) } catch (e: Exception) {}
                 /* Kick voice-data load for every profile we speak, the same
                    ask TtsWarmup makes on foreground. applyTtsConfig then
                    picks the one this chapter wants. */
@@ -1330,8 +1300,6 @@ class ReaderActivity : AppCompatActivity() {
 
     private var mediaSession: android.support.v4.media.session.MediaSessionCompat? = null
     private var ttsToggleReceiver: android.content.BroadcastReceiver? = null
-    private var noisyReceiver: android.content.BroadcastReceiver? = null
-    private var volumeReceiver: android.content.BroadcastReceiver? = null
 
     /* the chapter the reading notification is about; null to post it again */
     private var notifiedFor: LoadedChapter? = null
@@ -1420,10 +1388,7 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    /* Started with the speech and stopped with it. The one thing that puts
-       this app on the list Android picks the media-button session from — see
-       Silence for why nothing else did. */
-    private val silence by lazy { Silence(ttsAudioAttributes()) }
+    private val sound by lazy { SpeechSound(this) { if (speaking) pauseTts() } }
 
     /* A play arrived while the TTS engine was unbound: speak when it comes
        back, but only if it comes back promptly. A bind normally takes well
@@ -1474,7 +1439,7 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun startTtsFrom(place: ReaderPlace) {
-        if (mediaVolumeOff()) {
+        if (sound.volumeOff()) {
             pendingPlayUntil = 0L
             toast("Volume is off — turn it up to listen", long = false)
             updatePlayBtn()
@@ -1530,11 +1495,7 @@ class ReaderActivity : AppCompatActivity() {
         speaking = true
         holdsTts = true
         clearTextSelection()  // remove the start-tap cursor so it can't yank later
-        requestAudioFocus()
-        /* What actually makes us the media-button session: a player of our
-           own, running. Focus does not — see Silence, and the comment that
-           used to sit on this line claiming it did. */
-        silence.start()
+        sound.start()
         scheduleSleepTimer(speakAt)  // the timer counts from each play
         startShakeDetection()
         notifiedFor = null           // speakNext posts it with the first sentence
@@ -1958,7 +1919,7 @@ class ReaderActivity : AppCompatActivity() {
            retire its tag with it */
         speechGen++
         try { tts?.stop() } catch (e: Exception) {}
-        silence.stop()
+        sound.quiet()
         cancelSleepTimer()
         stopShakeDetection()
     }
@@ -1988,96 +1949,8 @@ class ReaderActivity : AppCompatActivity() {
         /* every open comes through here, and on standby the notification is
            the other novel's */
         if (ownsTts) TtsService.stop(this)
-        abandonAudioFocus()
+        sound.release()
         settlePage()
-    }
-
-    /* Hold audio focus while a TTS session is active (kept through pauses so
-       the headset PLAY button still routes back to us). Without it, headset
-       media keys go to whatever app last had focus once we're backgrounded.
-
-       Losing focus in ANY form stops the read: another app starting playback
-       (AUDIOFOCUS_LOSS), an incoming call or a navigation prompt
-       (LOSS_TRANSIENT), or a duck request — setWillPauseWhenDucked makes the
-       system deliver those as a transient loss too, so we go quiet instead of
-       reading on at low volume under someone else's audio. Nothing
-       auto-resumes: the user presses play when they're ready. */
-    private var audioFocusReq: android.media.AudioFocusRequest? = null
-
-    private fun buildFocusRequest(): android.media.AudioFocusRequest =
-        android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(ttsAudioAttributes())
-            /* keeps the SYSTEM from quietly ducking us behind a notification
-               chime — with this set, Android never lowers our volume and tells
-               us about the request instead (as a transient loss) */
-            .setWillPauseWhenDucked(true)
-            .setOnAudioFocusChangeListener { change ->
-                when (change) {
-                    /* someone took over for good (another player) → stop */
-                    android.media.AudioManager.AUDIOFOCUS_LOSS ->
-                        runOnUiThread { if (speaking) pauseTts() }
-                    /* A short interruption. Because willPauseWhenDucked is set,
-                       a notification's duck request arrives here too, looking
-                       exactly like a call — so tell them apart by the audio
-                       mode: a call stops the read, a notification just plays
-                       over it at full volume. */
-                    android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-                    android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
-                    -> runOnUiThread { pauseIfCall(0) }
-                }
-            }
-            .build()
-
-    /* The audio mode can lag the focus change by a moment, so re-check a
-       couple of times before concluding it wasn't a call. */
-    private fun pauseIfCall(attempt: Int) {
-        if (!speaking) return
-        if (inPhoneCall()) {
-            pauseTts()
-            return
-        }
-        if (attempt < 3) {
-            android.os.Handler(mainLooper).postDelayed({ pauseIfCall(attempt + 1) }, 250)
-        }
-    }
-
-    private val audioManager get() = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
-
-    private fun inPhoneCall(): Boolean = try {
-        val mode = audioManager.mode
-        mode == android.media.AudioManager.MODE_IN_CALL ||
-            mode == android.media.AudioManager.MODE_IN_COMMUNICATION ||
-            mode == android.media.AudioManager.MODE_RINGTONE
-    } catch (e: Exception) {
-        false
-    }
-
-    /* USAGE_MEDIA (ttsAudioAttributes) plays on the music stream; a muted
-       stream reports 0 here too. */
-    private fun mediaVolumeOff(): Boolean = try {
-        audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == 0
-    } catch (e: Exception) {
-        false
-    }
-
-    private fun ttsAudioAttributes(): android.media.AudioAttributes =
-        android.media.AudioAttributes.Builder()
-            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
-
-    /* (Re)acquire focus on every play — after a loss the previous request is
-       no longer held, and the old "already have a request object" short-circuit
-       meant we'd read on without focus for the rest of the session. */
-    private fun requestAudioFocus() {
-        val req = audioFocusReq ?: buildFocusRequest().also { audioFocusReq = it }
-        try { audioManager.requestAudioFocus(req) } catch (e: Exception) {}
-    }
-
-    private fun abandonAudioFocus() {
-        val req = audioFocusReq ?: return
-        audioFocusReq = null
-        try { audioManager.abandonAudioFocusRequest(req) } catch (e: Exception) {}
     }
 
     /* Hold the screen on while TTS is reading, IF the user opted in
@@ -2297,10 +2170,7 @@ class ReaderActivity : AppCompatActivity() {
         live.remove(this)
         releaseTts()
         settleHandler.removeCallbacks(settleRunnable)
-        try { noisyReceiver?.let { unregisterReceiver(it) } } catch (e: Exception) {}
-        noisyReceiver = null
-        try { volumeReceiver?.let { unregisterReceiver(it) } } catch (e: Exception) {}
-        volumeReceiver = null
+        sound.unwatch()
         super.onDestroy()
     }
 
