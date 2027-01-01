@@ -606,7 +606,7 @@ object ImportedBook {
     private fun readPdf(bytes: ByteArray, fallback: String): Book {
         val file = PdfFile(bytes)
         if (file.isLocked) throw CannotRead(LOCKED)
-        val pages = file.pages().map { p -> Passage(cleanText(p.text), p.pictures.map { Fig(it, "") }) }
+        val pages = file.pages().map { p -> Passage(p.text, p.pictures.map { Fig(it, "") }) }
             .filterNot { it.isEmpty }
         if (pages.none { letters(it.text) > 0 }) throw CannotRead(NO_TEXT)
         val split = groupPages(pages)
@@ -672,7 +672,7 @@ object ImportedBook {
         buf.append(t)
     }
 
-    private fun cleanText(s: String): String =
+    internal fun cleanText(s: String): String =
         s.replace(HSPACE_RUN, " ")
             .replace(SPACED_NEWLINE, "\n")
             .replace(NEWLINE_RUN, "\n\n")

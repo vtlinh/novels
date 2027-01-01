@@ -169,12 +169,22 @@ class ImportedBookTest {
         for (name in listOf("chrome.pdf", "libreoffice.pdf")) {
             val book = ImportedBook.read(name, madeBook(name))
             assertEquals(name, listOf("Chapter 1", "Chapter 2"), book.chapters.map { it.title })
-            val text = book.chapters[0].text.replace('\n', ' ')
-            for (line in listOf(
-                "Rain hit the roof and the road, and nobody in the house said a word about it. “Mưa rơi trên mái nhà,” she said at last,",
-                "AVATAR the wind Took the gate and threw it wide open to Yesterday.",
-                "Strength 10 Speed 12",
-            )) assertTrue("$name: $text", text.contains(line))
+            assertEquals(
+                name,
+                listOf(
+                    "Chapter 1",
+                    "Rain hit the roof and the road, and nobody in the house said a word about it. “Mưa rơi trên mái nhà,” " +
+                        "she said at last, and the windows went on rattling as they had all afternoon.",
+                    "He waited while the rain went on and the lamp burned low, and then AVATAR the wind Took the gate and " +
+                        "threw it wide open to Yesterday.",
+                    "Keep to the road, and when the river comes up over the stones you wait there until someone calls " +
+                        "across to you from the other bank.",
+                    "He did not answer. The second paragraph is short.",
+                    "Strength 10",
+                    "Speed 12",
+                ),
+                book.chapters[0].text.lines(),
+            )
         }
         val picture = ImportedBook.read("chrome.pdf", madeBook("chrome.pdf")).chapters[1].images.single().bytes
         assertTrue(BookBytes.isPictureAt(picture, 0))
@@ -202,6 +212,27 @@ class ImportedBookTest {
         assertTrue(first[2], first[2].startsWith("If it had not rained on a certain May morning Valancy Stirling’s whole life"))
         val verse = epub(listOf("c1.html" to html("<h1>1</h1><p>$PROSE</p><pre>Go, little book,\nand wish to all</pre>")), emptyMap())
         assertTrue(ImportedBook.read("x.epub", verse).chapters.single().text.endsWith("Go, little book,\nand wish to all"))
+    }
+
+    /* Letters 5 wide on a page 100 wide, lines 12 apart. A cut word is whole
+       when the book prints it whole elsewhere. */
+    @Test
+    fun `printed lines go on only where the next word had no room`() {
+        fun line(i: Int, text: String, indent: Int = 0) =
+            PdfLine(text, 10.0 + indent, 10.0 + indent + text.length * 5, 700.0 - 12 * i, 10.0)
+        val page = listOf(
+            line(0, "The gate to the win-"), line(1, "dow was shut."),
+            line(2, "A window, banner-"), line(3, "hung, was open."),
+            line(4, "Then he left."),
+            line(5, "He waited for a time"), line(6, "It rained.", indent = 10),
+        )
+        assertEquals(
+            listOf(
+                "The gate to the window was shut.", "A window, banner-hung, was open.", "Then he left.",
+                "He waited for a time", "It rained.",
+            ),
+            PdfLines(listOf(page)).text(page).lines(),
+        )
     }
 
     private fun madeBook(name: String) = javaClass.getResourceAsStream("/books/$name")!!.readBytes()

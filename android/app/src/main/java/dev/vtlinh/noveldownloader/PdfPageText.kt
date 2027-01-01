@@ -5,7 +5,7 @@ import dev.vtlinh.noveldownloader.PdfReader.Op
 import kotlin.math.abs
 import kotlin.math.hypot
 
-/* Follows the drawing of one page and writes down the words as they are
+/* Follows the drawing of one page and writes down the lines as they are
    printed. The file says where each piece goes, not which words belong
    together: a piece lower or higher than the last starts a new line, and
    a gap on the same line is a space. */
@@ -15,7 +15,8 @@ internal class PdfPageText(private val file: PdfFile) {
     private val overprint = Overprint(sb)
     private val drawn = LinkedHashSet<PdfFile.Obj>()
 
-    val text get() = sb.toString()
+    /* The printed lines, top to bottom as the page draws them. */
+    val lines = ArrayList<PdfLine>()
 
     /* The pictures the page draws, in order, each once. */
     val pictures: Collection<PdfFile.Obj> get() = drawn
@@ -40,12 +41,35 @@ internal class PdfPageText(private val file: PdfFile) {
     private var pieceX = 0.0
     private var pieceY = 0.0
     private var pieceHeight = 0.0
+    private var scale = 1.0
     private var run: Double? = null
+
+    /* The line it is on: where that starts, both ways, and how far it
+       reaches. */
     private var started = false
+    private var lineStart = 0.0
+    private var lineAcross = 0.0
+    private var pieceStart = 0.0
+    private var reach = 0.0
 
     fun read(contents: ByteArray, resources: Map<String, Any>) {
         draw(contents, resources, 0)
         overprint.moved(newLine = true)
+        endLine()
+    }
+
+    /* Hands over the line in the buffer, which then holds only the next. */
+    private fun endLine() {
+        measure()
+        val text = ImportedBook.cleanText(sb.toString())
+        if (text.isNotEmpty()) lines.add(PdfLine(text, lineStart, reach.takeIf { !it.isNaN() }, lineAcross, pieceHeight))
+        sb.clear()
+    }
+
+    /* How far the line reaches with the piece just printed; not a number
+       once any piece of it has no known width. */
+    private fun measure() {
+        reach = maxOf(reach, pieceStart + (run ?: Double.NaN) * scale)
     }
 
     private fun draw(contents: ByteArray, resources: Map<String, Any>, depth: Int) {
@@ -159,18 +183,29 @@ internal class PdfPageText(private val file: PdfFile) {
         val dy = at.y - pieceY
         val along = (dx * at.a + dy * at.b) / scale
         val across = (dy * at.a - dx * at.b) / scale
+        val start = (at.x * at.a + at.y * at.b) / scale
+        val newLine = !started || abs(across) > LINE_SHIFT * maxOf(height, pieceHeight)
+        measure()
         if (started && hypot(along, across) <= OVERPRINT_SHIFT * height) {
             overprint.again()
         } else {
-            val newLine = !started || abs(across) > LINE_SHIFT * maxOf(height, pieceHeight)
             overprint.moved(newLine)
             val before = sb.length
-            if (newLine) newline() else if (isGap(along / scale)) space()
+            if (newLine) {
+                if (started) endLine()
+                lineStart = start
+                lineAcross = (at.y * at.a - at.x * at.b) / scale
+                reach = start
+            } else if (isGap(along / scale)) {
+                space()
+            }
             overprint.start(afterGap = sb.length > before)
         }
         pieceX = at.x
         pieceY = at.y
+        pieceStart = start
         pieceHeight = height
+        this.scale = scale
         run = 0.0
         started = true
         placed = false
@@ -181,12 +216,8 @@ internal class PdfPageText(private val file: PdfFile) {
         return along - end > SPACE_SHARE * size || along - end < -size
     }
 
-    private fun newline() {
-        if (sb.isNotEmpty() && !sb.endsWith("\n")) sb.append('\n')
-    }
-
     private fun space() {
-        if (sb.isNotEmpty() && !sb.endsWith(" ") && !sb.endsWith("\n")) sb.append(' ')
+        if (sb.isNotEmpty() && !sb.endsWith(" ")) sb.append(' ')
     }
 
     /* Where a point goes: x' = a x + c y + this.x, y' = b x + d y + this.y. */

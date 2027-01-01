@@ -104,10 +104,10 @@ internal class PdfFile(private val bytes: ByteArray) {
 
     /* ---- pages ---- */
 
-    fun pages(): List<Page> = orderedPages().map { (page, resources) ->
-        val reader = PdfPageText(this)
-        reader.read(contents(page), resources)
-        Page(reader.text, reader.pictures.mapNotNull { picture(it) })
+    fun pages(): List<Page> {
+        val drawn = orderedPages().map { (page, resources) -> PdfPageText(this).apply { read(contents(page), resources) } }
+        val lines = PdfLines(drawn.map { it.lines })
+        return drawn.map { page -> Page(lines.text(page.lines), page.pictures.mapNotNull { picture(it) }) }
     }
 
     /* Each page with what it draws from, which it can share with the pages
