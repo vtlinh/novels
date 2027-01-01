@@ -59,6 +59,16 @@ class ChapterListActivity : AppCompatActivity() {
             else -> Saf.exists(cr, treeUri, ref)
         }
 
+        /* When a novel's folder and its translated/ last changed. An empty
+           `trId` is a novel with no translated/: creating one moves the
+           folder's own time, which the other half of the stamp catches. */
+        internal fun stampNow(
+            cr: android.content.ContentResolver, treeUri: Uri, dirId: String, trId: String,
+        ) = Folder.Stamp(
+            dirId, Saf.modified(cr, treeUri, dirId),
+            trId, if (trId.isEmpty()) 0L else Saf.modified(cr, treeUri, trId),
+        )
+
         /* this screen, for the novel in the folder `dir` */
         fun intent(ctx: android.content.Context, dir: String, title: String?, slug: String?): Intent =
             Intent(ctx, ChapterListActivity::class.java)
@@ -96,17 +106,7 @@ class ChapterListActivity : AppCompatActivity() {
                        written into translated/ after the listing was cached
                        was invisible for ever — see Folder.Stamp. Two
                        single-row queries, not a second walk. */
-                    val here = cached.stamp?.let { s ->
-                        Folder.Stamp(
-                            s.dirId,
-                            Saf.modified(cr, treeUri, s.dirId),
-                            s.trId,
-                            /* no translated/ when this was cached: its
-                               creation moves the novel folder's own mtime,
-                               which the other half of the stamp catches */
-                            if (s.trId.isEmpty()) 0L else Saf.modified(cr, treeUri, s.trId),
-                        )
-                    }
+                    val here = cached.stamp?.let { stampNow(cr, treeUri, it.dirId, it.trId) }
                     /* Probing only the ends missed anything removed between
                        them — a chapter deleted outside the app stayed in the
                        listing, and the reader silently skipped over it with no

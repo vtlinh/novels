@@ -12,7 +12,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.CheckBox
-import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -259,10 +258,6 @@ class BrowserActivity : AppCompatActivity() {
             novelUrl(currentUrl)?.let { download.ask(it) }
         }
 
-        /* translate-on-download, sharing the home screen's "translate" pref.
-           Ticking it with no key saved asks for one there and then. */
-        findViewById<CheckBox>(R.id.browseTranslate).setOnCheckedChangeListener(translateListener)
-
         /* Only while this screen is visible: from the back stack, the status
            tick below ran a registry read every few seconds for the whole
            length of any download, for a screen nobody could see. Both
@@ -379,16 +374,17 @@ class BrowserActivity : AppCompatActivity() {
 
     /* ---- translate toggle ---- */
 
-    private val translateListener = CompoundButton.OnCheckedChangeListener { btn, checked ->
-        if (checked && !download.hasKey()) {
-            /* can't translate without a key — ask for one rather than
-               silently failing at download time */
+    /* translate-on-download, the "translate" switch every screen shares.
+       Ticking it with no key saved asks for one there and then, rather than
+       silently failing at download time. */
+    private fun setTranslate(box: CheckBox, on: Boolean) {
+        if (on && !download.hasKey()) {
             download.askForKey(
                 onSaved = { prefs.edit().putBoolean("translate", true).apply() },
-                onCancel = { btn.isChecked = false },
+                onCancel = { box.isChecked = false },
             )
         } else {
-            prefs.edit().putBoolean("translate", checked).apply()
+            prefs.edit().putBoolean("translate", on).apply()
         }
     }
 
@@ -401,13 +397,9 @@ class BrowserActivity : AppCompatActivity() {
         if (site == null || EnglishOnly.enabled(this)) { box.isVisible = false; return }
         val english = site.english
         box.isVisible = true
-        /* detach while setting isChecked so syncing doesn't count as a tick */
-        box.setOnCheckedChangeListener(null)
-        box.isEnabled = !english
-        box.isChecked = !english && prefs.getBoolean("translate", false)
+        box.offered(!english)
         box.text = if (english) "Translate to English — already in English" else "Translate to English"
-        box.alpha = if (english) 0.5f else 1f
-        box.setOnCheckedChangeListener(translateListener)
+        box.bind(!english && prefs.getBoolean("translate", false)) { setTranslate(box, it) }
     }
 
     /* ---- download ---- */
