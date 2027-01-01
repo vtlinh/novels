@@ -2,9 +2,9 @@ package dev.vtlinh.noveldownloader.sites
 
 import dev.vtlinh.noveldownloader.Site
 import dev.vtlinh.noveldownloader.SiteHelp
+import dev.vtlinh.noveldownloader.WebAddress
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.net.URI
 
 /* standardebooks.org — English, a volunteer-run library of public-domain
    ebooks, each one finished and proofread.
@@ -52,10 +52,6 @@ object Standardebooks : Site {
     /* The front page is the project; the books are here. */
     override val startPath = "/ebooks"
 
-    private val urlRe = Regex("^https://(www\\.)?standardebooks\\.org(/|$)", RegexOption.IGNORE_CASE)
-
-    override fun matches(url: String) = urlRe.containsMatchIn(url.trim())
-
     /* The book's identifier and what follows it. Two segments, or three for
        an edition; the reading pages and downloads hang off "text" and
        "downloads", which no author, title or translator segment is ever
@@ -73,16 +69,12 @@ object Standardebooks : Site {
     /* An author page, a collection or the catalogue names no book: the empty
        answer is what tells the browser and the share sheet so. */
     override fun normalize(url: String): Pair<String, String> {
-        val path = URI(url.trim()).path.orEmpty()
+        val path = WebAddress.path(url)
         val (id, _) = split(path) ?: return Pair("", "")
         return Pair("https://standardebooks.org/ebooks/$id", id.replace('/', '_'))
     }
 
     override fun listingUrl(base: String, slug: String) = "$base/text"
-
-    /* Never fetched — maxPage is always 1 — but the engine still asks what
-       page 2 would be called. */
-    override fun listPageUrl(base: String, slug: String, page: Int) = "$base/text?page=$page"
 
     /* The edition's furniture, and pages the reader has no use for: the
        title pages and imprint, the colophon and the public-domain
@@ -114,15 +106,8 @@ object Standardebooks : Site {
        that restarts its numbering names its files "chapter-2-12" — book 2,
        chapter 12 — and that is not read: "12" would be the twelfth chapter
        of every book in it. */
-    override fun chapterNumFromUrl(url: String): Int? {
-        val path = try { URI(url.trim()).path.orEmpty() } catch (e: Exception) { url }
-        return chapterFile.find(path.substringAfterLast('/'))?.groupValues?.get(1)?.toIntOrNull()
-    }
-
-    override fun maxPage(doc: Document, slug: String) = 1
-
-    /* Every book here is finished; the site carries nothing serialised. */
-    override fun isCompleted(doc: Document) = true
+    override fun chapterNumFromUrl(url: String): Int? =
+        chapterFile.find(WebAddress.lastSegment(url))?.groupValues?.get(1)?.toIntOrNull()
 
     override fun title(doc: Document) =
         SiteHelp.textOf(doc, "article.ebook h1[property=schema:name]")

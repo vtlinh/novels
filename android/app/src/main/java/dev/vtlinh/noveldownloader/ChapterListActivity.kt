@@ -5,7 +5,8 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.view.View
-import android.widget.ArrayAdapter
+import android.view.ViewGroup
+import android.widget.BaseAdapter
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -31,20 +32,11 @@ class ChapterListActivity : AppCompatActivity() {
         /* how many places in a cached listing to spot-check before trusting it */
         private const val CACHE_PROBES = 5
 
-        /* List window: open with this many chapters on each side of the
-           current one, then grow by the same amount when the user scrolls
-           within EXPAND_NEAR of either edge. A 7k-chapter novel otherwise
-           builds a 7k-row adapter and jumps to a five-digit index. */
-        private const val WINDOW_RADIUS = 50
-        private const val EXPAND_BY = 50
-        private const val EXPAND_NEAR = 10
-
         /* Slugs whose novel page was already asked for its details in this
            process, whatever the answer. Main thread only. */
         private val infoTried = HashSet<String>()
 
         private const val STATE_ON_INFO_TAB = "onInfoTab"
-        private const val STATE_TAB_SLUG = "tabSlug"
 
         /* open on the novel's info (cover, stars, description) instead of
            its chapters — the Library long-press title asks for this */
@@ -66,6 +58,16 @@ class ChapterListActivity : AppCompatActivity() {
             Zips.isGzRef(ref) -> Saf.exists(cr, treeUri, Zips.gzDocId(ref))
             else -> Saf.exists(cr, treeUri, ref)
         }
+
+        /* When a novel's folder and its translated/ last changed. An empty
+           `trId` is a novel with no translated/: creating one moves the
+           folder's own time, which the other half of the stamp catches. */
+        internal fun stampNow(
+            cr: android.content.ContentResolver, treeUri: Uri, dirId: String, trId: String,
+        ) = Folder.Stamp(
+            dirId, Saf.modified(cr, treeUri, dirId),
+            trId, if (trId.isEmpty()) 0L else Saf.modified(cr, treeUri, trId),
+        )
 
         /* this screen, for the novel in the folder `dir` */
         fun intent(ctx: android.content.Context, dir: String, title: String?, slug: String?): Intent =
@@ -104,17 +106,7 @@ class ChapterListActivity : AppCompatActivity() {
                        written into translated/ after the listing was cached
                        was invisible for ever — see Folder.Stamp. Two
                        single-row queries, not a second walk. */
-                    val here = cached.stamp?.let { s ->
-                        Folder.Stamp(
-                            s.dirId,
-                            Saf.modified(cr, treeUri, s.dirId),
-                            s.trId,
-                            /* no translated/ when this was cached: its
-                               creation moves the novel folder's own mtime,
-                               which the other half of the stamp catches */
-                            if (s.trId.isEmpty()) 0L else Saf.modified(cr, treeUri, s.trId),
-                        )
-                    }
+                    val here = cached.stamp?.let { stampNow(cr, treeUri, it.dirId, it.trId) }
                     /* Probing only the ends missed anything removed between
                        them — a chapter deleted outside the app stayed in the
                        listing, and the reader silently skipped over it with no
@@ -179,6 +171,7 @@ class ChapterListActivity : AppCompatActivity() {
     }
 
     private val prefs by lazy { appPrefs }
+    private val store by lazy { DownloadStore.of(this) }
     private val folder: String? get() = prefs.libraryFolder
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -187,6 +180,7 @@ class ChapterListActivity : AppCompatActivity() {
         val dirName = intent.getStringExtra("dir") ?: return finish()
         val title = intent.getStringExtra("title") ?: dirName
         findViewById<TextView>(R.id.chapterTitle).text = title
+        findViewById<ListView>(R.id.chapterListView).adapter = rows
 
         /* Settings and info both key off the slug — a folder-scanned row
            opened by directory name alone has nothing to look up. */
@@ -214,11 +208,13 @@ class ChapterListActivity : AppCompatActivity() {
         /* a drill-in from Library, not a top-level screen: ← and no drawer */
         findViewById<ImageView>(R.id.backBtn).setOnClickListener { goBack() }
 
-        infoBtn.setOnClickListener { showInfo(!onInfoTab) }
+        infoBtn.setOnClickListener {
+            showInfo(!onInfoTab)
+            if (onInfoTab) bindSceneGrid()
+        }
         showInfo(
             if (savedInstanceState != null) {
-                savedInstanceState.getString(STATE_TAB_SLUG) == slugForSettings &&
-                    savedInstanceState.getBoolean(STATE_ON_INFO_TAB, false)
+                savedInstanceState.getBoolean(STATE_ON_INFO_TAB, false)
             } else {
                 !slugForSettings.isNullOrEmpty() && (
                     intent.getBooleanExtra(EXTRA_SHOW_INFO, false) ||
@@ -266,7 +262,6 @@ class ChapterListActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_ON_INFO_TAB, onInfoTab)
-        outState.putString(STATE_TAB_SLUG, intent.getStringExtra("slug"))
     }
 
     /* Chapters is the page. Info is a view switch from the circled-i. Sort only
@@ -327,26 +322,23 @@ class ChapterListActivity : AppCompatActivity() {
        Fills from the store first; if description (or everything) is still
        blank, fetches the novel page once per process to fill in. */
     private fun bindNovelInfo() {
-        val card = findViewById<LinearLayout>(R.id.novelCard)
-        val panel = findViewById<LinearLayout>(R.id.novelInfo)
         val slug = intent.getStringExtra("slug")
         val folder = this.folder
-        if (slug.isNullOrEmpty() || folder.isNullOrEmpty()) {
-            card.visibility = View.GONE
-            return
-        }
+        if (slug.isNullOrEmpty() || folder.isNullOrEmpty()) return
         /* Cover first so the card isn't a blank hole while the store answers. */
-        card.visibility = View.VISIBLE
-        bindCover(slug, intent.getStringExtra("title").orEmpty())
+        bindCover(slug)
         lifecycleScope.launch {
             var rec = withContext(Dispatchers.IO) {
-                try { DownloadStore.of(this@ChapterListActivity).novel(folder, slug) } catch (e: Exception) { null }
+                try { store.novel(folder, slug) } catch (e: Exception) { null }
             }
             /* What is stored shows at once. Rendering only after the fetch
                left the card holding just the cover for up to the connect
                timeout on every open of a novel whose site was slow. */
-            if (rec != null && ImportedBook.addedFromPhone(rec.url)) useStoredTitle(rec)
-            renderNovelInfo(card, panel, rec, slug)
+            if (rec != null && ImportedBook.addedFromPhone(rec.url)) {
+                useStoredTitle(rec)
+                bindCover(slug)   // the edit screen may have changed it, and the title's first letter
+            }
+            renderNovelInfo(rec, slug)
             /* Old downloads only have author (if that). Pull the rest when the
                synopsis, the site's rating or the cover is still missing and we know
                where the novel lives — once per process. A rating stored as none is
@@ -363,20 +355,20 @@ class ChapterListActivity : AppCompatActivity() {
                 val fetched = withContext(Dispatchers.IO) {
                     try {
                         val info = NovelPageInfo.fetch(url) ?: return@withContext null
-                        info.save(DownloadStore.of(this@ChapterListActivity), folder, slug)
+                        info.save(store, folder, slug)
                         info
                     } catch (e: Exception) { null }
                 }
                 if (fetched != null) {
                     rec = withContext(Dispatchers.IO) {
-                        try { DownloadStore.of(this@ChapterListActivity).novel(folder, slug) } catch (e: Exception) { rec }
+                        try { store.novel(folder, slug) } catch (e: Exception) { rec }
                     }
-                    renderNovelInfo(card, panel, rec, slug)
+                    renderNovelInfo(rec, slug)
                     /* after the text is up: a slow picture must not hold it back */
                     val saved = withContext(Dispatchers.IO) {
                         SiteCover.save(this@ChapterListActivity, slug, fetched.cover, DownloadService::appendLog)
                     }
-                    if (saved) bindCover(slug, intent.getStringExtra("title").orEmpty())
+                    if (saved) bindCover(slug)
                 }
             }
             /* A file added to the library has no site cover. Look one up
@@ -386,7 +378,7 @@ class ChapterListActivity : AppCompatActivity() {
                 val found = withContext(Dispatchers.IO) {
                     BookCoverFetch.forNovel(this@ChapterListActivity, slug, info.title, info.author)
                 }
-                if (found) bindCover(slug, intent.getStringExtra("title").orEmpty())
+                if (found) bindCover(slug)
             }
         }
     }
@@ -407,7 +399,7 @@ class ChapterListActivity : AppCompatActivity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
 
-    private fun bindCover(slug: String, title: String) {
+    private fun bindCover(slug: String) {
         findViewById<android.widget.FrameLayout>(R.id.coverWrap).clipToOutline = true
         val img = findViewById<ImageView>(R.id.coverImage)
         val letter = findViewById<TextView>(R.id.coverLetter)
@@ -415,18 +407,10 @@ class ChapterListActivity : AppCompatActivity() {
         img.setImageBitmap(bmp)
         img.isVisible = bmp != null
         letter.isVisible = bmp == null
-        letter.text = title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "·"
+        letter.text = intent.getStringExtra("title").orEmpty().trim().firstOrNull()?.uppercaseChar()?.toString() ?: "·"
     }
 
-    private fun renderNovelInfo(
-        card: LinearLayout,
-        panel: LinearLayout,
-        rec: NovelRec?,
-        slug: String,
-    ) {
-        panel.removeAllViews()
-        val author = rec?.author.orEmpty()
-        val alt = rec?.altNames.orEmpty()
+    private fun renderNovelInfo(rec: NovelRec?, slug: String) {
         val genres = rec?.genres.orEmpty()
         val source = rec?.source.orEmpty()
         /* Host we fetched from, not the publisher `source` chip. A folder
@@ -442,12 +426,6 @@ class ChapterListActivity : AppCompatActivity() {
                 else -> ""
             }
         }
-        val desc = rec?.description.orEmpty()
-        /* Always show the card when we have a slug — the user can rate
-           even before any site info has been scraped. */
-        card.visibility = View.VISIBLE
-        bindCover(slug, intent.getStringExtra("title").orEmpty())
-
         val editBtn = findViewById<ImageView>(R.id.editBookBtn)
         editBtn.isVisible = rec != null && ImportedBook.addedFromPhone(rec.url)
         editBtn.setOnClickListener {
@@ -461,10 +439,12 @@ class ChapterListActivity : AppCompatActivity() {
             text = line
             isVisible = line.isNotEmpty()
         }
-        showLine(R.id.heroAuthor, author)
+        showLine(R.id.heroAuthor, rec?.author.orEmpty())
         val genreLine = genres.split(',').map { it.trim() }.filter { it.isNotEmpty() }
             .joinToString(" · ")
         showLine(R.id.heroGenres, genreLine)
+        showLine(R.id.altNames, rec?.altNames.orEmpty())
+        showLine(R.id.novelDescription, rec?.description.orEmpty())
 
         val chips = findViewById<LinearLayout>(R.id.chipsRow)
         chips.removeAllViews()
@@ -498,33 +478,10 @@ class ChapterListActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.chipsScroll).isVisible = chips.childCount > 0
 
-        if (alt.isNotEmpty()) {
-            panel.addView(
-                TextView(this).apply {
-                    text = alt
-                    textSize = 12f
-                    setTextColor(getColor(R.color.muted))
-                    setPadding(0, dp(8), 0, 0)
-                    setLineSpacing(0f, 1.25f)
-                    maxLines = 2
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                },
-            )
-        }
-
         /* Ten full stars: the user's own rating, or the website's until
            they set one. Tap the current value of your own to clear it. */
         val siteRating = rec?.siteRating ?: -1.0
-        val starsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER
-            setPadding(0, dp(10), 0, dp(2))
-        }
-        val ratingNote = TextView(this).apply {
-            textSize = 12f
-            setTextColor(getColor(R.color.muted))
-            gravity = android.view.Gravity.CENTER
-        }
+        val starsRow = findViewById<LinearLayout>(R.id.starsRow)
         fun paintStars(own: Int) {
             val shown = NovelRating.effective(own, siteRating)
             starsRow.removeAllViews()
@@ -545,51 +502,27 @@ class ChapterListActivity : AppCompatActivity() {
             }
             val where = website.ifEmpty { "the website" }
             val score = "%.1f".format(siteRating)
-            ratingNote.text = when {
+            showLine(R.id.ratingNote, when {
                 siteRating <= 0 -> ""
                 own > 0 -> "Your rating. Readers on $where give it $score."
                 else -> "Readers on $where give it $score. Tap a star to rate it yourself."
-            }
-            ratingNote.isVisible = siteRating > 0
+            })
         }
         paintStars(NovelRating.get(prefs, slug))
-        panel.addView(starsRow)
-        panel.addView(ratingNote)
-
-        if (desc.isNotEmpty()) {
-            panel.addView(
-                TextView(this).apply {
-                    text = desc
-                    textSize = 14f
-                    setTextColor(getColor(R.color.fg))
-                    setLineSpacing(0f, 1.4f)
-                    setPadding(0, dp(8), 0, 0)
-                },
-            )
-        }
-        /* The picture grid is not drawn here: onResume, which follows every
-           onCreate, already does it. Drawing it here too ran two full passes
-           on every open, each decoding every thumbnail. */
     }
 
     private var sceneJob: kotlinx.coroutines.Job? = null
 
     /* Pictures under the synopsis, chapter number ascending. Rows come
        from the chapter image column — not a listing of scenes/. A tap
-       expands the picture; it does not open the chapter. The list
-       marks are already filled from that same column in load(). */
+       expands the picture; it does not open the chapter. Only while the
+       info is showing: every picture of the novel is read and decoded. */
     private fun bindSceneGrid() {
         val grid = findViewById<LinearLayout>(R.id.sceneGrid)
         val folder = this.folder
         val dirName = intent.getStringExtra("dir")
         val slug = intent.getStringExtra("slug")
-        if (folder.isNullOrEmpty() || dirName.isNullOrEmpty() || slug.isNullOrEmpty()) {
-            pictured = emptySet()
-            listAdapter?.notifyDataSetChanged()
-            grid.removeAllViews()
-            grid.visibility = View.GONE
-            return
-        }
+        if (folder.isNullOrEmpty() || dirName.isNullOrEmpty() || slug.isNullOrEmpty()) return
         /* one pass at a time: an older one finishing last would put back
            the grid it read */
         sceneJob?.cancel()
@@ -605,21 +538,12 @@ class ChapterListActivity : AppCompatActivity() {
             }
             if (isFinishing || isDestroyed) return@launch
             grid.removeAllViews()
-            if (thumbs.isEmpty()) {
-                grid.visibility = View.GONE
-                return@launch
-            }
-            grid.visibility = View.VISIBLE
-            var row: LinearLayout? = null
+            grid.isVisible = thumbs.isNotEmpty()
+            lateinit var row: LinearLayout
             thumbs.forEachIndexed { i, (item, bmp) ->
                 if (i % cols == 0) {
-                    row = LinearLayout(this@ChapterListActivity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                        )
-                    }
+                    /* a last row that is not full keeps its pictures this size */
+                    row = LinearLayout(this@ChapterListActivity).apply { weightSum = cols.toFloat() }
                     grid.addView(row)
                 }
                 val cell = LinearLayout(this@ChapterListActivity).apply {
@@ -661,17 +585,7 @@ class ChapterListActivity : AppCompatActivity() {
                         setPadding(0, dp(4), 0, 0)
                     },
                 )
-                row?.addView(cell)
-            }
-            val leftover = thumbs.size % cols
-            if (leftover != 0) {
-                repeat(cols - leftover) {
-                    row?.addView(
-                        View(this@ChapterListActivity).apply {
-                            layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
-                        },
-                    )
-                }
+                row.addView(cell)
             }
         }
     }
@@ -688,11 +602,6 @@ class ChapterListActivity : AppCompatActivity() {
         if (!newIntent.getStringExtra("current").isNullOrEmpty()) {
             showInfo(false)
         }
-        if (newIntent.getBooleanExtra(EXTRA_SHOW_INFO, false) &&
-            !newIntent.getStringExtra("slug").isNullOrEmpty()
-        ) {
-            showInfo(true)
-        }
         if (changed) {
             /* a different novel: forget the old list rather than briefly
                showing it — and recreate so onCreate rewires the ⚙ button,
@@ -707,7 +616,7 @@ class ChapterListActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         load()
-        bindSceneGrid()
+        if (onInfoTab) bindSceneGrid()
         startLiveRefresh()
     }
 
@@ -726,9 +635,6 @@ class ChapterListActivity : AppCompatActivity() {
     /* the picture sweep runs once per open of this screen, not on every
        reload — see load() */
     private var swept = false
-    /* the sort direction the bound adapter was built in */
-    private var shownNewestFirst = false
-
     /* The listing the last load got, in reading order (before newest-first
        turns it round), with the LiveSaves generation read before it was
        taken and how many saved names it already accounts for. A live tick
@@ -742,23 +648,42 @@ class ChapterListActivity : AppCompatActivity() {
     private var liveApplied = 0
     private var liveJob: kotlinx.coroutines.Job? = null
 
-    /* Full chapter order for this novel (display order already applied). The
-       ListView only holds [winStart, winEnd); scroll near an edge widens it. */
-    private var allOrdered: List<String> = emptyList()
-    private var winStart = 0
-    private var winEnd = 0
+    /* What the list shows: the chapters in the order picked, which of them is
+       being read, the ones the sleep timer read through (see SleepCrumbs),
+       and the filenames that have a picture. load() sets them all together. */
+    private var shown: List<String> = emptyList()
     private var currentPos = -1
-    /* positions in allOrdered the sleep timer read through — see SleepCrumbs */
     private var sleepRows: IntRange? = null
-    private var expanding = false
-    /* True from bind until the posted jump onto the current row has
-       landed. onScroll at the top of a fresh window would otherwise
-       grow toward chapter 1 and steal the jump — see ChapterListFocus. */
-    private var settling = false
-    private var listAdapter: ArrayAdapter<String>? = null
-    /* Chapter filenames that have a picture on the chapter row.
-       Filled with the listing, not after the synopsis-grid thumbs. */
     private var pictured = emptySet<String>()
+
+    private val rows = object : BaseAdapter() {
+        override fun getCount() = shown.size
+        override fun getItem(position: Int) = shown[position]
+        override fun getItemId(position: Int) = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val v = convertView ?: layoutInflater.inflate(R.layout.item_chapter, parent, false)
+            val name = shown[position]
+            val current = position == currentPos
+            v.setBackgroundResource(if (current) R.drawable.bg_chapter_current else 0)
+            v.findViewById<View>(R.id.chapterAccent).isInvisible = !current
+            v.findViewById<TextView>(R.id.chapterLabel).apply {
+                text = labelOf(name)
+                setTextColor(getColor(if (current) R.color.accent else R.color.fg))
+                setTypeface(null, if (current) Typeface.BOLD else Typeface.NORMAL)
+            }
+            v.findViewById<View>(R.id.chapterNow).isVisible = current
+            v.findViewById<View>(R.id.chapterAsleep).isVisible = sleepRows?.contains(position) == true
+            val pic = v.findViewById<ImageView>(R.id.chapterPictureBtn)
+            pic.isVisible = name in pictured
+            pic.setOnClickListener { openChapterPicture(name) }
+            /* Bind the chapter tap on the row itself. ListView's
+               item click is dropped when a child is clickable, so
+               pictured rows used to open only from the mark. */
+            v.setOnClickListener { openChapter(name) }
+            return v
+        }
+    }
 
     /* While this novel is downloading, fold newly saved chapters in as they
        land. Every saved chapter invalidates the listing cache, so a tick
@@ -787,167 +712,6 @@ class ChapterListActivity : AppCompatActivity() {
 
     private fun labelOf(name: String) = name.removeSuffix(".txt")
 
-    private fun windowLabels(): ArrayList<String> {
-        val out = ArrayList<String>(winEnd - winStart)
-        for (i in winStart until winEnd) out.add(labelOf(allOrdered[i]))
-        return out
-    }
-
-    /* Center the first window on the current chapter (± WINDOW_RADIUS).
-       No current chapter → start of the list. */
-    private fun resetWindow(center: Int) {
-        val n = allOrdered.size
-        if (n == 0) {
-            winStart = 0
-            winEnd = 0
-            return
-        }
-        if (center < 0) {
-            winStart = 0
-            winEnd = minOf(n, WINDOW_RADIUS * 2)
-        } else {
-            winStart = maxOf(0, center - WINDOW_RADIUS)
-            winEnd = minOf(n, center + WINDOW_RADIUS + 1)
-        }
-    }
-
-    private fun bindWindow(
-        listView: ListView,
-        preserveScroll: Boolean,
-        scrollToCurrent: Boolean,
-        keepPos: Int = 0,
-        keepTop: Int = 0,
-    ) {
-        val labels = windowLabels()
-        val relativeCurrent =
-            if (currentPos in winStart until winEnd) currentPos - winStart else -1
-        val adapter = object : ArrayAdapter<String>(
-            this, R.layout.item_chapter, R.id.chapterLabel, labels,
-        ) {
-            override fun getView(
-                position: Int,
-                convertView: View?,
-                parent: android.view.ViewGroup,
-            ): View {
-                val v = super.getView(position, convertView, parent)
-                val current = currentPos >= 0 && winStart + position == currentPos
-                v.setBackgroundResource(
-                    if (current) R.drawable.bg_chapter_current else 0,
-                )
-                v.findViewById<View>(R.id.chapterAccent).isInvisible = !current
-                val label = v.findViewById<TextView>(R.id.chapterLabel)
-                label.setTextColor(getColor(if (current) R.color.accent else R.color.fg))
-                label.setTypeface(
-                    null,
-                    if (current) Typeface.BOLD
-                    else Typeface.NORMAL,
-                )
-                v.findViewById<View>(R.id.chapterNow).isVisible = current
-                v.findViewById<View>(R.id.chapterAsleep).isVisible =
-                    sleepRows?.contains(winStart + position) == true
-                val name = allOrdered.getOrNull(winStart + position)
-                val pic = v.findViewById<ImageView>(R.id.chapterPictureBtn)
-                val hasPic = ChapterImagePreview.shouldShowListButton(
-                    name != null && pictured.contains(name),
-                )
-                pic.isVisible = hasPic
-                pic.isFocusable = ChapterImagePreview.listButtonTakesFocus()
-                pic.isFocusableInTouchMode = ChapterImagePreview.listButtonTakesFocus()
-                pic.setOnClickListener {
-                    if (name != null) openChapterPicture(name)
-                }
-                /* Bind the chapter tap on the row itself. ListView's
-                   item click is dropped when a child is clickable, so
-                   pictured rows used to open only from the mark. */
-                v.setOnClickListener {
-                    if (name != null) openChapter(name)
-                }
-                return v
-            }
-        }
-        listAdapter = adapter
-        listView.adapter = adapter
-
-        settling = scrollToCurrent && relativeCurrent >= 0
-        if (preserveScroll) {
-            listView.setSelectionFromTop(keepPos, keepTop)
-        } else if (settling) {
-            val rel = relativeCurrent
-            listView.post {
-                listView.setSelectionFromTop(rel, (listView.height * 0.2f).toInt())
-                settling = false
-            }
-        }
-
-        listView.setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
-            override fun onScrollStateChanged(
-                view: android.widget.AbsListView?,
-                scrollState: Int,
-            ) {}
-
-            override fun onScroll(
-                view: android.widget.AbsListView?,
-                firstVisible: Int,
-                visibleCount: Int,
-                totalCount: Int,
-            ) {
-                if (expanding || !ChapterListFocus.mayGrow(settling) ||
-                    allOrdered.isEmpty() || totalCount == 0
-                ) return
-                if (firstVisible <= EXPAND_NEAR && winStart > 0) {
-                    expandUp(listView)
-                } else if (
-                    firstVisible + visibleCount >= totalCount - EXPAND_NEAR &&
-                    winEnd < allOrdered.size
-                ) {
-                    expandDown(listView)
-                }
-            }
-        })
-    }
-
-    private fun expandUp(listView: ListView) {
-        if (expanding || winStart <= 0) return
-        val adapter = listAdapter ?: return
-        expanding = true
-        try {
-            val keepPos = listView.firstVisiblePosition
-            val keepTop = listView.getChildAt(0)?.top ?: 0
-            val newStart = maxOf(0, winStart - EXPAND_BY)
-            val added = winStart - newStart
-            if (added <= 0) return
-            /* prepend without rebuilding: insert highest-index-first so
-               positions stay correct as the list grows at 0 */
-            adapter.setNotifyOnChange(false)
-            for (i in (winStart - 1) downTo newStart) {
-                adapter.insert(labelOf(allOrdered[i]), 0)
-            }
-            adapter.notifyDataSetChanged()
-            winStart = newStart
-            listView.setSelectionFromTop(keepPos + added, keepTop)
-        } finally {
-            expanding = false
-        }
-    }
-
-    private fun expandDown(listView: ListView) {
-        if (expanding || winEnd >= allOrdered.size) return
-        expanding = true
-        try {
-            val newEnd = minOf(allOrdered.size, winEnd + EXPAND_BY)
-            if (newEnd <= winEnd) return
-            val adapter = listAdapter ?: return
-            val toAdd = ArrayList<String>(newEnd - winEnd)
-            for (i in winEnd until newEnd) toAdd.add(labelOf(allOrdered[i]))
-            winEnd = newEnd
-            adapter.setNotifyOnChange(false)
-            adapter.addAll(toAdd)
-            adapter.notifyDataSetChanged()
-        } finally {
-            expanding = false
-        }
-    }
-
     /* The kept listing with the chapters saved since folded in, or null when
        this has to be an ordinary load: not a live tick, nothing kept, or the
        listing changed under it in a way saved names cannot describe. Runs on
@@ -962,7 +726,7 @@ class ChapterListActivity : AppCompatActivity() {
             val ordered = if (live.added.isEmpty()) kept.ordered
             else Folder.withSaved(
                 kept.ordered, live.added,
-                DownloadStore.of(this).getChapterOrder(folder, slug),
+                store.getChapterOrder(folder, slug),
             )
             val next = Chapters(
                 ordered, kept.source, kept.translated,
@@ -1011,7 +775,7 @@ class ChapterListActivity : AppCompatActivity() {
                 liveChapters(liveTick, folder, slug)?.let { return@withContext it }
                 val before = slug?.let { LiveSaves.snapshot(folder, it, from = Int.MAX_VALUE) }
                 val order = slug?.let {
-                    try { DownloadStore.of(this@ChapterListActivity).getChapterOrder(folder, it) } catch (e: Exception) { null }
+                    try { store.getChapterOrder(folder, it) } catch (e: Exception) { null }
                 } ?: emptyMap()
                 /* the provider throws when the persisted grant is gone or a
                    cursor window overflows, and this coroutine has no handler:
@@ -1028,8 +792,6 @@ class ChapterListActivity : AppCompatActivity() {
                 showContinue(false)
                 return@launch
             }
-            val shownPictured = pictured
-            pictured = chapters.pictured
             val desc = prefs.getBoolean(descKey, false)
             val ordered = chapters.ordered.let {
                 if (desc) it.reversed() else it
@@ -1039,10 +801,8 @@ class ChapterListActivity : AppCompatActivity() {
                 showContinue(false)
                 /* and none left on screen: a re-download empties the folder
                    under a list that is still showing it */
-                allOrdered = emptyList()
-                resetWindow(-1)
-                listAdapter = null
-                listView.adapter = null
+                shown = emptyList()
+                rows.notifyDataSetChanged()
                 return@launch
             }
             status.text = if (ordered.size == 1) "1 chapter" else "${ordered.size} chapters"
@@ -1078,81 +838,38 @@ class ChapterListActivity : AppCompatActivity() {
             } else {
                 showContinue(false)
             }
-            /* swapping the adapter drops the scroll position; note where the
-               list is sitting so a live refresh can put it back */
-            val keepPos = listView.firstVisiblePosition
-            val keepTop = listView.getChildAt(0)?.top ?: 0
-            /* Chapters arriving underneath shouldn't move the reader's
-               place in the list. Ascending, they land at the end and every
-               index keeps its meaning — but newest-first PREPENDS them, so
-               restoring the same index walked the list backwards by the
-               number that arrived, visibly jumping every few seconds for
-               the length of a download. Shift by how many appeared. */
-            val grew = ordered.size - allOrdered.size
-            val shift = if (grew > 0 && desc) grew else 0
-
             val crumbs = slug?.let { SleepCrumbs.load(prefs, it) }
             val newSleepRows = crumbs?.let { (from, to) -> SleepCrumbs.range(ordered, from, to) }
             val sleepNote = findViewById<TextView>(R.id.sleepNote)
             sleepNote.isVisible = newSleepRows != null
             if (crumbs != null) sleepNote.text = SleepCrumbs.note(crumbs.first, crumbs.second)
 
-            /* A live refresh during a download usually finds nothing new, or
-               chapters added at the end. Rebuilding the adapter for either
-               swapped every row and re-seated the scroll every 5 s — a visible
-               flicker for the length of the download. Every row field getView
-               reads (allOrdered, currentPos, sleepRows, pictured, winStart) is
-               either unchanged here or updated below before any row redraws. */
-            val adapter = listAdapter
-            val sameShape = preserveScroll && adapter != null && allOrdered.isNotEmpty() &&
-                desc == shownNewestFirst && newCurrent == currentPos && newSleepRows == sleepRows
-            if (sameShape && ordered == allOrdered && chapters.pictured == shownPictured) {
-                return@launch
-            }
-            /* Ascending only: newest-first puts new chapters at the top,
-               which moves every index, so that takes the full path. */
-            if (sameShape && !desc &&
-                ChapterListFocus.appended(allOrdered, ordered) > 0
+            val was = shown
+            if (ordered != was || newCurrent != currentPos ||
+                newSleepRows != sleepRows || chapters.pictured != pictured
             ) {
-                /* The window [winStart, winEnd) still names the same rows of
-                   the longer list, so the adapter's labels stay true. */
-                allOrdered = ordered
-                val endBefore = winEnd
-                val nearEnd =
-                    listView.lastVisiblePosition + 1 >= adapter.count - EXPAND_NEAR
-                if (nearEnd && ChapterListFocus.mayGrow(settling)) expandDown(listView)
-                if (winEnd == endBefore && chapters.pictured != shownPictured) {
-                    adapter.notifyDataSetChanged()
+                /* read before the change; newest-first puts arriving chapters
+                   on top, where keeping the same row number would walk the
+                   list backwards by as many, every few seconds of a download */
+                val top = listView.firstVisiblePosition
+                val offset = listView.getChildAt(0)?.top ?: 0
+                shown = ordered
+                currentPos = newCurrent
+                sleepRows = newSleepRows
+                pictured = chapters.pictured
+                rows.notifyDataSetChanged()
+                val arrived = ordered.size - was.size
+                if (preserveScroll && desc && was.isNotEmpty() && arrived > 0) {
+                    listView.setSelectionFromTop(top + arrived, offset)
                 }
-                return@launch
             }
-
-            allOrdered = ordered
-            currentPos = newCurrent
-            sleepRows = newSleepRows
-            shownNewestFirst = desc
-            /* keepPos is relative to the visible window. When newest-first
-               prepends, slide the window by the same shift so the relative
-               position still points at the same rows. */
-            val keptWindow = if (preserveScroll && listAdapter != null && winEnd > winStart) {
-                winStart = (winStart + shift).coerceIn(0, ordered.size)
-                winEnd = (winEnd + shift).coerceIn(winStart, ordered.size)
-                if (winEnd == winStart) {
-                    resetWindow(newCurrent)
-                    false
-                } else true
-            } else {
-                resetWindow(newCurrent)
-                false
+            /* posted: the list has no height until it is laid out */
+            if (!preserveScroll || was.isEmpty()) listView.post {
+                listView.setSelectionFromTop(
+                    newCurrent.coerceAtLeast(0),
+                    if (newCurrent >= 0) (listView.height * 0.2f).toInt() else 0,
+                )
             }
-
-            bindWindow(
-                listView,
-                preserveScroll = preserveScroll && keptWindow,
-                scrollToCurrent = !preserveScroll || !keptWindow,
-                keepPos = keepPos,
-                keepTop = keepTop,
-            )
           } finally {
             loading = false
             if (reloadWanted) {

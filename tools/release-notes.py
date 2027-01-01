@@ -12,21 +12,7 @@ import argparse
 import pathlib
 import sys
 
-
-def fill(text: str, version: str) -> str:
-    out = []
-    for line in text.splitlines(keepends=True):
-        body = line.rstrip("\n")
-        ended = line[len(body) :]
-        if body.startswith("#") or not body.strip() or "\t" not in body:
-            out.append(line)
-            continue
-        ver, summary = body.split("\t", 1)
-        if ver.strip() or not summary.strip():
-            out.append(line)
-            continue
-        out.append(f"{version}\t{summary}{ended}")
-    return "".join(out)
+from changelog import fill
 
 
 def main() -> None:

@@ -6,6 +6,7 @@ import dev.vtlinh.noveldownloader.sites.Readnovel
 import dev.vtlinh.noveldownloader.sites.Truyenfull
 import dev.vtlinh.noveldownloader.sites.Truyenfullmoi
 import org.jsoup.Jsoup
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -102,5 +103,23 @@ class AdFilterTest {
                     "reincarnation-goblins-__chapter18-chapter-19-compound-penalty.html",
             ).contains("Royal Road"),
         )
+    }
+
+    /* One truyenfull novel has a zero-width space on every chapter title, and
+       a non-breaking one prints the same as any other. Neither may keep the
+       page's own heading in the chapter's text. */
+    @Test
+    fun `a heading is recognised whatever its spaces are made of`() {
+        val spaced = Regex("(Chương|Chapter) (\\d)")
+        var seen = 0
+        for (row in Manifests.rows("chapters.tsv").map { it.split("\t") }) {
+            val site = listOf(Truyenfull, Truyenfullmoi, Novelfull).firstOrNull { it.name == row[0] } ?: continue
+            val html = Manifests.page(row[1])
+            fun saved(page: String) = Extractor.parseChapter(Jsoup.parse(page), "x", 1, site)
+            if (!spaced.containsMatchIn(html)) continue
+            assertEquals(row[1], saved(html), saved(html.replace(spaced, "\u200B$1\u00A0$2")))
+            seen++
+        }
+        assertTrue("only $seen pages", seen > 30)
     }
 }

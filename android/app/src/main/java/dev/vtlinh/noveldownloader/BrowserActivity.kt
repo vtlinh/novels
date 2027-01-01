@@ -12,11 +12,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.CheckBox
-import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.TextView
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
@@ -56,8 +53,7 @@ class BrowserActivity : AppCompatActivity() {
             "admicro", "adtima", "eclick", "ants.vn", "ambientplatform",
             "blueseed", "yomedia", "adsota", "novanet", "adsplay", "netlink.vn",
         )
-        private fun isAdHost(host: String) =
-            AD_HOSTS.any { host == it || host.endsWith(".$it") || host.contains(it) }
+        private fun isAdHost(host: String) = AD_HOSTS.any { it in host }
 
         /* legitimate third-party CDNs sites need; every OTHER third-party
            script or iframe is treated as an ad delivery vehicle */
@@ -76,27 +72,7 @@ class BrowserActivity : AppCompatActivity() {
     private val onStartScreen get() = recentPanel.isVisible
     private var currentUrl: String = "https://truyenfull.today/"
 
-    /* Novel URL waiting on a download folder being picked. Kept in prefs, not
-       a field: the picker is a separate activity, so rotating (or the system
-       reclaiming us) behind it destroys this one. The result callback is
-       re-delivered on the new instance, but a plain field is gone by then —
-       the folder got saved and the download the user asked for silently never
-       started. */
-    private var pendingDownload: String?
-        get() = prefs.getString("pendingDownloadUrl", null)
-        set(v) {
-            prefs.edit().apply { if (v == null) remove("pendingDownloadUrl") else putString("pendingDownloadUrl", v) }.apply()
-        }
-
-    private val pickFolder =
-        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
-            val pending = pendingDownload
-            pendingDownload = null
-            if (uri != null) {
-                Saf.adoptTree(this, uri)
-                pending?.let { startDownload(it) }
-            }
-        }
+    private val download = DownloadAsk(this) { startDownload(it) }
 
     /* Uri, not java.net.URI: that one refuses an address holding a character
        like |, and with no host for the open page the ad filter let everything
@@ -132,25 +108,17 @@ class BrowserActivity : AppCompatActivity() {
     private fun startScreenDomains(): List<String> {
         val seen = domainHistory()
         /* www.x.com and x.com are the same site to the user, and at least one
-           supported host redirects between them. Both the ranking and the
-           leftovers below have to agree on that, or a site sorts as unvisited
-           in one and as visited in the other, and it appears twice. */
-        fun sameSite(a: String, b: String) = a == b || a == "www.$b" || b == "www.$a"
+           supported host redirects between them */
+        fun bare(host: String) = host.removePrefix("www.")
+        val visited = HashMap<String, Long>()
+        for ((host, at) in seen) visited.merge(bare(host), at, ::maxOf)
 
-        fun lastVisit(host: String) =
-            seen[host] ?: seen.entries.firstOrNull { (k, _) -> sameSite(k, host) }?.value ?: 0L
-
-        val supported = Sites.offered(EnglishOnly.enabled(this)).flatMap { it.hosts }.distinct()
-        val ranked = supported.sortedWith(
-            compareByDescending<String> { lastVisit(it) }
-                .thenBy { supported.indexOf(it) },
-        )
+        val ranked = Sites.offered(EnglishOnly.enabled(this)).flatMap { it.hosts }.distinct()
+            .sortedByDescending { visited[bare(it)] ?: 0L }
         /* against every site, not just those listed: a hidden one must not
            come back as a visited domain */
-        val known = Sites.all.flatMap { it.hosts }
-        val others = seen.entries.sortedByDescending { it.value }.map { it.key }
-            .filter { h -> known.none { sameSite(it, h) } }
-        return ranked + others
+        val known = Sites.all.flatMap { it.hosts }.map(::bare).toSet()
+        return ranked + seen.entries.sortedByDescending { it.value }.map { it.key }.filter { bare(it) !in known }
     }
 
     private fun recordDomainVisit(host: String) {
@@ -170,18 +138,6 @@ class BrowserActivity : AppCompatActivity() {
         val web = findViewById<WebView>(R.id.webview)
         val urlEdit = findViewById<EditText>(R.id.browseUrl)
         val downloadBtn = findViewById<Button>(R.id.browseDownload)
-
-        /* always open at the site level: the start page of the site the
-           saved URL belongs to, or the default site */
-        val saved = prefs.getString("url", "") ?: ""
-        val offered = Sites.offered(EnglishOnly.enabled(this))
-        val defaultStart = offered.first().let { "https://${it.hosts.first()}${it.startPath}" }
-        val start = try {
-            val u = java.net.URI(saved)
-            val site = Sites.forUrl(saved)?.takeIf { it in offered }
-            if (site != null && u.host != null) "${u.scheme}://${u.host}${site.startPath}"
-            else defaultStart
-        } catch (e: Exception) { defaultStart }
 
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
@@ -269,15 +225,8 @@ class BrowserActivity : AppCompatActivity() {
                 return host != hostOf(currentUrl) && !request.hasGesture()
             }
         }
-        /* start screen: the last 20 domains we visited, newest first. Tapping
-           one opens its front page. With no history yet, load the old default
-           start page directly. */
         val asked = intent.getStringExtra(EXTRA_URL)?.takeIf { it.startsWith("http") }
-        when {
-            asked != null -> web.loadUrl(asked)
-            domainHistory().isEmpty() -> web.loadUrl(start)
-            else -> showRecentPanel()
-        }
+        if (asked != null) web.loadUrl(asked) else showRecentPanel()
 
         /* focusing the bar selects the whole URL, so typing replaces it
            outright the way a real address bar does */
@@ -306,14 +255,8 @@ class BrowserActivity : AppCompatActivity() {
            reading and gets a snackbar instead of being thrown to the home
            screen; its action is the way over to the novels list */
         downloadBtn.setOnClickListener {
-            val novel = novelUrl(currentUrl) ?: return@setOnClickListener
-            prefs.edit().putString("url", novel).apply()
-            startDownload(novel)
+            novelUrl(currentUrl)?.let { download.ask(it) }
         }
-
-        /* translate-on-download, sharing the home screen's "translate" pref.
-           Ticking it with no key saved asks for one there and then. */
-        findViewById<CheckBox>(R.id.browseTranslate).setOnCheckedChangeListener(translateListener)
 
         /* Only while this screen is visible: from the back stack, the status
            tick below ran a registry read every few seconds for the whole
@@ -404,20 +347,7 @@ class BrowserActivity : AppCompatActivity() {
 
     /* ---- download button ---- */
 
-    /* The address of the novel the given page belongs to, null when it names
-       none. A site answers that way for a listing page, and truyenfullmoi for
-       a chapter url too, whose path carries no novel id and so cannot be
-       turned into one. Starting a download on that would fetch a redirect to
-       the site's home page and read it as a chapter list. */
-    private fun novelUrl(url: String): String? {
-        val site = Sites.forUrl(url) ?: return null
-        return try {
-            val (base, slug) = site.normalize(url)
-            base.takeIf { it.isNotEmpty() && slug.isNotEmpty() }
-        } catch (e: Exception) { null }
-    }
-
-    /* slug key of that novel, "" when the page names none */
+    /* slug key of the novel a page belongs to, "" when it names none */
     private fun slugKeyFor(url: String): String = novelUrl(url)?.let { Sites.slugKey(it) }.orEmpty()
 
     /* re-sync button and banner for the page that's open; on the start
@@ -444,20 +374,19 @@ class BrowserActivity : AppCompatActivity() {
 
     /* ---- translate toggle ---- */
 
-    private val translateListener = CompoundButton.OnCheckedChangeListener { btn, checked ->
-        if (checked && apiKey().isEmpty()) {
-            /* can't translate without a key — ask for one rather than
-               silently failing at download time */
-            promptForApiKey(
+    /* translate-on-download, the "translate" switch every screen shares.
+       Ticking it with no key saved asks for one there and then, rather than
+       silently failing at download time. */
+    private fun setTranslate(box: CheckBox, on: Boolean) {
+        if (on && !download.hasKey()) {
+            download.askForKey(
                 onSaved = { prefs.edit().putBoolean("translate", true).apply() },
-                onCancel = { btn.isChecked = false },
+                onCancel = { box.isChecked = false },
             )
         } else {
-            prefs.edit().putBoolean("translate", checked).apply()
+            prefs.edit().putBoolean("translate", on).apply()
         }
     }
-
-    private fun apiKey() = (prefs.getString("apiKey", "") ?: "").trim()
 
     /* the box tracks the saved preference, except on English sites where
        there is nothing to translate — there it's off and untouchable */
@@ -468,83 +397,42 @@ class BrowserActivity : AppCompatActivity() {
         if (site == null || EnglishOnly.enabled(this)) { box.isVisible = false; return }
         val english = site.english
         box.isVisible = true
-        /* detach while setting isChecked so syncing doesn't count as a tick */
-        box.setOnCheckedChangeListener(null)
-        box.isEnabled = !english
-        box.isChecked = !english && prefs.getBoolean("translate", false)
+        box.offered(!english)
         box.text = if (english) "Translate to English — already in English" else "Translate to English"
-        box.alpha = if (english) 0.5f else 1f
-        box.setOnCheckedChangeListener(translateListener)
-    }
-
-    /* key prompt, same prefs["apiKey"] the Settings screen writes */
-    private fun promptForApiKey(onSaved: () -> Unit, onCancel: () -> Unit) {
-        val view = layoutInflater.inflate(R.layout.dialog_api_key, null)
-        val input = view.findViewById<EditText>(R.id.dialogApiKey)
-        input.setText(prefs.getString("apiKey", ""))
-        view.findViewById<TextView>(R.id.dialogApiKeyLink).setOnClickListener {
-            openLink(ANTHROPIC_KEYS_URL)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Anthropic API key")
-            .setMessage("Translation needs your Anthropic API key. It costs money, charged to your Anthropic account.")
-            .setView(view)
-            .setPositiveButton("Save") { _, _ ->
-                val k = input.text.toString().trim()
-                prefs.edit().putString("apiKey", k).apply()
-                if (k.isEmpty()) onCancel() else onSaved()
-            }
-            .setNegativeButton("Cancel") { _, _ -> onCancel() }
-            .setOnCancelListener { onCancel() }
-            .show()
+        box.bind(!english && prefs.getBoolean("translate", false)) { setTranslate(box, it) }
     }
 
     /* ---- download ---- */
 
-    /* mirrors the home screen's gates (folder, garbage mark, API key) but
-       keeps the user on the page; the engine itself skips translating a
-       source that's already English, so there's no language pre-check here */
+    /* keeps the user on the page, with everything asked for settled */
     private fun startDownload(url: String) {
         /* the button is disabled while this novel is in flight; re-check
            anyway so a stale tap (or the folder-picker resume) can't queue it
            a second time */
-        val slugKey = Sites.slugKey(url)
-        if (DownloadService.isBusy(slugKey)) {
-            refreshDownloadButton()
-            return
-        }
-        val tree = prefs.libraryFolder
-        if (tree == null) {
-            pendingDownload = url
-            pickFolder.launch(null)
-            return
-        }
-        if (Garbage.isMarked(prefs, slugKey)) {
-            /* re-enter, now past this gate */
-            Garbage.confirmRedownload(this, prefs, slugKey) { startDownload(url) }
-            return
-        }
-        val box = findViewById<CheckBox>(R.id.browseTranslate)
-        val translate = box.isEnabled && box.isChecked && !EnglishOnly.enabled(this)
-        val key = apiKey()
-        if (translate && key.isEmpty()) {
-            promptForApiKey(onSaved = { startDownload(url) }, onCancel = {})
-            return
-        }
+        if (DownloadService.isBusy(Sites.slugKey(url))) return refreshDownloadButton()
         val site = Sites.forUrl(url)
-        if (site != null && site.servesFiles) {
-            fetchBookFile(site, url, tree) { DownloadService.request(this, url, tree, translate, key) }
+        if (site != null && site.servesFiles) fetchBookFile(site, url) else request(url)
+    }
+
+    private fun request(url: String) {
+        if (!NovelCheck.startDownload(this, url)) {
+            showBanner("The download would not start — try again") {}
             return
         }
-        DownloadService.request(this, url, tree, translate, key)
-        afterRequest()
+        /* Say so in the banner straight away. The service publishes its own
+           state a moment later and the flow collectors correct this if it
+           landed differently; the button follows the same way, but disable it
+           here so a fast second tap has nothing to hit. */
+        showBusyBanner(active = !DownloadService.runningFlow.value)
+        setDownloadButton(enabled = false, busy = true)
     }
 
     /* A site that turns the app's own requests away still answers this
        browser, which is showing its page: fetch the book page and its file
        from here (PageFetch), leave them for the download (BookFiles), and
        only then start it. */
-    private fun fetchBookFile(site: Site, url: String, tree: String, request: () -> Unit) {
+    private fun fetchBookFile(site: Site, url: String) {
+        val tree = prefs.libraryFolder ?: return
         val (base, slug) = site.normalize(url)
         setDownloadButton(enabled = false, busy = true)
         val fetch = PageFetch(findViewById(R.id.webview))
@@ -558,8 +446,7 @@ class BrowserActivity : AppCompatActivity() {
             }
             if (saved) {
                 fetchingBook = false
-                request()
-                afterRequest()
+                request(url)
                 return@launch
             }
             showBanner("Getting the book…") {}
@@ -589,8 +476,7 @@ class BrowserActivity : AppCompatActivity() {
                     showBanner("Couldn't save this book on the phone — is it full?") {}
                     return@launch
                 }
-                request()
-                afterRequest()
+                request(url)
             } finally {
                 fetchingBook = false
                 /* the start screen has no page to download */
@@ -603,15 +489,6 @@ class BrowserActivity : AppCompatActivity() {
        page the user moves to: a second tap would fetch it all again. */
     private var fetchingBook = false
 
-    private fun afterRequest() {
-        /* Say so in the banner straight away. The service publishes its own
-           state a moment later and the flow collectors correct this if it
-           landed differently; the button follows the same way, but disable it
-           here so a fast second tap has nothing to hit. */
-        showBusyBanner(active = !DownloadService.runningFlow.value)
-        setDownloadButton(enabled = false, busy = true)
-    }
-
     /* ---- library / download banner ---- */
 
     private fun showBanner(text: String, onTap: () -> Unit) {
@@ -620,9 +497,6 @@ class BrowserActivity : AppCompatActivity() {
         banner.isVisible = true
         banner.setOnClickListener { onTap() }
     }
-
-    private fun openChapters(dir: String, title: String, slug: String) =
-        startActivity(ChapterListActivity.intent(this, dir, title, slug))
 
     private fun busyText(active: Boolean, chapters: Int): String {
         val what = if (active) "Downloading this novel" else "Queued for download"
@@ -642,32 +516,19 @@ class BrowserActivity : AppCompatActivity() {
        useful: this novel's chapter list once ANY chapter is on disk (it
        fills in as more arrive), the novels list while it's still starting.
 
-       Not hidden up front. This runs on every download tick, and the banner
+       Not touched up front. This runs on every download tick, and the banner
        is a row above the WebView: hiding it and showing it again after the
-       lookup made the page jump up and down every few seconds on a novel
-       you already own while another one downloaded. Every exit that ends
-       with no banner hides it itself; a banner left from ANOTHER page is
+       lookup made the page jump up and down every few seconds. A banner left from ANOTHER page is
        hidden at once, so it can never point at the novel you just left
        while this page's lookup runs. */
     private fun syncLibraryBanner(url: String) {
         val banner = findViewById<TextView>(R.id.libraryBanner)
         if (url != bannerUrl) banner.isVisible = false
+        else if (fetchingBook) return   // it says how that is going
         bannerUrl = url
         val slugKey = slugKeyFor(url)
-        if (slugKey.isEmpty()) { banner.isVisible = false; return }   // names no novel
-        /* downloading right now takes precedence over "you already have it":
-           it's the newer truth, and re-downloading for new chapters is both */
-        val busy = DownloadService.isBusy(slugKey)
-        val active = DownloadService.isActive(slugKey)
-        if (busy) showBusyBanner(active)
-        /* every way out below that shows nothing new: a busy novel keeps the
-           banner just put up, anything else has none */
-        fun noBanner() { if (!busy) banner.isVisible = false }
-
-        val folder = prefs.libraryFolder ?: return noBanner()
-        /* garbage-marked novels aren't in the list, so don't advertise them —
-           though one being downloaded right now still earns its banner */
-        if (!busy && Garbage.isMarked(prefs, slugKey)) return noBanner()
+        val folder = prefs.libraryFolder
+        if (slugKey.isEmpty() || folder == null) { banner.isVisible = false; return }
 
         lifecycleScope.launch {
             val found = withContext(Dispatchers.IO) {
@@ -681,18 +542,22 @@ class BrowserActivity : AppCompatActivity() {
             }
             /* the page may have moved on while the lookup ran — the call for
                the new page owns the banner now */
-            if (currentUrl != url) return@launch
-            if (found == null) return@launch noBanner()
-            val (rec, dir, chapters) = found
-            val title = rec.title.ifEmpty { rec.slug }
+            if (currentUrl != url || onStartScreen || fetchingBook) return@launch
+            /* downloading right now takes precedence over "you already have it":
+               it's the newer truth, and re-downloading for new chapters is both */
+            val busy = DownloadService.isBusy(slugKey)
+            val active = DownloadService.isActive(slugKey)
+            val chapters = found?.third ?: 0
+            fun open() = found?.let { (rec, dir, _) ->
+                startActivity(ChapterListActivity.intent(this@BrowserActivity, dir, rec.title.ifEmpty { rec.slug }, rec.slug))
+            }
             when {
-                /* something's on disk already → send them to it */
-                busy && chapters > 0 ->
-                    showBanner(busyText(active, chapters)) { openChapters(dir, title, rec.slug) }
-                busy -> {}   // banner's already up, still pointing at the list
-                else -> showBanner("Already in your novels — tap to open it") {
-                    openChapters(dir, title, rec.slug)
-                }
+                busy && chapters > 0 -> showBanner(busyText(active, chapters)) { open() }
+                busy -> showBusyBanner(active)
+                /* garbage-marked novels aren't in the list, so don't advertise them */
+                found != null && !Garbage.isMarked(prefs, slugKey) ->
+                    showBanner("Already in your novels — tap to open it") { open() }
+                else -> banner.isVisible = false
             }
         }
     }

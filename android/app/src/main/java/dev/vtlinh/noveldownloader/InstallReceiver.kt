@@ -76,8 +76,8 @@ class InstallReceiver : BroadcastReceiver() {
                    every time, so keeping the bytes and re-offering them is an
                    endless loop the user can't break. Storage and the like are
                    about this moment, not this build — those keep it. */
-                Updater.giveUpAutoInstall(context)
                 if (status in TERMINAL) Updater.rejectPendingUpdate(context)
+                else Updater.giveUpAutoInstall(context)
                 val why = describe(status, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
                 UpdateLog.add(context, "Failed, code $status: $why")
                 Updater.setInstallStatus(why)
