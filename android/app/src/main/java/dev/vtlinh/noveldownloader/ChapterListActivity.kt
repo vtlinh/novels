@@ -37,7 +37,6 @@ class ChapterListActivity : AppCompatActivity() {
         private val infoTried = HashSet<String>()
 
         private const val STATE_ON_INFO_TAB = "onInfoTab"
-        private const val STATE_TAB_SLUG = "tabSlug"
 
         /* open on the novel's info (cover, stars, description) instead of
            its chapters — the Library long-press title asks for this */
@@ -172,6 +171,7 @@ class ChapterListActivity : AppCompatActivity() {
     }
 
     private val prefs by lazy { appPrefs }
+    private val store by lazy { DownloadStore.of(this) }
     private val folder: String? get() = prefs.libraryFolder
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -208,11 +208,13 @@ class ChapterListActivity : AppCompatActivity() {
         /* a drill-in from Library, not a top-level screen: ← and no drawer */
         findViewById<ImageView>(R.id.backBtn).setOnClickListener { goBack() }
 
-        infoBtn.setOnClickListener { showInfo(!onInfoTab) }
+        infoBtn.setOnClickListener {
+            showInfo(!onInfoTab)
+            if (onInfoTab) bindSceneGrid()
+        }
         showInfo(
             if (savedInstanceState != null) {
-                savedInstanceState.getString(STATE_TAB_SLUG) == slugForSettings &&
-                    savedInstanceState.getBoolean(STATE_ON_INFO_TAB, false)
+                savedInstanceState.getBoolean(STATE_ON_INFO_TAB, false)
             } else {
                 !slugForSettings.isNullOrEmpty() && (
                     intent.getBooleanExtra(EXTRA_SHOW_INFO, false) ||
@@ -260,7 +262,6 @@ class ChapterListActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_ON_INFO_TAB, onInfoTab)
-        outState.putString(STATE_TAB_SLUG, intent.getStringExtra("slug"))
     }
 
     /* Chapters is the page. Info is a view switch from the circled-i. Sort only
@@ -321,26 +322,23 @@ class ChapterListActivity : AppCompatActivity() {
        Fills from the store first; if description (or everything) is still
        blank, fetches the novel page once per process to fill in. */
     private fun bindNovelInfo() {
-        val card = findViewById<LinearLayout>(R.id.novelCard)
-        val panel = findViewById<LinearLayout>(R.id.novelInfo)
         val slug = intent.getStringExtra("slug")
         val folder = this.folder
-        if (slug.isNullOrEmpty() || folder.isNullOrEmpty()) {
-            card.visibility = View.GONE
-            return
-        }
+        if (slug.isNullOrEmpty() || folder.isNullOrEmpty()) return
         /* Cover first so the card isn't a blank hole while the store answers. */
-        card.visibility = View.VISIBLE
-        bindCover(slug, intent.getStringExtra("title").orEmpty())
+        bindCover(slug)
         lifecycleScope.launch {
             var rec = withContext(Dispatchers.IO) {
-                try { DownloadStore.of(this@ChapterListActivity).novel(folder, slug) } catch (e: Exception) { null }
+                try { store.novel(folder, slug) } catch (e: Exception) { null }
             }
             /* What is stored shows at once. Rendering only after the fetch
                left the card holding just the cover for up to the connect
                timeout on every open of a novel whose site was slow. */
-            if (rec != null && ImportedBook.addedFromPhone(rec.url)) useStoredTitle(rec)
-            renderNovelInfo(card, panel, rec, slug)
+            if (rec != null && ImportedBook.addedFromPhone(rec.url)) {
+                useStoredTitle(rec)
+                bindCover(slug)   // the edit screen may have changed it, and the title's first letter
+            }
+            renderNovelInfo(rec, slug)
             /* Old downloads only have author (if that). Pull the rest when the
                synopsis, the site's rating or the cover is still missing and we know
                where the novel lives — once per process. A rating stored as none is
@@ -357,20 +355,20 @@ class ChapterListActivity : AppCompatActivity() {
                 val fetched = withContext(Dispatchers.IO) {
                     try {
                         val info = NovelPageInfo.fetch(url) ?: return@withContext null
-                        info.save(DownloadStore.of(this@ChapterListActivity), folder, slug)
+                        info.save(store, folder, slug)
                         info
                     } catch (e: Exception) { null }
                 }
                 if (fetched != null) {
                     rec = withContext(Dispatchers.IO) {
-                        try { DownloadStore.of(this@ChapterListActivity).novel(folder, slug) } catch (e: Exception) { rec }
+                        try { store.novel(folder, slug) } catch (e: Exception) { rec }
                     }
-                    renderNovelInfo(card, panel, rec, slug)
+                    renderNovelInfo(rec, slug)
                     /* after the text is up: a slow picture must not hold it back */
                     val saved = withContext(Dispatchers.IO) {
                         SiteCover.save(this@ChapterListActivity, slug, fetched.cover, DownloadService::appendLog)
                     }
-                    if (saved) bindCover(slug, intent.getStringExtra("title").orEmpty())
+                    if (saved) bindCover(slug)
                 }
             }
             /* A file added to the library has no site cover. Look one up
@@ -380,7 +378,7 @@ class ChapterListActivity : AppCompatActivity() {
                 val found = withContext(Dispatchers.IO) {
                     BookCoverFetch.forNovel(this@ChapterListActivity, slug, info.title, info.author)
                 }
-                if (found) bindCover(slug, intent.getStringExtra("title").orEmpty())
+                if (found) bindCover(slug)
             }
         }
     }
@@ -401,7 +399,7 @@ class ChapterListActivity : AppCompatActivity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
 
-    private fun bindCover(slug: String, title: String) {
+    private fun bindCover(slug: String) {
         findViewById<android.widget.FrameLayout>(R.id.coverWrap).clipToOutline = true
         val img = findViewById<ImageView>(R.id.coverImage)
         val letter = findViewById<TextView>(R.id.coverLetter)
@@ -409,18 +407,10 @@ class ChapterListActivity : AppCompatActivity() {
         img.setImageBitmap(bmp)
         img.isVisible = bmp != null
         letter.isVisible = bmp == null
-        letter.text = title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "·"
+        letter.text = intent.getStringExtra("title").orEmpty().trim().firstOrNull()?.uppercaseChar()?.toString() ?: "·"
     }
 
-    private fun renderNovelInfo(
-        card: LinearLayout,
-        panel: LinearLayout,
-        rec: NovelRec?,
-        slug: String,
-    ) {
-        panel.removeAllViews()
-        val author = rec?.author.orEmpty()
-        val alt = rec?.altNames.orEmpty()
+    private fun renderNovelInfo(rec: NovelRec?, slug: String) {
         val genres = rec?.genres.orEmpty()
         val source = rec?.source.orEmpty()
         /* Host we fetched from, not the publisher `source` chip. A folder
@@ -436,12 +426,6 @@ class ChapterListActivity : AppCompatActivity() {
                 else -> ""
             }
         }
-        val desc = rec?.description.orEmpty()
-        /* Always show the card when we have a slug — the user can rate
-           even before any site info has been scraped. */
-        card.visibility = View.VISIBLE
-        bindCover(slug, intent.getStringExtra("title").orEmpty())
-
         val editBtn = findViewById<ImageView>(R.id.editBookBtn)
         editBtn.isVisible = rec != null && ImportedBook.addedFromPhone(rec.url)
         editBtn.setOnClickListener {
@@ -455,10 +439,12 @@ class ChapterListActivity : AppCompatActivity() {
             text = line
             isVisible = line.isNotEmpty()
         }
-        showLine(R.id.heroAuthor, author)
+        showLine(R.id.heroAuthor, rec?.author.orEmpty())
         val genreLine = genres.split(',').map { it.trim() }.filter { it.isNotEmpty() }
             .joinToString(" · ")
         showLine(R.id.heroGenres, genreLine)
+        showLine(R.id.altNames, rec?.altNames.orEmpty())
+        showLine(R.id.novelDescription, rec?.description.orEmpty())
 
         val chips = findViewById<LinearLayout>(R.id.chipsRow)
         chips.removeAllViews()
@@ -492,33 +478,10 @@ class ChapterListActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.chipsScroll).isVisible = chips.childCount > 0
 
-        if (alt.isNotEmpty()) {
-            panel.addView(
-                TextView(this).apply {
-                    text = alt
-                    textSize = 12f
-                    setTextColor(getColor(R.color.muted))
-                    setPadding(0, dp(8), 0, 0)
-                    setLineSpacing(0f, 1.25f)
-                    maxLines = 2
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                },
-            )
-        }
-
         /* Ten full stars: the user's own rating, or the website's until
            they set one. Tap the current value of your own to clear it. */
         val siteRating = rec?.siteRating ?: -1.0
-        val starsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER
-            setPadding(0, dp(10), 0, dp(2))
-        }
-        val ratingNote = TextView(this).apply {
-            textSize = 12f
-            setTextColor(getColor(R.color.muted))
-            gravity = android.view.Gravity.CENTER
-        }
+        val starsRow = findViewById<LinearLayout>(R.id.starsRow)
         fun paintStars(own: Int) {
             val shown = NovelRating.effective(own, siteRating)
             starsRow.removeAllViews()
@@ -539,49 +502,27 @@ class ChapterListActivity : AppCompatActivity() {
             }
             val where = website.ifEmpty { "the website" }
             val score = "%.1f".format(siteRating)
-            ratingNote.text = when {
+            showLine(R.id.ratingNote, when {
                 siteRating <= 0 -> ""
                 own > 0 -> "Your rating. Readers on $where give it $score."
                 else -> "Readers on $where give it $score. Tap a star to rate it yourself."
-            }
-            ratingNote.isVisible = siteRating > 0
+            })
         }
         paintStars(NovelRating.get(prefs, slug))
-        panel.addView(starsRow)
-        panel.addView(ratingNote)
-
-        if (desc.isNotEmpty()) {
-            panel.addView(
-                TextView(this).apply {
-                    text = desc
-                    textSize = 14f
-                    setTextColor(getColor(R.color.fg))
-                    setLineSpacing(0f, 1.4f)
-                    setPadding(0, dp(8), 0, 0)
-                },
-            )
-        }
-        /* The picture grid is not drawn here: onResume, which follows every
-           onCreate, already does it. Drawing it here too ran two full passes
-           on every open, each decoding every thumbnail. */
     }
 
     private var sceneJob: kotlinx.coroutines.Job? = null
 
     /* Pictures under the synopsis, chapter number ascending. Rows come
        from the chapter image column — not a listing of scenes/. A tap
-       expands the picture; it does not open the chapter. The list
-       marks are already filled from that same column in load(). */
+       expands the picture; it does not open the chapter. Only while the
+       info is showing: every picture of the novel is read and decoded. */
     private fun bindSceneGrid() {
         val grid = findViewById<LinearLayout>(R.id.sceneGrid)
         val folder = this.folder
         val dirName = intent.getStringExtra("dir")
         val slug = intent.getStringExtra("slug")
-        if (folder.isNullOrEmpty() || dirName.isNullOrEmpty() || slug.isNullOrEmpty()) {
-            grid.removeAllViews()
-            grid.visibility = View.GONE
-            return
-        }
+        if (folder.isNullOrEmpty() || dirName.isNullOrEmpty() || slug.isNullOrEmpty()) return
         /* one pass at a time: an older one finishing last would put back
            the grid it read */
         sceneJob?.cancel()
@@ -597,21 +538,12 @@ class ChapterListActivity : AppCompatActivity() {
             }
             if (isFinishing || isDestroyed) return@launch
             grid.removeAllViews()
-            if (thumbs.isEmpty()) {
-                grid.visibility = View.GONE
-                return@launch
-            }
-            grid.visibility = View.VISIBLE
-            var row: LinearLayout? = null
+            grid.isVisible = thumbs.isNotEmpty()
+            lateinit var row: LinearLayout
             thumbs.forEachIndexed { i, (item, bmp) ->
                 if (i % cols == 0) {
-                    row = LinearLayout(this@ChapterListActivity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                        )
-                    }
+                    /* a last row that is not full keeps its pictures this size */
+                    row = LinearLayout(this@ChapterListActivity).apply { weightSum = cols.toFloat() }
                     grid.addView(row)
                 }
                 val cell = LinearLayout(this@ChapterListActivity).apply {
@@ -653,17 +585,7 @@ class ChapterListActivity : AppCompatActivity() {
                         setPadding(0, dp(4), 0, 0)
                     },
                 )
-                row?.addView(cell)
-            }
-            val leftover = thumbs.size % cols
-            if (leftover != 0) {
-                repeat(cols - leftover) {
-                    row?.addView(
-                        View(this@ChapterListActivity).apply {
-                            layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
-                        },
-                    )
-                }
+                row.addView(cell)
             }
         }
     }
@@ -680,11 +602,6 @@ class ChapterListActivity : AppCompatActivity() {
         if (!newIntent.getStringExtra("current").isNullOrEmpty()) {
             showInfo(false)
         }
-        if (newIntent.getBooleanExtra(EXTRA_SHOW_INFO, false) &&
-            !newIntent.getStringExtra("slug").isNullOrEmpty()
-        ) {
-            showInfo(true)
-        }
         if (changed) {
             /* a different novel: forget the old list rather than briefly
                showing it — and recreate so onCreate rewires the ⚙ button,
@@ -699,7 +616,7 @@ class ChapterListActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         load()
-        bindSceneGrid()
+        if (onInfoTab) bindSceneGrid()
         startLiveRefresh()
     }
 
@@ -809,7 +726,7 @@ class ChapterListActivity : AppCompatActivity() {
             val ordered = if (live.added.isEmpty()) kept.ordered
             else Folder.withSaved(
                 kept.ordered, live.added,
-                DownloadStore.of(this).getChapterOrder(folder, slug),
+                store.getChapterOrder(folder, slug),
             )
             val next = Chapters(
                 ordered, kept.source, kept.translated,
@@ -858,7 +775,7 @@ class ChapterListActivity : AppCompatActivity() {
                 liveChapters(liveTick, folder, slug)?.let { return@withContext it }
                 val before = slug?.let { LiveSaves.snapshot(folder, it, from = Int.MAX_VALUE) }
                 val order = slug?.let {
-                    try { DownloadStore.of(this@ChapterListActivity).getChapterOrder(folder, it) } catch (e: Exception) { null }
+                    try { store.getChapterOrder(folder, it) } catch (e: Exception) { null }
                 } ?: emptyMap()
                 /* the provider throws when the persisted grant is gone or a
                    cursor window overflows, and this coroutine has no handler:
