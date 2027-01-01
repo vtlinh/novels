@@ -57,4 +57,12 @@ class OldFormatsTest {
         assertFalse(OldFormats.mayRenameDocuments(listOf("documents"), ours + ("old.txt" to true)))
         assertFalse(OldFormats.mayRenameDocuments(listOf("documents"), emptyList()))
     }
+
+    @Test fun `a folder is the novel's when one of its saved chapters is inside`() {
+        val inside = listOf("primary:Novels/Than Y/Chapter 1.txt.gz", "primary:Novels/Than Y/Chapter 2.txt")
+        assertTrue(OldFormats.holdsAny(inside, listOf("primary:Novels/Than Y/Chapter 1.txt")))
+        assertTrue(OldFormats.holdsAny(inside, listOf("primary:Novels/Than Y/Chapter 2.txt")))
+        assertFalse(OldFormats.holdsAny(inside, listOf("primary:Novels/Another/Chapter 1.txt")))
+        assertFalse(OldFormats.holdsAny(inside, emptyList()))
+    }
 }

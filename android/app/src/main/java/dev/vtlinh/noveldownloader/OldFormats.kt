@@ -51,6 +51,14 @@ object OldFormats {
         }
     }
 
+    /* Whether a folder's documents include one a novel's chapters were saved
+       as. Compressing a chapter adds .gz to its document without the saved
+       location being told. */
+    fun holdsAny(inside: List<String>, saved: List<String>): Boolean {
+        val here = inside.mapTo(HashSet()) { it.removeSuffix(".gz") }
+        return saved.any { it.removeSuffix(".gz") in here }
+    }
+
     /* The first builds' "documents" folder can take today's name when there is
        no folder by that name yet and it holds only documents. One with anything
        else in it may be the user's own. */
@@ -104,9 +112,8 @@ object OldFormats {
         var recorded = 0
         for ((slug, name) in unclaimed) {
             val inside = Saf.childrenOrNull(cr, treeUri, byName.getValue(name), includeSize = false) ?: continue
-            val files = inside.mapTo(HashSet()) { it.docId }
-            val mine = store.get(folder, slug).values.any { it.isNotEmpty() && docId(it) in files }
-            if (mine && store.recordFoundDir(folder, slug, name)) recorded++
+            val saved = store.get(folder, slug).values.filter { it.isNotEmpty() }.mapNotNull(::docId)
+            if (holdsAny(inside.map { it.docId }, saved) && store.recordFoundDir(folder, slug, name)) recorded++
         }
         return listOf("documents" to if (renamed) 1 else 0, "folderNames" to recorded, "folderNamesLeft" to unknown.size - recorded)
     }

@@ -381,10 +381,12 @@ class DownloadStore private constructor(context: Context) :
     /* For OldFormats: record the folder a novel was found in. False when a
        download has recorded one since, or another novel has claimed it. */
     fun recordFoundDir(folder: String, slug: String, name: String): Boolean = writableDatabase.transaction {
-        claimFolderNameIfFree(folder, name, slug)
-        val free = dirNameFor(folder, slug) == null &&
-            Ownership.normKey(slugOwningName(folder, name).orEmpty()) == Ownership.normKey(slug)
-        if (free) setDirName(folder, slug, name)
+        val owner = slugOwningName(folder, name) ?: slug
+        val free = dirNameFor(folder, slug) == null && Ownership.normKey(owner) == Ownership.normKey(slug)
+        if (free) {
+            claimFolderNameIfFree(folder, name, slug)
+            setDirName(folder, slug, name)
+        }
         free
     }
 

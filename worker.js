@@ -181,7 +181,7 @@ async function releaseAsset(env, name) {
     `https://api.github.com/repos/${RELEASE_REPO}/releases/assets/${asset.id}`,
     hop => hop === 0 ? { ...api, Accept: "application/octet-stream" } : { "User-Agent": "novels-worker" },
     GH_HOSTS,
-    "off GitHub",
+    "",   // its message names the address, so it is not used below
   );
   /* This route is public and the address may be signed, so it is not named. */
   if (refused) {
