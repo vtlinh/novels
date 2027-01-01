@@ -36,8 +36,6 @@ object Folder {
 
     private val RE = ChapterName.RE
 
-    private fun number(name: String) = RE.find(name)?.groupValues?.get(1)?.toIntOrNull()
-
     /* A file the provider reports as zero bytes. Only a KNOWN zero — an
        unreported size is -1, and treating that as empty would empty the
        library on any provider that doesn't count. */
@@ -93,7 +91,7 @@ object Folder {
            every chapter takes that path, which leaves a plain numeric sort. */
         val ordinalByNumber = java.util.TreeMap<Int, Int>()
         for ((fn, ord) in siteOrder) {
-            val n = number(fn) ?: continue
+            val n = ChapterName.number(fn) ?: continue
             val prev = ordinalByNumber[n]
             if (prev == null || ord < prev) ordinalByNumber[n] = ord
         }
@@ -106,7 +104,7 @@ object Folder {
             rank[name] = if (listed != null) {
                 Pair(listed, 0)
             } else {
-                val n = number(name)
+                val n = ChapterName.number(name)
                 if (n == null) Pair(Int.MAX_VALUE, Int.MAX_VALUE)
                 else Pair(ordinalByNumber.floorEntry(n)?.value ?: -1, n)
             }
@@ -115,7 +113,7 @@ object Folder {
             compareBy(
                 { rank.getValue(it).first },
                 { rank.getValue(it).second },
-                { number(it) ?: Int.MAX_VALUE },
+                { ChapterName.number(it) ?: Int.MAX_VALUE },
                 { it },
             ),
         )
