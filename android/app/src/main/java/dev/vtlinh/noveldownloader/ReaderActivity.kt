@@ -1724,12 +1724,8 @@ class ReaderActivity : AppCompatActivity() {
         /* an engine that cannot be asked is not speaking */
         val busy = try { tts?.isSpeaking == true } catch (e: Exception) { false }
         when {
-            revivingEngine -> if (android.os.SystemClock.elapsedRealtime() > reviveBy) {
-                dropEngine()   // still connecting, it would keep the next play from binding
-                pauseTts()
-            } else {
-                watchEngine()
-            }
+            revivingEngine ->
+                if (android.os.SystemClock.elapsedRealtime() > reviveBy) pauseTts() else watchEngine()
             /* between sentences while the next chapters load, it is idle rightly */
             loading || relisting || resyncing -> watchEngine()
             /* whatever was loading has finished, and was not what speech waits for */
@@ -1884,6 +1880,9 @@ class ReaderActivity : AppCompatActivity() {
         /* a play still waiting for the engine must not start speaking later */
         pendingPlayUntil = 0L
         awaitingSilence = false
+        /* An engine given up on may never answer, and while it is waited for
+           no play could bind another. */
+        if (revivingEngine) dropEngine()
         revivingEngine = false
         ttsHandler.removeCallbacks(engineLook)
         /* stop() discards the utterance, and the discarded one still reports:
