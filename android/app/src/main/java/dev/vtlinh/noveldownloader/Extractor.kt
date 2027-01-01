@@ -3,6 +3,7 @@ package dev.vtlinh.noveldownloader
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.TextNode
+import org.jsoup.parser.Parser
 import java.text.Normalizer
 
 /* Port of the web app's chapter extraction, including the fixes learned
@@ -56,6 +57,7 @@ object Extractor {
        start of the line, so a paragraph that merely mentions the words is
        untouched. */
     private val KEYWORD_LINE_RE = Regex("^(từ khóa tìm kiếm|tu khoa tim kiem)\\s*:", RegexOption.IGNORE_CASE)
+    private const val CHAPTER_WORD = "(?:Ch[ưu]ơ?ng|Chapter)"
     /* The fractional part is consumed but not captured. Without it "(\d+)"
        stopped at the decimal point and the separator is optional, so the rest
        of the number fell into the TITLE: "Chapter 1.5: Side Story" parsed as
@@ -63,17 +65,12 @@ object Extractor {
        "Chapter 1: .5: Side Story" — with the real one already stripped from
        the body, so the original was gone rather than merely duplicated. */
     private val HEADING_RE =
-        Regex("(?:Ch[ưu]ơ?ng|Chapter)\\s*(\\d+)(?:\\.\\d+)?\\s*[:\\-–]?\\s*(.*)", RegexOption.IGNORE_CASE)
-    private val HEADING_ONLY_RE = Regex("^(?:Ch[ưu]ơ?ng|Chapter)\\s*\\d+$", RegexOption.IGNORE_CASE)
-    private val HEADING_START_RE = Regex("^(?:Ch[ưu]ơ?ng|Chapter)\\s*\\d+", RegexOption.IGNORE_CASE)
+        Regex("$CHAPTER_WORD\\s*(\\d+)(?:\\.\\d+)?\\s*[:\\-–]?\\s*(.*)", RegexOption.IGNORE_CASE)
+    private val HEADING_ONLY_RE = Regex("^$CHAPTER_WORD\\s*\\d+$", RegexOption.IGNORE_CASE)
+    private val HEADING_START_RE = Regex("^$CHAPTER_WORD\\s*\\d+", RegexOption.IGNORE_CASE)
     private val BARE_NUMERAL_RE = Regex("^(?:\\d+|[IVXLCDM]+)[.:]?$")
-    /* "Chapter XX": the heading parser reads only digits, so a roman-numbered
-       link comes back whole. Canonical numerals only, so "Chapter Mild" is
-       still a title. */
-    private val NUMBER_ONLY_RE = Regex(
-        "^(?:Ch[ưu]ơ?ng|Chapter|Ch\\.)\\s*(?:\\d+|M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))[.:]?$",
-        RegexOption.IGNORE_CASE,
-    )
+    private val WORD_AND_NUMBER_RE =
+        Regex("^(?:$CHAPTER_WORD|Ch\\.)\\s*(\\d+|[ivxlcdm]*)[.:]?$", RegexOption.IGNORE_CASE)
     /* a page can separate two headings with spaces rather than a break */
     private val SPACE_RUN_RE = Regex("\\s{2,}")
     private val NEWLINE_RUN_RE = Regex("\n{2,}")
@@ -92,6 +89,15 @@ object Extractor {
         var title = m.groupValues[2].trim()
         if (HEADING_ONLY_RE.matches(title)) title = ""
         return Pair(m.groupValues[1].toIntOrNull(), title)
+    }
+
+    /* "XXIV", or "Chapter XX": the heading parser reads only digits, so a
+       roman-numbered link comes back whole. Canonical numerals only after the
+       word, so "Chapter Mild" is still a title. */
+    private fun isOnlyNumber(title: String): Boolean {
+        if (BARE_NUMERAL_RE.matches(title)) return true
+        val number = WORD_AND_NUMBER_RE.find(title)?.groupValues?.get(1) ?: return false
+        return number.isEmpty() || SiteHelp.number(number) != null
     }
 
     /* Are two heading lines the SAME CHAPTER's heading?
@@ -141,29 +147,14 @@ object Extractor {
        Jsoup's one decode because the site double-encoded them ("&amp;gt;"
        decodes to "&gt;" and was saved literally as "-&gt;"), plus
        non-breaking spaces, zero-width characters, and Unicode line
-       separators. Decoding repeats until stable (max 3 rounds). */
-    /* the common named entities, decoded by hand so the fix never depends on
-       parser behavior; "&amp;" last so "&amp;gt;" needs the next round */
-    private fun decodeCommon(s: String): String = s
-        .replace("&nbsp;", " ").replace("&quot;", "\"")
-        .replace("&#39;", "'").replace("&#039;", "'").replace("&apos;", "'")
-        .replace("&lt;", "<").replace("&gt;", ">")
-        .replace("&ldquo;", "\u201C").replace("&rdquo;", "\u201D")
-        .replace("&lsquo;", "\u2018").replace("&rsquo;", "\u2019")
-        .replace("&hellip;", "\u2026").replace("&mdash;", "\u2014").replace("&ndash;", "\u2013")
-        .replace("&amp;", "&")
-
+       separators. Each round takes off one more layer of encoding. */
     fun cleanEncoding(s: String): String {
         var t = s
-        var i = 0
-        while (i++ < 4 && ENTITY_RE.containsMatchIn(t)) {
-            var u = decodeCommon(t)
-            /* anything the manual table misses (numeric refs, rarer names) */
-            if (ENTITY_RE.containsMatchIn(u)) {
-                u = try { org.jsoup.parser.Parser.unescapeEntities(u, false) } catch (e: Exception) { u }
-            }
-            if (u == t) break
-            t = u
+        var rounds = 0
+        while (rounds++ < 4 && ENTITY_RE.containsMatchIn(t)) {
+            val decoded = Parser.unescapeEntities(t, false)
+            if (decoded == t) break   // "&foo;" is no entity
+            t = decoded
         }
         return t.replace('\u00A0', ' ')
             .replace(ZERO_WIDTH_RE, "")
@@ -196,7 +187,10 @@ object Extractor {
             p.prependChild(TextNode("\n"))
             p.appendChild(TextNode("\n"))
         }
-        val text = div.wholeText().split("\n")
+        /* Cleaned before any line is judged: a heading or an advert with a
+           non-breaking space or a zero-width character in it matches none of
+           the patterns here, and was saved as part of the chapter. */
+        val text = cleanEncoding(div.wholeText()).split("\n")
             /* Squeeze the gap the cut leaves, and ONLY on a line the cut
                touched. Collapsing every run of spaces here instead destroys
                the one marker the heading strip below has to work with: a page
@@ -222,15 +216,15 @@ object Extractor {
     fun parseChapter(doc: Document, linkText: String, num: Int, site: Site): String {
         val headingWord = site.headingWord
         val headEl = site.chapterHeading(doc)
-        val head = parseHeading(headEl?.text()?.trim() ?: linkText)
+        val link = cleanEncoding(linkText)
+        val head = parseHeading(headEl?.let { cleanEncoding(it.text()).trim() } ?: link)
         /* The link's text stands in for a title the page does not print —
            but a bare numeral is not a title. standardebooks lists a chapter
            whose page prints only "XXIV" as "XXIV", and a third of that
            site's chapters were saved as "Chapter 24: XXIV", and a quarter of
            americanliterature's entries ("Chapter XX") as "Chapter 20: Chapter XX". */
         var title = SiteStamps.strip(head.second).ifEmpty {
-            parseHeading(linkText).second
-                .takeUnless { BARE_NUMERAL_RE.matches(it) || NUMBER_ONLY_RE.matches(it) }.orEmpty()
+            parseHeading(link).second.takeUnless(::isOnlyNumber).orEmpty()
         }
         val extracted = extractContent(doc, site)
         var content = extracted.first
@@ -285,7 +279,7 @@ object Extractor {
             )
         }
         val heading = if (title.isNotEmpty()) "$headingWord $num: $title" else "$headingWord $num"
-        return singleNewlines(cleanEncoding((listOf(heading) + stampsAbove + content).joinToString("\n")))
+        return singleNewlines((listOf(heading) + stampsAbove + content).joinToString("\n"))
     }
 
     /* diacritic-insensitive key for name comparison */
