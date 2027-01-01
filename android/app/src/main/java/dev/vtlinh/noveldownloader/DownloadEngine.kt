@@ -680,24 +680,21 @@ class DownloadEngine(
            goes with its source — right for a chapter the site has dropped. */
         fun remove(x: OnDisk, keeper: String? = null): Boolean {
             if (keeper != null && !handOver(x, keeper)) return false
+            /* by BASE name: the source and its translation compress
+               independently, so "Chapter 900.txt.gz" beside a loose
+               "translated/Chapter 900.txt" matched nothing here and left the
+               translation orphaned — a file the reader hides, the sweeps
+               ignore, and the next chapter to take that name inherits.
+
+               Anything handOver moved is already gone from this name, so
+               this only reaches what it left behind. Listed before the
+               chapter goes: a folder that fails to list stops this here, with
+               the two still together. */
+            val leftBehind = translatedId?.let { Saf.children(cr, treeUri, it) }.orEmpty()
+                .filter { !it.isDir && it.name.removeSuffix(".gz") == x.base }
             if (!delete(x.docId)) return false
             if (keeper != null) replacedBy[x.base] = keeper
-            translatedId?.let { tid ->
-                for (t in Saf.children(cr, treeUri, tid)) {
-                    /* by BASE name: the source and its translation compress
-                       independently, so "Chapter 900.txt.gz" beside a loose
-                       "translated/Chapter 900.txt" matched nothing here and
-                       left the translation orphaned — a file the reader hides,
-                       the sweeps ignore, and the next chapter to take that
-                       name inherits.
-
-                       Anything handOver moved is already gone from this name,
-                       so this only reaches what it left behind. */
-                    if (!t.isDir && t.name.removeSuffix(".gz") == x.base) {
-                        delete(t.docId)
-                    }
-                }
-            }
+            for (t in leftBehind) delete(t.docId)
             store.removeChapter(folderKey, slug, x.base)
             return true
         }
@@ -1154,13 +1151,18 @@ class DownloadEngine(
         val busy = try {
             DownloadService.isBusy(Ownership.normKey(slug))
         } catch (e: Exception) { false }
-        if (dir != null && !busy) {
+        /* A folder that fails to list leaves the files for the next check. It
+           says nothing about the site, which has answered: thrown on, it sent
+           the caller to the novel's other host. */
+        if (dir != null && !busy) try {
             renameToListingOrder(treeUri, dir, store, folderKey, slug, siteOrdered)
             dedupeExtras(
                 treeUri, dir, store, folderKey, slug,
                 siteOrdered.map { it.filename }.toSet(),
                 siteOrdered.map { it.url }.toSet(),
             )
+        } catch (e: Exception) {
+            log("! $slug: could not tidy its files — ${e.message}")
         }
         /* Only from a listing read in full, which everything above has just
            established: a resume point taken from a partial read would name a
