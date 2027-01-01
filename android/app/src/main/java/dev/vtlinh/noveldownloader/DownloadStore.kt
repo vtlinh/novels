@@ -378,18 +378,6 @@ class DownloadStore private constructor(context: Context) :
         return out
     }
 
-    /* For OldFormats: record the folder a novel was found in. False when a
-       download has recorded one since, or another novel has claimed it. */
-    fun recordFoundDir(folder: String, slug: String, name: String): Boolean = writableDatabase.transaction {
-        val owner = slugOwningName(folder, name) ?: slug
-        val free = dirNameFor(folder, slug) == null && Ownership.sameSlug(owner, slug)
-        if (free) {
-            claimFolderNameIfFree(folder, name, slug)
-            setDirName(folder, slug, name)
-        }
-        free
-    }
-
     /* For OldFormats: how many rows still lack what older builds did not
        record. Books that came from a file are left out, since no site page
        stands behind their chapters. */

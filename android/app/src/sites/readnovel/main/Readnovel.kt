@@ -64,7 +64,7 @@ object Readnovel : Site {
        Reading the leading number would have disagreed with the printed one on
        26 of the 27 captured chapters that print a number — and that number is
        written into the saved file's heading and is the only input to the
-       legacy rename guess. So: step over the positional prefix, then take the
+       match by heading (Renumber.byHeading). So: step over the positional prefix, then take the
        "chapter-N" from the remainder, and answer null when there is none.
        Three of the 30 captured chapters are named with no number anywhere,
        which is a fine answer — the caller falls back to the chapter's

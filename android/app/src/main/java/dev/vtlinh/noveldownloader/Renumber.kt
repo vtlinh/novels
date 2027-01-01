@@ -538,7 +538,7 @@ object Renumber {
        every file's neighbour. So the heading has to say it: by its title, with
        the same number, or 0, which is how an unnumbered chapter used to be
        written. Chapters that share a title are taken in order, and only when
-       as many files hold it as the list has. A heading without a title needs
+       as many files hold it as the list has, each with its number. A heading without a title needs
        a number that one chapter alone has. What is left counts only for the
        file already standing in that chapter's place. */
     fun byHeading(listed: List<Listed>, firstLines: Map<String, String>): Map<String, String> {
@@ -562,7 +562,7 @@ object Renumber {
             }
             if (files.size != chapters.size || (files.size > 1 && files.any { it.place == null })) continue
             val pairs = chapters.zip(files.sortedBy { it.place })
-            if (pairs.all { (ch, f) -> f.num == ch.num || f.num == 0 }) {
+            if (pairs.all { (ch, f) -> f.num == ch.num || (f.num == 0 && files.size == 1) }) {
                 for ((ch, f) in pairs) out[ch.url] = f.name
             }
         }

@@ -158,6 +158,9 @@ class RenumberTest {
             mapOf("u2" to "Chapter 1.txt", "u5" to "Chapter 4.txt"),
             Renumber.byHeading(list, files - "Chapter 2.txt"),
         )
+        /* headings that say 0 do not tell which extra is which */
+        val unnumbered = files.mapValues { it.value.replace("1: Extra", "0: Extra") }
+        assertEquals(setOf("u2", "u5"), Renumber.byHeading(list, unnumbered).keys)
     }
 
     @Test

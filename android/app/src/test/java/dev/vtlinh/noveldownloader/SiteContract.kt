@@ -486,7 +486,7 @@ abstract class SiteContract {
            free to say so: freewebnovel.com files a chapter under its
            POSITION ("/chapter-24" on a page printing "Chapter 40"), and a
            reader there would be wrong on 7% of chapters, in the heading of
-           the saved file and in the only input to the legacy rename guess.
+           the saved file and in what tells a saved file's chapter.
            Answering null for every url is that site's correct answer — so
            accept it, but only when it is EVERY url, never a selective
            silence on the ones that would have disagreed. */

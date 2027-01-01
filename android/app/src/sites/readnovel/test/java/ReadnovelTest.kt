@@ -32,7 +32,7 @@ class ReadnovelTest : SiteContract() {
        PRINTS lives in the title slug after it. Reading the leading one
        disagreed with the printed number on 26 of the 27 captured chapters
        that print a number — and that number goes into the saved file's
-       heading and is the sole input to the legacy rename guess.
+       heading and is what tells a saved file's chapter.
 
        The contract already checks every captured chapter url against its
        measured heading number; this pins the rule itself, including the

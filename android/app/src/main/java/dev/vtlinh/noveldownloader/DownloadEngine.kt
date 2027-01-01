@@ -306,7 +306,8 @@ class DownloadEngine(
         /* files already in place whose page simply wasn't recorded yet */
         for ((name, url) in plan.linkNow) store.linkUrl(folderKey, slug, name, url)
         fun headingsTried() {
-            if (recognised != null) context.appPrefs.edit().putBoolean(NovelCheck.HEADINGS_TRIED + slug, true).apply()
+            /* only a novel still without its pages needs telling apart */
+            if (recognised != null && store.mostlyUnlinked(folderKey, slug)) context.appPrefs.edit().putBoolean(NovelCheck.HEADINGS_TRIED + slug, true).apply()
         }
         if (pending.isEmpty()) return headingsTried()
 
@@ -923,7 +924,8 @@ class DownloadEngine(
     }
 
     /* Files the index knows with no page on record, told apart by their
-       headings. Null, and nothing read, for a novel that has none.
+       headings. Nothing is read for a novel that has none. Null when it
+       could not be told, for the next pass to try again.
 
        A few are tried first: on a library whose headings say nothing this
        site's list agrees with, reading thousands more would say no more. */
@@ -936,7 +938,7 @@ class DownloadEngine(
     ): Map<String, String>? {
         val claimed = byUrl.values.toHashSet()
         val unknown = onRecord.filterTo(HashSet()) { it !in claimed && ChapterName.RE.matches(it) }
-        if (unknown.isEmpty() || inSiteOrder.all { it.url in byUrl }) return null
+        if (unknown.isEmpty() || inSiteOrder.all { it.url in byUrl }) return emptyMap()
         val cr = context.contentResolver
         val dirId = DocumentsContract.getDocumentId(dir.uri)
         /* a folder that will not list now is left for the next pass */

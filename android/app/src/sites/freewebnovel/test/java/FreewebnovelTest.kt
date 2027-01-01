@@ -31,7 +31,7 @@ class FreewebnovelTest : SiteContract() {
        number it prints: /novel/awakening/chapter-24 prints "Chapter 40", and
        a second captured novel is out by one. Reading it would be wrong on 7%
        of chapters — in the saved file's heading, and in the only input to the
-       legacy rename guess — so the url is declined outright and the chapter
+       match by heading (Renumber.byHeading) — so the url is declined outright and the chapter
        takes its number from its position in the listing instead.
 
        Pinned here because "returns null" is otherwise indistinguishable from
