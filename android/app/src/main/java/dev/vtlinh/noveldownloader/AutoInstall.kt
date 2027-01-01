@@ -105,10 +105,10 @@ object AutoInstall {
         else -> null
     }
 
-    val editorWatch = object : ActivityCallbacks() {
-        private fun isEditor(a: Activity) =
-            a is DocumentEditActivity || a is BookEditActivity || a is SpeechEditsActivity
+    fun isEditor(a: Activity) =
+        a is DocumentEditActivity || a is BookEditActivity || a is SpeechEditsActivity
 
+    val editorWatch = object : ActivityCallbacks() {
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
             if (isEditor(activity)) openEditors++
         }

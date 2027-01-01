@@ -33,6 +33,7 @@ class App : Application() {
         try { Updater.cleanupIfInstalled(applicationContext) } catch (e: Exception) {}
         registerActivityLifecycleCallbacks(AutoInstall.editorWatch)
         registerActivityLifecycleCallbacks(SystemBars.activityWatch)
+        registerActivityLifecycleCallbacks(FinishedNovel.activityWatch)
         /* and while the app works in the background, reading aloud or
            downloading for hours after it was last left */
         scope.launch(Dispatchers.IO) {

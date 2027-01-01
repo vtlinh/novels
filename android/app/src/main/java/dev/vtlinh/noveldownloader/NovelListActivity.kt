@@ -389,10 +389,7 @@ class NovelListActivity : AppCompatActivity() {
         return byNorm.values.filter { Ownership.normKey(it.slug) !in garbage }.map { rec ->
             Row(
                 rec,
-                Extractor.stripAuthor(
-                    store.getTitle(folder, rec.slug) ?: rec.title.ifEmpty { rec.slug },
-                    rec.author,
-                ),
+                LibraryRow.title(store, folder, rec),
                 /* One definition, in NovelCheck — the per-novel settings
                    screen has to arrive at the same number, and "how many
                    chapters are here" is what decides whether a check may
