@@ -38,7 +38,8 @@ object OldFormats {
         val prefs = context.appPrefs
         val folder = prefs.libraryFolder ?: return
         val version = Updater.currentVersionCode(context)
-        if (prefs.getLong(DONE_KEY, 0) == version || !Saf.hasGrant(context.contentResolver, folder)) return
+        if (prefs.getLong(DONE_KEY, 0) == version) return FolderListing.sendOnce(context)
+        if (!Saf.hasGrant(context.contentResolver, folder)) return
         UpdateLog.add(
             context,
             "Old formats: " + try {
@@ -54,11 +55,21 @@ object OldFormats {
        Nothing is said when there was nothing to match before it either, and a
        count that fails never costs the check. */
     suspend fun countingAfter(context: Context, store: DownloadStore, folder: String, check: suspend () -> Unit) {
+        counting(context, store, folder, check)
+        FolderListing.sendOnce(context)
+    }
+
+    private suspend fun counting(context: Context, store: DownloadStore, folder: String, check: suspend () -> Unit) {
         fun left() = try { store.withoutPage(folder) } catch (e: Exception) { null }
         val before = left()
         check()
-        if (before?.all { it.second == 0 } == true) return
-        UpdateLog.add(context, "After a check: " + (left()?.let(::inWords) ?: "failed"))
+        val after = left()
+        if (before != null && before == after && before.all { it.second == 0 }) return
+        UpdateLog.add(context, "After a check: " + (after?.let(::inWords) ?: "failed"))
+        if (before != after) {
+            context.appPrefs.edit().remove(DONE_KEY).apply()
+            countOncePerVersion(context)
+        }
         UpdateLog.send(context)
     }
 
@@ -70,6 +81,9 @@ object OldFormats {
         listOf("files" to files, "tried" to tried, "unread" to unread, "matched" to matched, "hasPage" to hasPage) +
             why.toList(),
     )
+
+    /* chapters without a page whose headings were never looked at */
+    fun logNotRead(context: Context, why: String, chapters: Int) = logMatching(context, listOf(why to chapters))
 
     fun logHeldBack(context: Context, files: Int) = logMatching(context, listOf("heldBack" to files))
 
@@ -93,18 +107,33 @@ object OldFormats {
         /* an imported book's files carry their chapter's title to this day */
         val bookDirs = store.novels(folder).filter { ImportedBook.fromFile(it.url) }
             .mapTo(HashSet()) { store.dirNameOrGuess(folder, it.slug, it.title) }
+        val novelDirs = store.novels(folder).filter { !ImportedBook.fromFile(it.url) }
+            .associateBy { store.dirNameOrGuess(folder, it.slug, it.title) }
         val source = ArrayList<Map<String, Int>>()
         var bookFiles = 0
         val english = ArrayList<Map<String, Int>>()
         var unread = 0   // or a folder that would not open reads as a zero
         var scenes = 0
-        var others = 0   // not a novel's folder on record, so not looked into
+        var others = 0   // not a novel's folder on record, so only its names are read
+        var othersWithChapters = 0
+        var otherChapters = 0
+        var orphans = 0   // chapters in a folder whose novel is no longer on record
+        val notIndexed = ArrayList<Int>()   // chapters in the folder that the index does not hold
         for (d in dirs) {
-            if (!CompressWalk.includeNovelDir(d.name, owned)) { others++; continue }
+            if (!CompressWalk.includeNovelDir(d.name, owned)) {
+                others++
+                val chapters = list(d.docId).orEmpty().count { !it.isDir && ChapterName.isStored(it.name) }
+                if (chapters > 0) { othersWithChapters++; otherChapters += chapters }
+                continue
+            }
             val kids = list(d.docId)
             if (kids == null) { unread++; continue }
             val files = kids.filter { !it.isDir }.map { it.name }
             if (d.name in bookDirs) bookFiles += files.count(ChapterName::isStored) else source.add(names(files))
+            val stored = files.filter(ChapterName::isStored).mapTo(HashSet()) { it.removeSuffix(".gz") }
+            val novel = novelDirs[d.name]
+            if (novel != null) notIndexed.add((stored - Renumber.locatedNames(store.get(folder, novel.slug))).size)
+            else if (d.name !in bookDirs) orphans += stored.size
             for (sub in kids.filter { it.isDir }) {
                 if (sub.name == Scenes.DIR) scenes++
                 if (sub.name != Translations.DIR) continue
@@ -115,11 +144,15 @@ object OldFormats {
         fun totals(of: List<Map<String, Int>>, prefix: String) =
             listOf("plain", "zero", "range", "parked", "titled").map { k -> prefix + k to of.sumOf { it[k] ?: 0 } }
 
-        return listOf("folders" to source.size, "unread" to unread, "others" to others) +
+        return listOf(
+            "folders" to source.size, "enFolders" to english.size, "unread" to unread, "others" to others,
+            "othersWithChapters" to othersWithChapters, "otherChapters" to otherChapters, "orphans" to orphans,
+            "notIndexed" to notIndexed.sum(), "notIndexedNovels" to notIndexed.count { it > 0 },
+        ) +
             totals(source, "") + totals(english, "en-") +
             listOf(
                 "bookFiles" to bookFiles,
                 "scenes" to scenes,
-            ) + store.oldFormatRows(folder)
+            ) + store.oldFormatRows(folder, Garbage.all(context.appPrefs))
     }
 }

@@ -420,7 +420,7 @@ class NovelSettingsPanel(
             val res = withContext(Dispatchers.IO) {
                 val engine = NovelCheck.engine(host)
                 try {
-                    NovelCheck.one(engine, store, folder, rec, title, local)
+                    NovelCheck.one(host, engine, store, folder, rec, title, local)
                 } catch (e: Exception) { null }
             }
             setBusy(false)

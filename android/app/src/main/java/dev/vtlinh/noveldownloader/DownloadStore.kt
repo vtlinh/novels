@@ -382,8 +382,11 @@ class DownloadStore private constructor(context: Context) :
     /* For OldFormats: how many rows still lack what older builds did not
        record. Books that came from a file are left out, since no site page
        stands behind their chapters. */
-    fun oldFormatRows(folder: String): List<Pair<String, Int>> {
+    fun oldFormatRows(folder: String, garbage: Set<String>): List<Pair<String, Int>> {
         val (books, novels) = novels(folder).partition { ImportedBook.fromFile(it.url) }
+        val noOrder = novels.filter { it.diskCount > 0 && chapterOrderCount(folder, it.slug) == 0 }
+        /* never checked, so never converted */
+        fun isGarbage(n: NovelRec) = Ownership.normKey(n.slug) in garbage
         return listOf(
             "novels" to novels.size,
             "books" to books.size,
@@ -395,7 +398,10 @@ class DownloadStore private constructor(context: Context) :
                     "(SELECT 1 FROM folder_owner o WHERE o.folder=n.folder AND o.name=n.dir_name)",
                 folder,
             ),
-            "noOrder" to novels.count { it.diskCount > 0 && chapterOrderCount(folder, it.slug) == 0 },
+            "noOrder" to noOrder.size,
+            "noOrderNoAnswer" to noOrder.count { it.total < 0 },
+            "noOrderGarbage" to noOrder.count(::isGarbage),
+            "noPageGarbage" to novels.count { isGarbage(it) && hasUnlinked(folder, it.slug) },
             "noStamp" to int(
                 "SELECT COUNT(DISTINCT slug) FROM chlist c WHERE folder=? AND NOT EXISTS " +
                     "(SELECT 1 FROM chlist s WHERE s.folder=c.folder AND s.slug=c.slug AND s.pos=$STAMP_POS)",
@@ -421,6 +427,8 @@ class DownloadStore private constructor(context: Context) :
         return listOf(
             "noPage" to each(blank).sum(),
             "noPageSaved" to onDisk.sum(),
+            /* left behind by a duplicate that was looked into, not by a picture */
+            "noPageHash" to each("$blank AND COALESCE(uri,'')='' AND COALESCE(hash,'')<>''").sum(),
             "noPageSavedNovels" to onDisk.count { it > 0 },
             "rangeNames" to each("filename GLOB 'Chapter [0-9]*-[0-9]*.txt'").sum(),
         )
@@ -1091,10 +1099,14 @@ class DownloadStore private constructor(context: Context) :
             "$NOVEL AND url IS NOT NULL AND url<>''", arrayOf(folder, slug),
         ) { it.getString(0) to it.getString(1) }
 
-    /* More than half of this novel's chapters have no page on record: a
-       library from before pages were recorded, or a folder copied in. */
-    fun mostlyUnlinked(folder: String, slug: String): Boolean =
-        int("SELECT COUNT(*) - 2*COUNT(NULLIF(url,'')) FROM chapters WHERE $NOVEL AND uri<>''", folder, slug) > 0
+    /* how many chapters the index knows a file for */
+    fun locatedCount(folder: String, slug: String): Int =
+        int("SELECT COUNT(*) FROM chapters WHERE $NOVEL AND uri<>''", folder, slug)
+
+    /* Some of this novel's files have no page on record: a library from before
+       pages were recorded, or a folder copied in. */
+    fun hasUnlinked(folder: String, slug: String): Boolean =
+        int("SELECT COUNT(*) FROM chapters WHERE $NOVEL AND uri<>'' AND COALESCE(url,'')=''", folder, slug) > 0
 
     /* a chapter's file moved to a new name (the listing shifted under it) */
     fun renameChapter(folder: String, slug: String, from: String, to: String, uri: String) {
@@ -1198,6 +1210,19 @@ class DownloadStore private constructor(context: Context) :
             for ((name, uri) in items) place(folder, slug, name, uri, url = "")
             dropChapterList(this, folder, slug)   // listing changed
             bumpChlistEpoch(folder, slug)   // same reason as setChapterOrder
+        }
+    }
+
+    /* Undo addAll for the files that still have no page: `new` had no row
+       before it, `hadRow` one without a file, which may hold a picture. */
+    fun forgetUnmatched(folder: String, slug: String, new: List<String>, hadRow: List<String>) {
+        writableDatabase.transaction {
+            for (name in new) delete("chapters", "$CHAPTER AND COALESCE(url,'')=''", arrayOf(folder, slug, name))
+            for (name in hadRow) {
+                execSQL("UPDATE chapters SET uri='' WHERE $CHAPTER AND COALESCE(url,'')=''", arrayOf(folder, slug, name))
+            }
+            dropChapterList(this, folder, slug)
+            bumpChlistEpoch(folder, slug)
         }
     }
 

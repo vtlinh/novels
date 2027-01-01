@@ -19,13 +19,17 @@ import java.util.zip.GZIPOutputStream
    A copy goes to the Worker the updates come from, where it is deleted after
    two weeks, so a failed update can be looked into without the phone. It
    holds these lines and a random id. All it says about the library is the
-   totals OldFormats counts, which Linh agreed to. */
+   totals OldFormats counts, and once the names FolderListing reads, which
+   Linh agreed to. */
 object UpdateLog {
 
     private const val FILE = "update-log.txt"
     private const val SENT_KEY = "updateLogSent"
     private const val DEVICE_KEY = "updateLogDevice"
     internal const val MAX_LINES = 200
+
+    /* the most the Worker takes, gzipped */
+    internal const val MAX_SENT = 16 * 1024
 
     private fun file(context: Context) = File(context.filesDir, FILE)
 
@@ -49,17 +53,23 @@ object UpdateLog {
             val prefs = context.appPrefs
             val (lines, stamp) = snapshot(context)
             if (lines.isEmpty() || prefs.getLong(SENT_KEY, 0L) == stamp) return
-            val request = Request.Builder()
-                .url("${Updater.BASE}/update-log")
-                .header("x-device", deviceId(context))
-                .post(gzip(lines).toRequestBody())
-                .build()
-            Updater.client.newBuilder().callTimeout(8, TimeUnit.SECONDS).build()
-                .newCall(request).execute().use { r ->
-                    if (r.isSuccessful) prefs.edit().putLong(SENT_KEY, stamp).apply()
-                }
+            if (post(deviceId(context), lines)) prefs.edit().putLong(SENT_KEY, stamp).apply()
         } catch (e: Exception) {}
     }
+
+    private fun post(id: String, text: String): Boolean {
+        val request = Request.Builder()
+            .url("${Updater.BASE}/update-log")
+            .header("x-device", id)
+            .post(gzip(text).toRequestBody())
+            .build()
+        return Updater.client.newBuilder().callTimeout(8, TimeUnit.SECONDS).build()
+            .newCall(request).execute().use { it.isSuccessful }
+    }
+
+    /* For FolderListing. Under this phone's id backwards, or it would take
+       the place of the log. */
+    internal fun postListing(context: Context, text: String): Boolean = post(deviceId(context).reversed(), text)
 
     /* the lines and the file time that names this version of them */
     @Synchronized
