@@ -50,14 +50,12 @@ object NovelCheck {
     }
 
     /* What a check found. `missing` is how many listed chapters are not here —
-       what an auto-download would fetch — and `resumed` says the listing was
-       read from where it ended rather than from page 1. */
+       what an auto-download would fetch. */
     class Result(
         val url: String,
         val total: Int,
         val complete: Boolean,
         val missing: Int,
-        val resumed: Boolean,
     )
 
     /* The hosts to try for a novel whose recorded URL doesn't answer. These
@@ -133,7 +131,7 @@ object NovelCheck {
                this site's listing, or the join disagreed. Fall through and
                read the whole thing, which is what the resumed read exists to
                avoid but is always the correct answer. */
-            if (res != null) return save(store, folder, rec, display, rec.url, res, local, true)
+            if (res != null) return save(store, folder, rec, display, rec.url, res, local)
         }
         for (u in candidates(rec.url, rec.slug)) {
             val res = try {
@@ -149,7 +147,7 @@ object NovelCheck {
                    refusal exists to prevent happens anyway. */
                 return null
             } catch (e: Exception) { null } ?: continue
-            return save(store, folder, rec, display, u, res, local, false)
+            return save(store, folder, rec, display, u, res, local)
         }
         return null
     }
@@ -165,7 +163,6 @@ object NovelCheck {
         url: String,
         res: DownloadEngine.SiteStatus,
         local: Int,
-        resumed: Boolean,
     ): Result {
         val complete = res.completed && local >= res.total
         try {
@@ -182,7 +179,7 @@ object NovelCheck {
         } catch (e: Exception) {
             DownloadService.appendLog("Could not save the check for $display — ${e.message}")
         }
-        return Result(url, res.total, complete, maxOf(0, res.total - local), resumed)
+        return Result(url, res.total, complete, maxOf(0, res.total - local))
     }
 
     /* One novel the Library (or auto-check) wants visited. `display` is the
@@ -193,18 +190,24 @@ object NovelCheck {
         val local: Int,
     )
 
-    /* What a sweep finished with — how many novels were asked, which URLs
-       should be fetched (auto-download), and how many of those starts the
-       service actually accepted. */
+    /* What a sweep finished with — how many novels were asked, how many of
+       them no site answered for, which URLs should be fetched
+       (auto-download), and how many of those starts the service actually
+       accepted. */
     class SweepResult(
         val asked: Int,
+        val unanswered: Int,
         val fetchUrls: List<String>,
         val started: Int,
     ) {
+        /* The phone was offline, or as good as: nothing was learnt. */
+        val reachedNothing get() = asked > 0 && unanswered == asked
+
         /* What came of the downloads, to follow the sentence that says the
            check is over. From the background a service start is refused, and
            saying so beats reporting downloads that never began. */
         fun downloads(): String = when {
+            reachedNothing -> " No site gave its chapter list — check the connection and try again."
             fetchUrls.isEmpty() -> ""
             started == fetchUrls.size -> " Downloading $started with missing chapters."
             else -> " $started of ${fetchUrls.size} downloads started" +
@@ -257,11 +260,12 @@ object NovelCheck {
         targets: List<Target>,
         onProgress: suspend (done: Int, total: Int) -> Unit = { _, _ -> },
     ): SweepResult {
-        if (targets.isEmpty()) return SweepResult(0, emptyList(), 0)
+        if (targets.isEmpty()) return SweepResult(0, 0, emptyList(), 0)
         val all = StatusAutoCheck.downloadAll(context)
         val ordered = targets.sortedByDescending { (all || it.rec.autoDownload) && it.rec.total > it.local }
         val done = AtomicInteger(0)
         val started = AtomicInteger(0)
+        val unanswered = AtomicInteger(0)
         val fetch = java.util.Collections.synchronizedList(ArrayList<String>())
         withContext(Dispatchers.IO) {
             coroutineScope {
@@ -275,8 +279,9 @@ object NovelCheck {
                                files renamed and deduped out from under the
                                write. Ask again when this novel's turn
                                actually comes. */
-                            val res = if (DownloadService.isBusy(Ownership.normKey(row.rec.slug))) null
-                            else one(engine, store, folder, row.rec, row.display, row.local)
+                            val busy = DownloadService.isBusy(Ownership.normKey(row.rec.slug))
+                            val res = if (busy) null else one(engine, store, folder, row.rec, row.display, row.local)
+                            if (res == null && !busy) unanswered.incrementAndGet()
                             if (res != null && res.missing > 0) {
                                 if (wantsDownload(context, store, folder, row)) {
                                     fetch.add(res.url)
@@ -303,7 +308,7 @@ object NovelCheck {
                 }
             }
         }
-        return SweepResult(targets.size, fetch.toList(), started.get())
+        return SweepResult(targets.size, unanswered.get(), fetch.toList(), started.get())
     }
 
     /* The settings as they are NOW, not as they were when the sweep

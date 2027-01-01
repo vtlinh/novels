@@ -1,6 +1,8 @@
 package dev.vtlinh.noveldownloader
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /* Which addresses a status check may try for a novel. Recording one that
@@ -56,5 +58,25 @@ class NovelCheckTest {
             ),
             NovelCheck.candidates("", "tien-nghich"),
         )
+    }
+
+    /* Opened in airplane mode, the app used to put off its next check by the
+       whole interval, and the manual one reported the library as checked. */
+    @Test
+    fun `a check that reached no site is due again in an hour, not in days`() {
+        val hour = 60L * 60 * 1000
+        val now = 1_000 * 24 * hour
+        assertTrue(NovelCheck.SweepResult(5, 5, emptyList(), 0).reachedNothing)
+        assertFalse(NovelCheck.SweepResult(5, 4, emptyList(), 0).reachedNothing)
+        assertFalse(NovelCheck.SweepResult(0, 0, emptyList(), 0).reachedNothing)
+        for (days in 1..7) {
+            val stamp = StatusAutoCheck.retryStamp(now, days)
+            assertFalse(StatusAutoCheck.due(now + hour - 1, stamp, days))
+            assertTrue(StatusAutoCheck.due(now + hour, stamp, days))
+            assertFalse(StatusAutoCheck.due(now + hour, now, days))
+            assertTrue(StatusAutoCheck.due(now + days * 24 * hour, now, days))
+        }
+        assertFalse(StatusAutoCheck.due(now, 0, 0))
+        assertTrue(StatusAutoCheck.due(now, 0, 1))
     }
 }

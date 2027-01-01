@@ -16,6 +16,7 @@ object StatusAutoCheck {
     private const val DOWNLOAD_ALL_KEY = "autoDownloadAll"
     private const val LAST_KEY = "lastStatusAutoCheck"
     private const val DAY_MS = 24L * 60 * 60 * 1000
+    private const val RETRY_MS = 60L * 60 * 1000
 
     private val running = AtomicBoolean(false)
 
@@ -45,17 +46,18 @@ object StatusAutoCheck {
         context.appPrefs.edit().putLong(LAST_KEY, System.currentTimeMillis()).apply()
     }
 
+    internal fun due(now: Long, last: Long, days: Int): Boolean =
+        days > 0 && (last <= 0L || now - last >= days * DAY_MS)
+
     /* Runs whenever the app is brought to the foreground. Skips when the
        setting is Never, when the last auto sweep was too recent, when no
        download folder is set, or when a sweep is already in flight. */
     fun autoCheck(context: Context, scope: kotlinx.coroutines.CoroutineScope) {
         val days = days(context)
-        if (days <= 0) return
         val prefs = context.appPrefs
         val folder = prefs.libraryFolder ?: return
         val now = System.currentTimeMillis()
-        val last = prefs.getLong(LAST_KEY, 0L)
-        if (last > 0L && now - last < days * DAY_MS) return
+        if (!due(now, prefs.getLong(LAST_KEY, 0L), days)) return
         if (!running.compareAndSet(false, true)) return
         /* Stamp at the start so a long sweep (or a crash mid-way) doesn't
            restart on every foreground until it finishes — same idea as
@@ -64,14 +66,22 @@ object StatusAutoCheck {
         val app = context.applicationContext
         scope.launch {
             try {
-                runSweep(app, folder)
+                if (runSweep(app, folder)) {
+                    prefs.edit().putLong(LAST_KEY, retryStamp(System.currentTimeMillis(), days)).apply()
+                }
             } finally {
                 running.set(false)
             }
         }
     }
 
-    private suspend fun runSweep(context: Context, folder: String) {
+    /* The time to record for a sweep that reached no site, so the next one
+       is due in an hour: opened once on a train, the app would otherwise wait
+       out its whole interval, up to a week, having checked nothing. */
+    internal fun retryStamp(now: Long, days: Int): Long = now - days * DAY_MS + RETRY_MS
+
+    /* true when no site could be reached at all */
+    private suspend fun runSweep(context: Context, folder: String): Boolean {
         val store = DownloadStore.of(context)
         val targets = withContext(Dispatchers.IO) {
             try {
@@ -83,7 +93,7 @@ object StatusAutoCheck {
                 emptyList()
             }
         }
-        if (targets.isEmpty()) return
+        if (targets.isEmpty()) return false
         DownloadService.appendLog(
             "Automatic status check — ${targets.size} novel(s).",
         )
@@ -91,6 +101,7 @@ object StatusAutoCheck {
         DownloadService.appendLog(
             "Automatic status check finished (${result.asked} novel(s))." + result.downloads(),
         )
+        return result.reachedNothing
     }
 
     /* The novels the Library's Check button would visit. Garbage-marked
