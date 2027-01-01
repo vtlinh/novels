@@ -50,12 +50,6 @@ class LibraryUnreadTest {
     }
 
     @Test
-    fun `a merged file counts as the chapter it starts at for halfway`() {
-        assertFalse(LibraryUnread.pastHalfway("Chapter 40-90.txt|3", 100, 100))
-        assertTrue(LibraryUnread.pastHalfway("Chapter 70-71 - The Storm.txt|3", 100, 100))
-    }
-
-    @Test
     fun `a compressed chapter and a title suffix still count`() {
         assertTrue(LibraryUnread.pastHalfway("Chapter 60.txt.gz|9", 100, 40))
         assertFalse(LibraryUnread.pastHalfway("Chapter 40 - The Storm.txt|1", 100, 100))
@@ -88,7 +82,6 @@ class LibraryUnreadTest {
     @Test
     fun `the dot stays off on the last chapter`() {
         assertFalse(show("Chapter 100.txt|2", site = 100, addedAt = 50, readAt = 10))
-        assertFalse(show("Chapter 99-100.txt|1", site = 100, addedAt = 50, readAt = 10))
         assertFalse(show("Chapter 100.txt|2", site = 100, addedAt = 0, downloadedAt = 50, readAt = 10))
     }
 

@@ -16,30 +16,30 @@ package dev.vtlinh.noveldownloader
    here and every caller reads it directly. */
 object ChapterName {
 
-    /* accepts "Chapter 70.txt", "Chapter 70-71.txt" AND legacy names with a
-       title suffix like "Chapter 70 - Hoan chinh van.txt". Deliberately does
+    /* accepts "Chapter 70.txt" and names with a title suffix, as an added
+       book's have: "Chapter 70 - Hoan chinh van.txt". Deliberately does
        NOT accept a ".part" name — a half-written file must stay invisible. */
-    val RE = Regex("Chapter (\\d+)(?:-(\\d+))?.*\\.txt")
+    val RE = Regex("Chapter (\\d+).*\\.txt")
 
     /* The name of the chapter at listing position `pos`, counted from 0: a
        chapter's position in the site's list is its number on disk. */
     fun at(pos: Int) = "Chapter ${pos + 1}.txt"
+
+    fun number(name: String): Int? = RE.find(name)?.groupValues?.get(1)?.toIntOrNull()
 
     fun isStored(name: String) = RE.matches(name.removeSuffix(".gz"))
 
     /* two filenames are the same chapter when their Chapter numbers
        agree (names may carry a title suffix). Number alone is too loose:
        the rename pass parks a dropped chapter as "Chapter 70 (unlisted).txt"
-       beside the listed "Chapter 70.txt", and merged files are
-       "Chapter 70-71.txt" — all three share a number while being different
-       text. The range and any unlisted mark have to agree too. */
+       beside the listed "Chapter 70.txt", and the two are different text. The
+       unlisted mark has to agree too. */
     fun same(a: String, b: String): Boolean {
         if (a == b) return true
         val ma = RE.find(a) ?: return false
         val mb = RE.find(b) ?: return false
         val na = ma.groupValues.getOrNull(1) ?: return false
         if (na != mb.groupValues.getOrNull(1)) return false
-        if (ma.groupValues.getOrNull(2) != mb.groupValues.getOrNull(2)) return false
         fun marked(s: String) = s.contains("(unlisted")
         return marked(a) == marked(b)
     }
@@ -616,22 +616,6 @@ object Renumber {
             if (could.singleOrNull() === ch) out[ch.url] = there.name
         }
         return out
-    }
-
-    /* For OldFormats: why byHeading left files out, as totals. */
-    fun whyUnmatched(listed: List<Listed>, firstLines: Map<String, String>, matched: Collection<String>): Map<String, Int> {
-        val titles = listed.groupBy { it.title }
-        val held = firstLines.values.groupingBy(::titleKey).eachCount()
-        return (firstLines - matched.toSet()).values.groupingBy { line ->
-            val title = titleKey(line)
-            val same = titles[title].orEmpty()
-            when {
-                title.isEmpty() -> "untitled"
-                same.isEmpty() -> "titleNotListed"
-                same.size != held[title] -> "titleShared"
-                else -> "numberDiffers"
-            }
-        }.eachCount()
     }
 
     private val TITLE_NUM = Regex("""^(?:end)?chapter(\d+)""")   // of a titleKey; "_End" before it marks a last chapter
