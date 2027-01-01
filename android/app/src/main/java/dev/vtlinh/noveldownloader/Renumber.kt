@@ -25,6 +25,8 @@ object ChapterName {
        chapter's position in the site's list is its number on disk. */
     fun at(pos: Int) = "Chapter ${pos + 1}.txt"
 
+    fun number(name: String): Int? = RE.find(name)?.groupValues?.get(1)?.toIntOrNull()
+
     fun isStored(name: String) = RE.matches(name.removeSuffix(".gz"))
 
     /* two filenames are the same chapter when their Chapter numbers

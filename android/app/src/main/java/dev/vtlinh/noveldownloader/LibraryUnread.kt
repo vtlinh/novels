@@ -55,8 +55,6 @@ object LibraryUnread {
 
     /* The number of the marked chapter. Null when nothing was read, or not a
        chapter. */
-    private fun chapter(ttsPos: String?): Int? {
-        val name = ReadingSpot.parse(ttsPos)?.first ?: return null
-        return ChapterName.RE.find(name)?.groupValues?.get(1)?.toIntOrNull()
-    }
+    private fun chapter(ttsPos: String?): Int? =
+        ReadingSpot.parse(ttsPos)?.first?.let(ChapterName::number)
 }

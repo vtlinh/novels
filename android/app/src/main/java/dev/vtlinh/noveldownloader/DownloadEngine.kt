@@ -989,7 +989,7 @@ class DownloadEngine(
                 Zips.firstLine(cr, treeUri, ref)?.let { firstLines[name] = it }
             }
             /* not one file could be opened: the folder, not the headings */
-            return firstLines.ifEmpty { null }?.let { Renumber.byHeading(listed, it, byUrl) }
+            return if (firstLines.isEmpty()) null else Renumber.byHeading(listed, firstLines, byUrl)
         }
         if (files.isEmpty()) return emptyMap()
         if (files.size > 2 * HEADING_SAMPLE) {
