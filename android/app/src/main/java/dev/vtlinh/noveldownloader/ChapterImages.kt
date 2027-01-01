@@ -1029,9 +1029,10 @@ object ChapterImages {
     private class Novel(val ctx: Context, val folder: String, val dirName: String, val slug: String) {
         private val treeUri = Uri.parse(folder)
         private val names by lazy {
-            /* No order, no list: chapterNames keeps the list it makes, and
-               one made without the site's order would stay, and choose the
-               wrong chapters to pay for. The next pass asks again. */
+            /* No list when reading the order fails: chapterNames keeps the
+               list it makes, and one that lost the site's order would stay,
+               and choose the wrong chapters to pay for. The next pass asks
+               again. A novel with no order on record is listed by number. */
             try {
                 val order = DownloadStore.of(ctx).getChapterOrder(folder, slug)
                 ChapterListActivity.chapterNames(ctx, treeUri, dirName, order, slug)

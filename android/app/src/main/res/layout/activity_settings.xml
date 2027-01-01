@@ -13,11 +13,8 @@
 
         <!-- header -->
         <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
-            android:orientation="horizontal"
-            android:gravity="center_vertical">
+            style="@style/SettingsRow"
+            android:layout_marginBottom="8dp">
 
             <TextView
                 android:id="@+id/backBtn"
@@ -44,11 +41,8 @@
 
             <!-- Download folder: {Folder} {edit icon} -->
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                style="@style/SettingsRow"
+                android:layout_marginTop="12dp">
 
                 <TextView
                     android:layout_width="wrap_content"
@@ -85,11 +79,8 @@
             </LinearLayout>
 
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                style="@style/SettingsRow"
+                android:layout_marginTop="12dp">
 
                 <TextView
                     android:layout_width="wrap_content"
@@ -115,11 +106,8 @@
             </LinearLayout>
 
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                style="@style/SettingsRow"
+                android:layout_marginTop="14dp">
 
                 <CheckBox
                     android:id="@+id/compressCheck"
@@ -142,11 +130,8 @@
                 android:text="Language" />
 
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                style="@style/SettingsRow"
+                android:layout_marginTop="8dp">
 
                 <CheckBox
                     android:id="@+id/englishOnlyCheck"
@@ -166,10 +151,7 @@
             style="@style/SettingsCard">
 
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                style="@style/SettingsRow">
 
                 <TextView
                     style="@style/SettingsCardTitle"
@@ -213,10 +195,7 @@
             style="@style/SettingsCard">
 
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                style="@style/SettingsRow">
 
                 <TextView
                     style="@style/SettingsCardTitle"
@@ -274,10 +253,7 @@
             style="@style/SettingsCard">
 
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                style="@style/SettingsRow">
 
                 <TextView
                     style="@style/SettingsCardTitle"
@@ -290,11 +266,8 @@
             </LinearLayout>
 
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                style="@style/SettingsRow"
+                android:layout_marginTop="8dp">
 
                 <CheckBox
                     android:id="@+id/autoImageCheck"
@@ -303,11 +276,8 @@
             </LinearLayout>
 
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                style="@style/SettingsRow"
+                android:layout_marginTop="4dp">
 
                 <CheckBox
                     android:id="@+id/autoImageReadingCheck"
@@ -316,18 +286,12 @@
             </LinearLayout>
 
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                style="@style/SettingsRow"
+                android:layout_marginTop="10dp">
 
                 <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Every"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg" />
+                    style="@style/SettingsLabel"
+                    android:text="Every" />
 
                 <EditText
                     android:id="@+id/autoImageEveryInput"
@@ -335,26 +299,17 @@
                     android:hint="20" />
 
                 <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="chapters"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg" />
+                    style="@style/SettingsLabel"
+                    android:text="chapters" />
             </LinearLayout>
 
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                style="@style/SettingsRow"
+                android:layout_marginTop="10dp">
 
                 <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Wait"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg" />
+                    style="@style/SettingsLabel"
+                    android:text="Wait" />
 
                 <EditText
                     android:id="@+id/autoImageGapInput"
@@ -362,26 +317,17 @@
                     android:hint="30" />
 
                 <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="minutes between pictures"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg" />
+                    style="@style/SettingsLabel"
+                    android:text="minutes between pictures" />
             </LinearLayout>
 
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                style="@style/SettingsRow"
+                android:layout_marginTop="10dp">
 
                 <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Starting from chapter"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg" />
+                    style="@style/SettingsLabel"
+                    android:text="Starting from chapter" />
 
                 <EditText
                     android:id="@+id/autoImageFromInput"
@@ -400,18 +346,12 @@
             </LinearLayout>
 
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                style="@style/SettingsRow"
+                android:layout_marginTop="10dp">
 
                 <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="At least"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg" />
+                    style="@style/SettingsLabel"
+                    android:text="At least" />
 
                 <EditText
                     android:id="@+id/autoImageMinStarsInput"
@@ -419,11 +359,8 @@
                     android:hint="7" />
 
                 <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="stars"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg" />
+                    style="@style/SettingsLabel"
+                    android:text="stars" />
             </LinearLayout>
         </LinearLayout>
 
@@ -436,18 +373,12 @@
                 android:text="Library" />
 
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                style="@style/SettingsRow"
+                android:layout_marginTop="12dp">
 
                 <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Automatic status check"
-                    android:textSize="14sp"
-                    android:textColor="@color/fg" />
+                    style="@style/SettingsLabel"
+                    android:text="Automatic status check" />
 
                 <ImageView
                     android:id="@+id/statusCheckHelp"
@@ -478,11 +409,8 @@
                 android:progressBackgroundTint="@color/input_stroke" />
 
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                style="@style/SettingsRow"
+                android:layout_marginTop="8dp">
 
                 <CheckBox
                     android:id="@+id/autoDownloadAllCheck"
@@ -505,11 +433,8 @@
                 android:text="Reading" />
 
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                style="@style/SettingsRow"
+                android:layout_marginTop="8dp">
 
                 <CheckBox
                     android:id="@+id/keepAwakeCheck"
@@ -523,11 +448,8 @@
             </LinearLayout>
 
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                style="@style/SettingsRow"
+                android:layout_marginTop="8dp">
 
                 <CheckBox
                     android:id="@+id/hideForeignCheck"

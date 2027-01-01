@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The full-page reading settings (SettingsPage), which fills in the two
+     pages and shows one of them. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@color/bg">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="16dp"
+        android:paddingBottom="8dp">
+
+        <TextView
+            android:id="@+id/pageBack"
+            style="@style/HeaderGlyph"
+            android:text="←" />
+
+        <TextView
+            style="@style/HeaderTitle"
+            android:text="Reading settings" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/pageTabs"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+
+        <LinearLayout
+            android:id="@+id/readingTab"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/readingTabLabel"
+                style="@style/PageTabLabel"
+                android:text="Reading" />
+
+            <View
+                android:id="@+id/readingTabLine"
+                android:layout_width="match_parent"
+                android:layout_height="3dp"
+                android:background="@color/accent" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/novelTab"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/novelTabLabel"
+                style="@style/PageTabLabel"
+                android:text="Novel" />
+
+            <View
+                android:id="@+id/novelTabLine"
+                android:layout_width="match_parent"
+                android:layout_height="3dp"
+                android:background="@color/accent" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <View
+        android:id="@+id/pageTabsEdge"
+        android:layout_width="match_parent"
+        android:layout_height="1px"
+        android:alpha="0.3"
+        android:background="@color/muted" />
+
+    <ScrollView
+        android:id="@+id/readingPage"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:id="@+id/readingContent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:paddingTop="14dp"
+            android:paddingBottom="24dp" />
+    </ScrollView>
+
+    <ScrollView
+        android:id="@+id/novelPage"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:id="@+id/novelContent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:paddingTop="14dp"
+            android:paddingBottom="24dp" />
+    </ScrollView>
+</LinearLayout>
