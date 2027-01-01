@@ -1,0 +1,187 @@
+package dev.vtlinh.noveldownloader
+
+import android.content.Context
+import android.content.res.Resources
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+/* Chapter pictures are kept no wider than the app shows them, as lossy
+   WebP. Slack sends a png of some 3 MB for a picture shown 1,090 pixels
+   wide on a 1,200 pixel screen; that one is under 100 KB here. New
+   pictures are saved this way. The ones saved before are converted once,
+   in the background. */
+object SmallPictures {
+
+    /* Measured on three of the pictures Slack sends, 2.2 to 2.5 MB each: at
+       75 they come to 35 to 81 KB, a little softer only when enlarged. AVIF
+       would save 10 to 20 KB more a picture at the same quality, but encoding
+       it takes a library larger than this whole app. */
+    private const val QUALITY = 75
+
+    const val EXT = ".webp"
+    const val MIME = "image/webp"
+
+    private const val DONE_KEY = "smallPicturesDone"
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val running = AtomicBoolean(false)
+
+    /* Where a picture converted since the app started is now. An open
+       picture list still asks for it at its old address. */
+    private val moved = ConcurrentHashMap<Uri, Uri>()
+
+    fun current(uri: Uri): Uri = moved[uri] ?: uri
+
+    /* The whole screen's, not a window's: half a split screen must not
+       decide how sharp a picture stays for good. */
+    private fun shownWidth(): Int {
+        val screen = Resources.getSystem().displayMetrics
+        return shownWidth(screen.widthPixels, screen.heightPixels, screen.density)
+    }
+
+    internal fun shownWidth(screenW: Int, screenH: Int, density: Float): Int =
+        (minOf(screenW, screenH) - (2 * PictureGallery.EDGE_DP * density).toInt()).coerceAtLeast(1)
+
+    /* Never larger than the picture is. */
+    internal fun fitWidth(w: Int, h: Int, maxW: Int): Pair<Int, Int> =
+        if (w <= maxW) w to h
+        else maxW to (h.toLong() * maxW / w).toInt().coerceAtLeast(1)
+
+    /* How much of a picture to skip while reading it, so a huge scan fits in
+       memory. Skipping is rough, so twice the wanted width is left for
+       `scaled` to smooth. */
+    internal fun sampleFor(w: Int, maxW: Int): Int {
+        var sample = 1
+        while (w / (sample * 2) >= maxW * 2) sample *= 2
+        return sample
+    }
+
+    /* The picture as it is kept, or null when it cannot be read or made, or
+       the phone is short of memory. */
+    fun encodeOrNull(bytes: ByteArray): ByteArray? = try { encode(bytes) } catch (e: OutOfMemoryError) { null }
+
+    /* Like encodeOrNull, but throws when the phone is short of memory, for
+       a caller that can try another time. */
+    fun encode(bytes: ByteArray): ByteArray? {
+        val maxW = shownWidth()
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        opts.inSampleSize = sampleFor(opts.outWidth, maxW)
+        opts.inJustDecodeBounds = false
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            ?.let { scaled(it, maxW) }
+            ?.let { small -> webp(small).also { small.recycle() } }
+            ?.takeIf { BitmapFactory.decodeByteArray(it, 0, it.size)?.recycle() != null }
+    }
+
+    /* Halved until one more step is less than half: a single larger step
+       leaves out pixels. */
+    private fun scaled(picture: Bitmap, maxW: Int): Bitmap {
+        var bmp = picture
+        while (bmp.width > maxW) {
+            val (w, h) = fitWidth(bmp.width, bmp.height, maxOf(maxW, (bmp.width + 1) / 2))
+            val next = Bitmap.createScaledBitmap(bmp, w, h, true)
+            bmp.recycle()
+            bmp = next
+        }
+        return bmp
+    }
+
+    private fun webp(bmp: Bitmap): ByteArray? {
+        @Suppress("DEPRECATION")
+        val format = if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY
+        else Bitmap.CompressFormat.WEBP
+        val out = ByteArrayOutputStream()
+        return if (bmp.compress(format, QUALITY, out)) out.toByteArray() else null
+    }
+
+    /* Converts the pictures saved before, until one pass has settled every
+       one of them. Closing the app in the middle loses nothing: each picture
+       is done by itself, and the next start goes on with the rest. */
+    fun start(ctx: Context) {
+        val app = ctx.applicationContext
+        if (!running.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                convertAll(app)
+            } catch (e: Exception) {
+                log("could not make the saved pictures smaller (${e.message})")
+            } finally {
+                running.set(false)
+            }
+        }
+    }
+
+    private fun convertAll(ctx: Context) {
+        val folder = ctx.appPrefs.libraryFolder.orEmpty()
+        if (folder.isEmpty() || ctx.appPrefs.getString(DONE_KEY, null) == folder) return
+        val store = DownloadStore.of(ctx)
+        var settled = true
+        var before = 0L
+        var after = 0L
+        var count = 0
+        val root = Uri.parse(folder)
+        val dirs = Saf.childrenOrNull(ctx.contentResolver, root, Saf.rootId(root), includeSize = false)
+            ?.mapTo(HashSet()) { it.name }
+        /* no answer, or the storage is out of reach: try another time */
+        if (dirs.isNullOrEmpty()) return
+        for ((novel, images) in picturesByFolder(store, folder)) {
+            val (slug, dirName) = novel
+            if (dirName !in dirs) continue
+            /* the other novel's own records may name these files in a way
+               that this one's do not show */
+            if (dirName != store.dirNameFor(folder, slug) &&
+                ReadPictures.isAnothers(store, folder, slug, ChapterImages.imageDocId(Saf.rootId(root), dirName, ""))
+            ) continue
+            try {
+                val shelf = ChapterImages.PictureFolder.open(ctx, folder, dirName, slug, make = false)
+                if (shelf == null) { settled = false; continue }
+                for (image in images) {
+                    /* a download may be moving its chapters to new names */
+                    if (DownloadService.isBusy(Ownership.normKey(slug))) { settled = false; break }
+                    val made = try {
+                        ReadPictures.withPictures(slug) { shelf.convert(image) }
+                    } catch (e: Exception) {
+                        settled = false
+                        log("could not make a picture of $slug smaller (${e.message})")
+                        null
+                    } catch (e: OutOfMemoryError) {
+                        settled = false
+                        log("could not make a picture of $slug smaller, the phone is short of memory")
+                        null
+                    } ?: continue
+                    moved[made.from] = made.to
+                    before += made.before
+                    after += made.after
+                    count++
+                }
+                store.forgetDiskBytes(folder, slug)
+            } catch (e: Exception) {
+                settled = false
+                log("could not look at the pictures of $slug (${e.message})")
+            }
+        }
+        if (count > 0) log("made $count saved picture(s) smaller, ${Storage.format(before)} is now ${Storage.format(after)}")
+        if (settled) ctx.appPrefs.edit().putString(DONE_KEY, folder).apply()
+    }
+
+    /* The pictures to look at, by novel and the name of the folder they are
+       in. The address a picture was saved at says which folder that is. An
+       old row without one goes by the folder on record, and is left alone
+       when there is none: a guess can be another novel's folder. */
+    private fun picturesByFolder(store: DownloadStore, folder: String): Map<Pair<String, String>, List<String>> =
+        store.picturesNotEnding(folder, EXT).mapNotNull { (slug, image) ->
+            (ChapterImages.novelFolderNameOf(image) ?: store.dirNameFor(folder, slug))?.let { (slug to it) to image }
+        }.groupBy({ it.first }, { it.second })
+
+    private fun log(msg: String) = DownloadService.appendLog("image: $msg")
+}

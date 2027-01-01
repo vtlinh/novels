@@ -3,7 +3,8 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
-	Books added from a file read better: PDFs that came in as scrambled letters or were refused now open, and paragraphs are no longer cut at every printed line.
+	Chapter pictures take about a twentieth of the space, and the ones you already have are made smaller too
+1.53.37	Books added from a file read better: PDFs that came in as scrambled letters or were refused now open, and paragraphs are no longer cut at every printed line.
 1.53.36	Checking a truyenfull novel for new chapters no longer stops at list pages that do not exist
 1.53.35	Chapter pictures that take long to make now arrive by themselves, and a chapter with several pictures shows each one
 1.53.34	Novels with no cover get one when you open the Library, finished ones too
