@@ -23,7 +23,7 @@ object Novelfull : Site {
     /* .com and .net serve the same application — same #list-chapter, same
        /slug/chapter-name.html links, same ?page=N pagination — and .net
        carries novels .com's catalogue does not. normalize keeps whichever
-       host the url came from, so a novel stays where it was found. */
+       of the two the url came from, so a novel stays where it was found. */
     override fun normalize(url: String): Pair<String, String> {
         val first = WebAddress.path(url).trimStart('/').substringBefore('/')
         val slug = first.removeSuffix(".html").removeSuffix(".htm")

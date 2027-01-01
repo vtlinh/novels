@@ -33,7 +33,7 @@ object Sites {
        field, and collapsing them would hide that a book on novelfull.net
        is not the one on novelfull.com. www. is dropped so the two
        spellings of truyenfullmoi read as one site. Null when there is no
-       URL (folder-scan) or it does not parse. */
+       URL (folder-scan) or it names no host. */
     fun website(url: String): String? = WebAddress.site(url)
 
     /* Normalized busy-key from a novel URL — MUST equal

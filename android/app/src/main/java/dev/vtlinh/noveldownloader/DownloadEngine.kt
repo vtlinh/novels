@@ -150,7 +150,10 @@ class DownloadEngine(
     /* under heldLock */
     private suspend fun heldPage(url: String): org.jsoup.nodes.Document? {
         if (heldUrl == url) heldPage?.get()?.let { return it }
-        val res = fetch(url)
+        /* not through `fetch`, which comes back here for a section's address
+           and would wait for a lock this already holds */
+        val site = Sites.forUrl(url) ?: return null
+        val res = paced(site) { SiteHttp.page(client, url) }
         heldStatus = res.status
         val doc = res.body?.let { Jsoup.parse(it, url) } ?: return null
         heldUrl = url
@@ -875,6 +878,7 @@ class DownloadEngine(
        False when nothing is there — then there is no translation to worry
        about either. */
     private fun sameOnDisk(
+        treeUri: Uri,
         look: (String) -> DocumentFile?,
         name: String,
         body: String,
@@ -883,7 +887,7 @@ class DownloadEngine(
         val want = body.lineSequence().firstOrNull()?.trim() ?: return false
         for (n in listOf("$name.gz", name)) {
             val f = look(n) ?: continue
-            val text = readChapter(f.uri, n, DocumentsContract.getDocumentId(f.uri)) ?: continue
+            val text = readChapter(treeUri, n, DocumentsContract.getDocumentId(f.uri)) ?: continue
             /* an empty stub says nothing — try the other form before giving up */
             val head = text.lineSequence().firstOrNull()?.trim().orEmpty()
             if (head.isEmpty()) continue
@@ -1639,14 +1643,21 @@ class DownloadEngine(
             val rows = ArrayList<Pair<String, String>>()
             /* One provider query for the whole folder. DocumentFile asks the
                provider again for each file's name, size and type — about
-               20,000 calls for a 7,000-file folder. A listing that fails
-               reads as empty, as DocumentFile reads it. */
+               20,000 calls for a 7,000-file folder. */
             val kids = try {
-                Saf.children(context.contentResolver, treeUri, DocumentsContract.getDocumentId(dir.uri))
-            } catch (e: Exception) { emptyList() }
+                Saf.childrenOrNull(context.contentResolver, treeUri, DocumentsContract.getDocumentId(dir.uri))
+            } catch (e: Exception) { null }
+            /* A folder that would not list is not an empty one: going on
+               fetched every chapter of the novel again beside the files
+               already there. The next run lists it again. */
+            if (kids == null) {
+                log("Could not read the folder \"$folderName\" — nothing was downloaded")
+                status("Error: could not read the novel's folder — try again")
+                return@withContext
+            }
             for (e in kids) {
                 /* Chapters only: a half-written file, a folder (which reports
-                   a size too) or a file of the user's own counted as one more
+                   a size too) or any other file counted as one more
                    chapter, and pushed the count past a missing one. An empty
                    file is a chapter that never finished writing; counted as
                    present, it was never fetched again. */
@@ -1834,9 +1845,9 @@ class DownloadEngine(
                                    fires exactly nowhere on the one path that
                                    overwrites blindly. */
                                 val sameText = replacing &&
-                                    sameOnDisk(look, ch.filename, body) { it in dupTitles }
+                                    sameOnDisk(treeUri, look, ch.filename, body) { it in dupTitles }
                                 val uri = writeFile(
-                                    dir, ch.filename, body, compressOn,
+                                    treeUri, dir, ch.filename, body, compressOn,
                                     replace = replacing, look = look,
                                 )
                                 /* The translation under that name belongs to
@@ -2073,6 +2084,7 @@ class DownloadEngine(
        back to a plain write if the provider won't take the .gz, and that
        pass still catches anything left loose. */
     private fun writeFile(
+        treeUri: Uri,
         dir: DocumentFile,
         name: String,
         text: String,
@@ -2122,7 +2134,7 @@ class DownloadEngine(
                narrowing exists to prevent. */
             val squatterEmpty = !replace && listOf(name, "$name.gz").any { n ->
                 val f = find(n)?.takeIf { it.isFile } ?: return@any false
-                Saf.readBytes(context.contentResolver, f.uri, DocumentsContract.getDocumentId(f.uri))?.isEmpty() == true
+                Saf.readBytes(context.contentResolver, treeUri, DocumentsContract.getDocumentId(f.uri))?.isEmpty() == true
             }
             if (squatterEmpty) {
                 try { clear(name); clear("$name.gz") } catch (e: Exception) {}

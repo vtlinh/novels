@@ -32,6 +32,7 @@ class WebAddressTest {
     fun `a name before the host is not the host`() {
         assertEquals("evil.com", WebAddress.host("https://novelfull.com|x@evil.com/a"))
         assertNull(Sites.forUrl("https://novelfull.com|x@evil.com/a"))
+        assertEquals("evil.com", WebAddress.host("https://evil.com\\@novelfull.com/x"))
     }
 
     @Test

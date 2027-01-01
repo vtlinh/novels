@@ -1,6 +1,7 @@
 package dev.vtlinh.noveldownloader
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -126,6 +127,8 @@ object NovelCheck {
         ) {
             val res = try {
                 engine.checkStatusFrom(rec.url, folder, point, recorded)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) { null }
             /* Null is "that didn't work out" — the point no longer describes
                this site's listing, or the join disagreed. Fall through and
@@ -146,6 +149,8 @@ object NovelCheck {
                    page reads as unlisted against it and the deletion this
                    refusal exists to prevent happens anyway. */
                 return null
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) { null } ?: continue
             return save(store, folder, rec, display, u, res, local)
         }
