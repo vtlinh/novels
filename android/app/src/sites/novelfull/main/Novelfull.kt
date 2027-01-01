@@ -30,8 +30,6 @@ object Novelfull : Site {
         return Pair("https://${WebAddress.site(url)}/$slug.html", slug)
     }
 
-    override fun listPageUrl(base: String, slug: String, page: Int) = "$base?page=$page"
-
     /* fallback only — outside the chapter list the "latest chapters" widget
        has this same URL shape, so insist on a numbered slug */
     override fun isChapterPath(path: String, slug: String) =

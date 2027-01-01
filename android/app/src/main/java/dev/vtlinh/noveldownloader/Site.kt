@@ -50,7 +50,8 @@ interface Site {
     /* any url of this site -> (the novel's listing base, its slug) */
     fun normalize(url: String): Pair<String, String>
 
-    fun listPageUrl(base: String, slug: String, page: Int): String
+    /* Asked even of a site whose list is one page; never fetched there. */
+    fun listPageUrl(base: String, slug: String, page: Int): String = "$base?page=$page"
 
     /* The page holding the chapter list, when it is not the novel page.
        Null — most sites — means the novel page lists its own chapters.
@@ -155,9 +156,13 @@ interface Site {
        same oldest-first order the other sites serve natively. */
     val listDescending: Boolean get() = false
 
-    fun maxPage(doc: Document, slug: String): Int
+    /* A paginating site has to say; SiteContract holds its answer to the
+       captured pages. */
+    fun maxPage(doc: Document, slug: String): Int = 1
 
-    fun isCompleted(doc: Document): Boolean
+    /* Every book of a site with nothing unfinished is complete; any other
+       has to read its page. */
+    fun isCompleted(doc: Document): Boolean = !publishesUnfinished
 
     fun title(doc: Document): String?
 
@@ -254,6 +259,13 @@ internal object SiteHelp {
        is load-bearing rather than academic. */
     fun anyOf(doc: Document, selectors: List<String>): Element? =
         doc.selectFirst(selectors.joinToString(", "))
+
+    /* what follows "/<slug>/" in `path`; null when nothing does */
+    fun under(path: String, slug: String): String? {
+        val marker = "/$slug/"
+        val i = path.indexOf(marker)
+        return if (i < 0) null else path.substring(i + marker.length).ifEmpty { null }
+    }
 
     /* highest N across every url on the page matching `re` */
     fun highestLink(doc: Document, re: Regex): Int {

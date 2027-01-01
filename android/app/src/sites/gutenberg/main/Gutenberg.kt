@@ -77,11 +77,6 @@ object Gutenberg : Site {
     override fun listingUrl(base: String, slug: String) =
         "https://www.gutenberg.org/cache/epub/$slug/pg$slug-images.html"
 
-    /* Never fetched — maxPage is always 1 — but the engine still asks what
-       page 2 would be called. */
-    override fun listPageUrl(base: String, slug: String, page: Int) =
-        "${listingUrl(base, slug)}?page=$page"
-
     /* No link is ever a chapter here; the list is the page's headings. */
     override fun isChapterPath(path: String, slug: String) = false
 
@@ -90,10 +85,6 @@ object Gutenberg : Site {
     /* A fragment counts sections, not chapters: the contents and the title
        page are sections too. */
     override fun chapterNumFromUrl(url: String): Int? = null
-
-    override fun maxPage(doc: Document, slug: String) = 1
-
-    override fun isCompleted(doc: Document) = true
 
     override fun title(doc: Document) =
         SiteHelp.textOf(doc, "table.bibrec td[itemprop=headline]")

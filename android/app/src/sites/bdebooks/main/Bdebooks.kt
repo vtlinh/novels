@@ -64,13 +64,9 @@ object Bdebooks : Site {
 
     override val listScope = "bdebooks-has-no-chapter-list"
 
-    override fun listPageUrl(base: String, slug: String, page: Int) = "$base?page=$page"
-
     override fun isChapterPath(path: String, slug: String) = false
 
     override fun chapterNumFromUrl(url: String): Int? = null
-
-    override fun maxPage(doc: Document, slug: String) = 1
 
     override fun chapterContent(doc: Document): Element? = null
 
@@ -87,9 +83,6 @@ object Bdebooks : Site {
     }
 
     /* ---- the book page ---- */
-
-    /* Every book here is a finished one. */
-    override fun isCompleted(doc: Document) = true
 
     override fun title(doc: Document) =
         SiteHelp.textOf(doc, "h1.bk-title")

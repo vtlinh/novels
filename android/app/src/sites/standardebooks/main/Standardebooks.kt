@@ -76,10 +76,6 @@ object Standardebooks : Site {
 
     override fun listingUrl(base: String, slug: String) = "$base/text"
 
-    /* Never fetched — maxPage is always 1 — but the engine still asks what
-       page 2 would be called. */
-    override fun listPageUrl(base: String, slug: String, page: Int) = "$base/text?page=$page"
-
     /* The edition's furniture, and pages the reader has no use for: the
        title pages and imprint, the colophon and the public-domain
        dedication, a list of the illustrations, and a frontispiece, which is
@@ -112,11 +108,6 @@ object Standardebooks : Site {
        of every book in it. */
     override fun chapterNumFromUrl(url: String): Int? =
         chapterFile.find(WebAddress.lastSegment(url))?.groupValues?.get(1)?.toIntOrNull()
-
-    override fun maxPage(doc: Document, slug: String) = 1
-
-    /* Every book here is finished; the site carries nothing serialised. */
-    override fun isCompleted(doc: Document) = true
 
     override fun title(doc: Document) =
         SiteHelp.textOf(doc, "article.ebook h1[property=schema:name]")

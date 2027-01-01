@@ -33,8 +33,6 @@ object Freewebnovel : Site {
         return Pair("https://${WebAddress.host(url)}/novel/$slug", slug)
     }
 
-    override fun listPageUrl(base: String, slug: String, page: Int) = "$base?page=$page"
-
     private val chapterRe = Regex("/chapter-\\d+", RegexOption.IGNORE_CASE)
 
     override fun isChapterPath(path: String, slug: String) =

@@ -68,10 +68,6 @@ object Americanliterature : Site {
         return Pair("https://americanliterature.com/author/$author/$kind/$book", book)
     }
 
-    /* Never fetched — maxPage is always 1 — but the engine still asks what
-       page 2 would be called. */
-    override fun listPageUrl(base: String, slug: String, page: Int) = "$base?page=$page"
-
     /* The segment right under this book, or null when the path is not one
        level below it. */
     private fun childOf(path: String, slug: String): String? {
@@ -118,11 +114,6 @@ object Americanliterature : Site {
        chapter's position in the listing — is right anyway. */
     override fun chapterNumFromUrl(url: String): Int? =
         chapterSeg.find(WebAddress.lastSegment(url))?.groupValues?.get(2)?.toIntOrNull()
-
-    override fun maxPage(doc: Document, slug: String) = 1
-
-    /* Every book here is a finished, published work. */
-    override fun isCompleted(doc: Document) = true
 
     /* div.book-header h1 > cite holds the bare title; og:title carries the
        same and is the fallback. */

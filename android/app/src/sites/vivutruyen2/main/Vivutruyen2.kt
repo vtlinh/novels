@@ -59,10 +59,6 @@ object Vivutruyen2 : Site {
         return Pair("https://${WebAddress.host(url)}/$slug/", slug)
     }
 
-    /* WordPress's paged shape. Never fetched — maxPage is always 1 — but the
-       engine still asks what page 2 would be called. */
-    override fun listPageUrl(base: String, slug: String, page: Int) = "${base}page/$page/"
-
     /* Strict, for the whole-document fallback only: the segment after the
        novel's own must carry "chuong-N" as a dash-separated word. Anchoring
        at the start would drop the "full-chuong-N" shape; not anchoring at a
@@ -73,11 +69,8 @@ object Vivutruyen2 : Site {
     private val chapSeg = Regex("(^|-)chuong-\\d+(-|$)")
 
     override fun isChapterPath(path: String, slug: String): Boolean {
-        val marker = "/$slug/"
-        val i = path.indexOf(marker)
-        if (i < 0) return false
-        val seg = path.substring(i + marker.length).trimStart('/').substringBefore('/')
-        return chapSeg.containsMatchIn(seg)
+        val rest = SiteHelp.under(path, slug) ?: return false
+        return chapSeg.containsMatchIn(rest.trimStart('/').substringBefore('/'))
     }
 
     /* Loose, for links inside the site's own list: being there is the
@@ -86,12 +79,8 @@ object Vivutruyen2 : Site {
        would make that chapter invisible and shift every position after it.
        Only the listing's own /page/N/ links (WordPress pagination, unused
        here but cheap to refuse) and the novel's own url are kept out. */
-    override fun isChapterInList(path: String, slug: String): Boolean {
-        val marker = "/$slug/"
-        val i = path.indexOf(marker)
-        return i >= 0 && path.length > i + marker.length &&
-            !pageRe.containsMatchIn(path)
-    }
+    override fun isChapterInList(path: String, slug: String) =
+        SiteHelp.under(path, slug) != null && !pageRe.containsMatchIn(path)
 
     private val pageRe = Regex("/page/\\d+")
     private val chuongNumRe = Regex("(^|-)chuong-(\\d+)")
@@ -105,8 +94,6 @@ object Vivutruyen2 : Site {
        text ("Chương 1") and the chapter's position, both of which are right. */
     override fun chapterNumFromUrl(url: String): Int? =
         chuongNumRe.find(WebAddress.lastSegment(url))?.groupValues?.get(2)?.toIntOrNull()
-
-    override fun maxPage(doc: Document, slug: String) = 1
 
     /* ul.info-truyen: <li><b>Trạng Thái:</b> Hoàn thành</li>. The other two
        values the corpus holds are "Đang ra" and "Tạm ngưng", neither of

@@ -38,12 +38,8 @@ object Truyenfull : Site {
        and its link back to page 1 is the novel's own canonical URL — which is
        not /trang-N and so read as a chapter, one bogus entry mid-listing that
        pushed every chapter after it a position out of place. */
-    override fun isChapterInList(path: String, slug: String): Boolean {
-        val marker = "/$slug/"
-        val i = path.indexOf(marker)
-        return i >= 0 && path.length > i + marker.length &&
-            !trangRe.containsMatchIn(path)
-    }
+    override fun isChapterInList(path: String, slug: String) =
+        SiteHelp.under(path, slug) != null && !trangRe.containsMatchIn(path)
 
     override fun maxPage(doc: Document, slug: String) =
         SiteHelp.highestLink(doc, Regex("/" + Regex.escape(slug) + "/trang-(\\d+)"))
