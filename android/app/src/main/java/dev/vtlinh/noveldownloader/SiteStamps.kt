@@ -78,9 +78,10 @@ object SiteStamps {
     /* 16 letters and digits or more with nothing between them */
     private val LONG_WORD_RE = Regex("[\\p{L}\\p{M}\\p{N}]{16,}")
 
-    /* A number the story counts with, "10000000000000000th", or a word with a
-       page or note number stuck to it, "rehabilitated202" in a captured book */
-    private val WORD_AND_NUMBER_RE = Regex("\\d+\\p{L}{1,3}|[\\p{L}\\p{M}]+\\d{1,4}")
+    /* A word and a number stuck together once, which a story can hold: a
+       count, "10000000000000000th", or a page number on a word,
+       "rehabilitated202" in a captured book. Code goes back and forth. */
+    private val WORD_AND_NUMBER_RE = Regex("\\d+[\\p{L}\\p{M}]+|[\\p{L}\\p{M}]+\\d+")
 
     /* "https://…", "me@…", "x.com/…", "x.com." */
     private val ADDRESS_RE =
@@ -310,8 +311,8 @@ object SiteStamps {
         }.toList()
 
     /* "e735528c5abb1dfc…", 160 characters of it after the last paragraph of a
-       chapter. Linh's rule: a word longer than 15 characters that mixes
-       letters and digits, real words do not. Latin letters only: Chinese has
+       chapter. What gives it away is a word longer than 15 characters that mixes
+       letters and digits; real words do not. Latin letters only: Chinese has
        no spaces, so a whole sentence with a year in it is one such "word". */
     private fun codeWords(line: String): List<IntRange> {
         if (line.none(Char::isDigit)) return emptyList()

@@ -217,7 +217,7 @@ class SiteStampsTest {
             "Her responsibilities were incomprehensible. Nooooooooooooooooo!",
             "He typed e735528c5abb1df and waited.",
             "It cost 10000000000000000 gold.",
-            "The 10000000000000000th step, 10000000000000000km away.",
+            "The 10000000000000000th step, 10000000000000000years ago.",
             "The buffalo became rehabilitated202 with flesh.",
             "A twenty-3-year-old-swordsman with an AK-47-and-a-half.",
             "See https://archive.org/details/canada1535presen17munr for more.",
