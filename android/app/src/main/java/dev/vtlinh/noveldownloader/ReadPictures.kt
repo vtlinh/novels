@@ -27,6 +27,8 @@ object ReadPictures {
        on what another is about to change. */
     private val locks = KeyedLocks()
 
+    private val reported = java.util.Collections.synchronizedSet(HashSet<String>())
+
     fun setRead(ctx: Context, slug: String, read: Boolean) {
         ctx.appPrefs.edit()
             .putBoolean(ChapterImages.readKey(slug), read)
@@ -72,31 +74,37 @@ object ReadPictures {
        already gone and only the record is left. */
     data class Removal(val image: String, val docId: String?)
 
-    /* Which pictures go, given what the novel's pictures folder really
-       holds. `ownFolder` says that folder is on record as this novel's
-       rather than guessed from its title. Only then may a picture be
-       found by name (its folder was renamed, so the stored id is old) or
-       be taken as gone: a guessed folder can be another novel's, and its
-       files have the same names. Nor is a picture gone because the folder
-       lists nothing at all: storage out of reach can look like that. */
+    /* Which pictures go. `folders` is what each pictures folder that could
+       be read holds, by its document id. `own` is the one in the folder on
+       record as this novel's, null when none is on record: a folder guessed
+       from the title can be another novel's, whose files have the same
+       names. Only in its own folder may a picture be found by name (the
+       folder was renamed, so the stored id is old). A picture is gone when
+       the folder that should hold it was read and does not. */
     fun removals(
         pictures: List<ChapterImage>,
         asked: Set<String>,
-        files: List<Saf.Entry>,
-        ownFolder: Boolean,
+        folders: Map<String, List<Saf.Entry>>,
+        own: String?,
     ): List<Removal> {
         val (stay, go) = pictures.partition { it.chapter in asked }
         val stayIds = stay.map { it.image }.toSet()
         val stayNames = stay.map { it.image.substringAfterLast('/') }.toSet()
-        val free = files.filter { !it.isDir && it.docId !in stayIds && it.name !in stayNames }
-        val goneIfMissing = ownFolder && files.isNotEmpty()
+        fun free(files: List<Saf.Entry>) =
+            files.filter { !it.isDir && it.docId !in stayIds && it.name !in stayNames }
+        val byId = free(folders.values.flatten()).associateBy { it.docId }
+        val ownByName = free(folders[own].orEmpty()).associateBy { it.name }
         return go.mapNotNull { picture ->
-            val name = picture.image.substringAfterLast('/')
-            val file = free.firstOrNull { it.docId == picture.image }
-                ?: free.firstOrNull { ownFolder && it.name == name }
+            val file = byId[picture.image] ?: ownByName[picture.image.substringAfterLast('/')]
+            val goneIfMissing = (own ?: storedFolder(picture.image)) in folders
             if (file == null && !goneIfMissing) null else Removal(picture.image, file?.docId)
         }
     }
+
+    /* The pictures folder a stored document id lies in; null for an older
+       record, which is a bare file name. */
+    fun storedFolder(image: String): String? =
+        image.substringBeforeLast('/', "").takeIf { it.endsWith("/" + Scenes.DIR) }
 
     private fun sweep(ctx: Context) {
         val folder = ctx.appPrefs.libraryFolder.orEmpty()
@@ -117,7 +125,7 @@ object ReadPictures {
             try {
                 locks.withLock(slug) { removeFrom(ctx, store, folder, slug, url) }
             } catch (e: Exception) {
-                log("could not remove the pictures of $slug (${e.message})")
+                logOnce(slug, "could not remove the pictures of $slug (${e.message})")
             }
         }
     }
@@ -130,16 +138,14 @@ object ReadPictures {
         val pictures = store.chapterImages(folder, slug)
         if (pictures.all { it.chapter in asked }) return
         val tree = Uri.parse(folder)
-        val recorded = store.dirNameFor(folder, slug)
-        val dirName = recorded ?: store.dirNameOrGuess(folder, slug, "")
-        /* A folder that cannot be listed says nothing about what is in
-           it, so every record stays for the next try. */
-        val files = Saf.childrenOrNull(
-            ctx.contentResolver, tree, ChapterImages.imageDocId(Saf.rootId(tree), dirName, ""),
-            includeSize = false,
-        ) ?: return
+        val own = store.dirNameFor(folder, slug)
+            ?.let { ChapterImages.imageDocId(Saf.rootId(tree), it, "") }
+        val folders = HashMap<String, List<Saf.Entry>>()
+        for (id in (pictures.map { storedFolder(it.image) } + own).filterNotNull().distinct()) {
+            filesIn(ctx, tree, id)?.let { folders[id] = it }
+        }
         var removed = 0
-        for (r in removals(pictures, asked, files, ownFolder = recorded != null)) {
+        for (r in removals(pictures, asked, folders, own)) {
             /* marked unread, or a download started, since we began */
             if (!isDue(ctx, slug, url)) break
             if (r.docId != null && !Saf.delete(ctx.contentResolver, tree, r.docId)) continue
@@ -149,11 +155,32 @@ object ReadPictures {
         if (removed > 0) {
             store.forgetDiskBytes(folder, slug)
             log("$slug is marked as read, removed $removed picture(s)")
+        } else if (folders.isEmpty()) {
+            logOnce(slug, "the pictures folder of $slug was not found, so its pictures were left alone")
         }
     }
 
+    /* What a pictures folder holds, null when that cannot be told. Asked of
+       the novel's folder first: that one always holds chapters, so an empty
+       answer means the storage is out of reach, and one without a pictures
+       folder means the pictures are gone. */
+    private fun filesIn(ctx: Context, tree: Uri, picturesId: String): List<Saf.Entry>? = try {
+        fun list(id: String) = Saf.childrenOrNull(ctx.contentResolver, tree, id, includeSize = false)
+        val novel = list(picturesId.substringBeforeLast('/'))
+        when {
+            novel.isNullOrEmpty() -> null
+            novel.none { it.isDir && it.name == Scenes.DIR } -> emptyList()
+            else -> list(picturesId)
+        }
+    } catch (e: Exception) { null }   // a folder that is not there throws
+
     private fun askedFor(ctx: Context, slug: String): Set<String> =
         ctx.appPrefs.getStringSet(ASKED_PREFIX + slug, null) ?: emptySet()
+
+    /* The sweep runs each time the app opens, and the log is short. */
+    private fun logOnce(slug: String, msg: String) {
+        if (reported.add(slug)) log(msg)
+    }
 
     private fun log(msg: String) = DownloadService.appendLog("image: $msg")
 }

@@ -3,7 +3,8 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
-	Counts once how much of your library was saved by older versions of the app, and sends only the totals. Nothing in your library changes
+	Pictures of novels marked as read are now also removed for novels downloaded with older versions of the app
+1.53.28	Counts once how much of your library was saved by older versions of the app, and sends only the totals. Nothing in your library changes
 1.53.27	Novels from Vietnamese sites are translated again when translation is on, and a translation cut off in the background is not paid for twice
 1.53.26	A disguised ".com" left over from a website's name is dimmed whole and not read aloud
 1.53.25	Tidied up inside: the same work is now done in one place instead of several. Nothing should look different
