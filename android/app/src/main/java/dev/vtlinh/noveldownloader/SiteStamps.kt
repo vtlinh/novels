@@ -23,8 +23,7 @@ import java.text.Normalizer
    a word break are never enough. It has to be written as one word, be
    disguised, or run straight on into ".com".
 
-   A whole sentence recommending such a website is one too (SiteAds), and so
-   is a long word of computer code the site left in, see codeWords().
+   A whole sentence recommending such a website is one too (SiteAds).
 
    A name may also be misspelled: "ραпdαs `novɐ| сom". That takes more proof,
    see misspelled(). */
@@ -74,18 +73,6 @@ object SiteStamps {
 
     /* The same with the story going on after it: ".cоm “Meat? Meat?…”" */
     private val LOOSE_TLD_RE = Regex("(?<!\\S)\\.[^.\\s\"“”]+")
-
-    /* 16 letters and digits or more with nothing between them */
-    private val LONG_WORD_RE = Regex("[\\p{L}\\p{M}\\p{N}]{16,}")
-
-    /* A word and a number stuck together once, which a story can hold: a
-       count, "10000000000000000th", or a page number on a word,
-       "rehabilitated202" in a captured book. Code goes back and forth. */
-    private val WORD_AND_NUMBER_RE = Regex("\\d+[\\p{L}\\p{M}]+|[\\p{L}\\p{M}]+\\d+")
-
-    /* "https://…", "me@…", "x.com/…", "x.com." */
-    private val ADDRESS_RE =
-        Regex("://|www\\.|@|\\.[a-z]{2,}(?:/|[^\\p{L}\\p{N}]*$)", RegexOption.IGNORE_CASE)
 
     private val TOKEN_RE = Regex("\\S+")
 
@@ -241,11 +228,15 @@ object SiteStamps {
 
     /* The text without its stamps, nor the lines they had to themselves. A
        line with no stamp comes back exactly as it was. */
-    fun strip(text: String): String = text.split('\n').mapNotNull { line ->
-        /* from the end, so the positions before a cut still hold */
-        val left = inLine(line).sortedByDescending { it.first }.fold(line, ::cut)
-        left.takeIf { it.isNotEmpty() || line.isEmpty() }
-    }.joinToString("\n")
+    fun strip(text: String): String = cutOut(text, ::inLine)
+
+    /* The same for anything `rangesIn` finds in a line. */
+    internal fun cutOut(text: String, rangesIn: (String) -> List<IntRange>): String =
+        text.split('\n').mapNotNull { line ->
+            /* from the end, so the positions before a cut still hold */
+            val left = rangesIn(line).sortedByDescending { it.first }.fold(line, ::cut)
+            left.takeIf { it.isNotEmpty() || line.isEmpty() }
+        }.joinToString("\n")
 
     private fun inLine(line: String): List<IntRange> {
         val plain = Plain(line)
@@ -255,7 +246,6 @@ object SiteStamps {
         var found = SiteAds.inLine(line).plusApart(stamps(plain))
         if (barred != null) found = found.plusApart(stamps(barred)).plusApart(misspelled(barred))
         return found.plusApart(misspelled(plain)).plusApart(unlisted(line)).plusApart(looseTlds(line))
-            .plusApart(codeWords(line))
             .map { withFullStop(line, it) }
     }
 
@@ -267,7 +257,7 @@ object SiteStamps {
 
     /* The full stop that ended the stamp, not the sentence before it, goes
        with the stamp. */
-    private fun withFullStop(line: String, r: IntRange): IntRange {
+    internal fun withFullStop(line: String, r: IntRange): IntRange {
         if (line.getOrNull(r.last + 1) != '.') return r
         val before = line.substring(0, r.first).trimEnd()
         return if (before.isEmpty() || before.last() in ENDS_SENTENCE) r.first..r.last + 1 else r
@@ -309,25 +299,6 @@ object SiteStamps {
             if (!LONE_TLD_RE.matches(word.text) || word.disguises(0, size) == 0) return@mapNotNull null
             token.range.first until token.range.first + word.end(size - 1)
         }.toList()
-
-    /* "e735528c5abb1dfc…", 160 characters of it after the last paragraph of a
-       chapter. What gives it away is a word longer than 15 characters that mixes
-       letters and digits; real words do not. Latin letters only: Chinese has
-       no spaces, so a whole sentence with a year in it is one such "word". */
-    private fun codeWords(line: String): List<IntRange> {
-        if (line.none(Char::isDigit)) return emptyList()
-        return TOKEN_RE.findAll(line).filterNot { ADDRESS_RE.containsMatchIn(it.value) }.flatMap { token ->
-            LONG_WORD_RE.findAll(token.value).filter { isCode(it.value) }
-                .map { token.range.first + it.range.first..token.range.first + it.range.last }
-        }.toList()
-    }
-
-    private fun isCode(word: String): Boolean {
-        val letters = word.filter(Char::isLetter)
-        return letters.isNotEmpty() && word.any(Char::isDigit) &&
-            letters.all { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.LATIN } &&
-            !WORD_AND_NUMBER_RE.matches(word)
-    }
 
     private fun isStamp(p: Plain, m: MatchResult, wordBreak: Int): Boolean {
         val name = m.groups[1]!!.range

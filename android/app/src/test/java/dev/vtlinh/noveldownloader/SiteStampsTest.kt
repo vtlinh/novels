@@ -198,35 +198,6 @@ class SiteStampsTest {
         assertEquals("One\n\nTwo", SiteStamps.strip("One\n\nTwo"))
     }
 
-    /* the first as it was on screen, at the end of a chapter */
-    @Test
-    fun `a long word of letters and digits goes and the text around it stays`() {
-        val code = "e735528c5abb1dfc077561311d11bd3b0bc03c0ffba8bf6abdb17b476776944502c" +
-            "9c65acca09e5b829b01f126b741672653a598c4f2b7f1e070b66498ddbce6fa385b951a1f2dd3fd136cae88a68ab9"
-        for (word in listOf(code, code.uppercase(), code.take(16), "aZ9kQ2mW7xR4tY1p")) {
-            assertEquals(word, "One.\nTwo.", SiteStamps.strip("One.\n$word\nTwo."))
-            assertEquals(word, "He ran. She hid.", SiteStamps.strip("He ran. $word She hid."))
-            assertEquals(word, "He ran.", SiteStamps.strip("He ran.$word"))
-        }
-        assertEquals(listOf(5..164), SiteStamps.ranges("One.\n$code\nTwo."))
-    }
-
-    @Test
-    fun `long words of a story stay`() {
-        for (line in listOf(
-            "Her responsibilities were incomprehensible. Nooooooooooooooooo!",
-            "He typed e735528c5abb1df and waited.",
-            "It cost 10000000000000000 gold.",
-            "The 10000000000000000th step, 10000000000000000years ago.",
-            "The buffalo became rehabilitated202 with flesh.",
-            "A twenty-3-year-old-swordsman with an AK-47-and-a-half.",
-            "See https://archive.org/details/canada1535presen17munr for more.",
-            "See archive.org/details/canada1535presen17munr.",
-            "Write to shadow1234567890123@mail.com or shadow1234567890123.com.",
-            "他在2023年的时候终于来到了这座城市里面生活",
-        )) unchanged(line)
-    }
-
     @Test
     fun `captured pages lose their stamps`() {
         val panda = body(Novelfull, "novelfull/chapters/net-picking-up-girls-with-my-system__chapter-1.html")
@@ -286,13 +257,11 @@ class SiteStampsTest {
         )
     }
 
-    /* Every chapter page there is: nothing else is cut from any of them. The
-       font size menu reads as one long word, and is no part of a chapter. */
+    /* Every chapter page there is: nothing else is cut from any of them. */
     @Test
     fun `no other captured chapter is touched`() {
         val cut = Manifests.rows("chapters.tsv").map { it.split('\t')[1] }.filter { path ->
             val page = Jsoup.parse(Manifests.page(path)).body()
-            page.select("script, style, select").remove()
             for (p in page.select("p")) p.appendText("\n").prependText("\n")
             val text = page.wholeText()
             val furniture = Regex("(?i)freewebnovel|novelfull")

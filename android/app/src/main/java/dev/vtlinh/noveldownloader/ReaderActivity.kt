@@ -2567,7 +2567,9 @@ class ReaderActivity : AppCompatActivity() {
         val ref = if (english) ch.translated[name] ?: ch.source[name] else ch.source[name]
         val body = withContext(Dispatchers.IO) {
             ref?.let { Zips.readRef(contentResolver, treeUri, it) }?.let {
-                LeftOut.dim(decorateChapter(name, it), hideForeign, getColor(R.color.left_out))
+                /* a document is the user's own text, all of it is shown */
+                val text = if (asDocument()) it else CodeWords.remove(it)
+                LeftOut.dim(decorateChapter(name, text), hideForeign, getColor(R.color.left_out))
             }
         }
         /* Otherwise a hole in the window is invisible: it runs straight from
