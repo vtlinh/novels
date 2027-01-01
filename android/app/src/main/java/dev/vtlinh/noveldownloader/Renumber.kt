@@ -501,7 +501,10 @@ object Renumber {
             .firstOrNull { !taken(it) } ?: "$stem (unlisted 99).txt"
     }
 
-    /* The saved reading and read-aloud spots of one novel that `moves` (old
+    private val CHAPTER_MARKS =
+        listOf(ReadingSpot.LAST_CH, ReadingSpot.TTS_POS, ReadingSpot.SLEEP_FROM, ReadingSpot.SLEEP_TO)
+
+    /* The saved reading, read-aloud and sleep spots of one novel that `moves` (old
        filename -> new) touches, with the value each should have now. `prefs`
        is every stored preference: see remapSavedSpot for why every spelling
        of the slug counts. The paragraph half is carried over as stored. */
@@ -509,7 +512,7 @@ object Renumber {
         val key = Ownership.normKey(slug)
         val out = HashMap<String, String>()
         for ((k, v) in prefs) {
-            val prefix = listOf(ReadingSpot.LAST_CH, ReadingSpot.TTS_POS).firstOrNull { k.startsWith(it) }
+            val prefix = CHAPTER_MARKS.firstOrNull { k.startsWith(it) }
             if (prefix == null || v !is String || Ownership.normKey(k.removePrefix(prefix)) != key) continue
             val name = v.substringBefore('|')
             moves[name]?.let { out[k] = it + v.removePrefix(name) }

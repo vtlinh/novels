@@ -264,12 +264,14 @@ class RenumberTest {
         val start = mapOf<String, Any?>(
             "lastCh:library-of-heaven-s-path" to listed,
             "ttsPos:library-of-heavens-path" to "$listed|7",
+            "sleepTo:library-of-heavens-path" to listed,
             "lastCh:another-novel" to listed,
             "lastChAt:library-of-heavens-path" to 5L,
         )
         val slug = "library-of-heavens-path"
         val moved = start + Renumber.movedSpots(start, slug, mapOf(listed to aside))
         assertEquals("$aside|7", moved["ttsPos:$slug"])
+        assertEquals(aside, moved["sleepTo:$slug"])
         assertEquals(start, moved + Renumber.movedSpots(moved, slug, mapOf(aside to listed)))
         assertEquals(listed, moved["lastCh:another-novel"])
     }
