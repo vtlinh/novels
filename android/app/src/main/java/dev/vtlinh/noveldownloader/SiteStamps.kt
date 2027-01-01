@@ -228,11 +228,15 @@ object SiteStamps {
 
     /* The text without its stamps, nor the lines they had to themselves. A
        line with no stamp comes back exactly as it was. */
-    fun strip(text: String): String = text.split('\n').mapNotNull { line ->
-        /* from the end, so the positions before a cut still hold */
-        val left = inLine(line).sortedByDescending { it.first }.fold(line, ::cut)
-        left.takeIf { it.isNotEmpty() || line.isEmpty() }
-    }.joinToString("\n")
+    fun strip(text: String): String = cutOut(text, ::inLine)
+
+    /* The same for anything `rangesIn` finds in a line. */
+    internal fun cutOut(text: String, rangesIn: (String) -> List<IntRange>): String =
+        text.split('\n').mapNotNull { line ->
+            /* from the end, so the positions before a cut still hold */
+            val left = rangesIn(line).sortedByDescending { it.first }.fold(line, ::cut)
+            left.takeIf { it.isNotEmpty() || line.isEmpty() }
+        }.joinToString("\n")
 
     private fun inLine(line: String): List<IntRange> {
         val plain = Plain(line)
@@ -253,7 +257,7 @@ object SiteStamps {
 
     /* The full stop that ended the stamp, not the sentence before it, goes
        with the stamp. */
-    private fun withFullStop(line: String, r: IntRange): IntRange {
+    internal fun withFullStop(line: String, r: IntRange): IntRange {
         if (line.getOrNull(r.last + 1) != '.') return r
         val before = line.substring(0, r.first).trimEnd()
         return if (before.isEmpty() || before.last() in ENDS_SENTENCE) r.first..r.last + 1 else r
