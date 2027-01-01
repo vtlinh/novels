@@ -5,7 +5,8 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.view.View
-import android.widget.ArrayAdapter
+import android.view.ViewGroup
+import android.widget.BaseAdapter
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -30,14 +31,6 @@ class ChapterListActivity : AppCompatActivity() {
     companion object {
         /* how many places in a cached listing to spot-check before trusting it */
         private const val CACHE_PROBES = 5
-
-        /* List window: open with this many chapters on each side of the
-           current one, then grow by the same amount when the user scrolls
-           within EXPAND_NEAR of either edge. A 7k-chapter novel otherwise
-           builds a 7k-row adapter and jumps to a five-digit index. */
-        private const val WINDOW_RADIUS = 50
-        private const val EXPAND_BY = 50
-        private const val EXPAND_NEAR = 10
 
         /* Slugs whose novel page was already asked for its details in this
            process, whatever the answer. Main thread only. */
@@ -187,6 +180,7 @@ class ChapterListActivity : AppCompatActivity() {
         val dirName = intent.getStringExtra("dir") ?: return finish()
         val title = intent.getStringExtra("title") ?: dirName
         findViewById<TextView>(R.id.chapterTitle).text = title
+        findViewById<ListView>(R.id.chapterListView).adapter = rows
 
         /* Settings and info both key off the slug — a folder-scanned row
            opened by directory name alone has nothing to look up. */
@@ -584,8 +578,6 @@ class ChapterListActivity : AppCompatActivity() {
         val dirName = intent.getStringExtra("dir")
         val slug = intent.getStringExtra("slug")
         if (folder.isNullOrEmpty() || dirName.isNullOrEmpty() || slug.isNullOrEmpty()) {
-            pictured = emptySet()
-            listAdapter?.notifyDataSetChanged()
             grid.removeAllViews()
             grid.visibility = View.GONE
             return
@@ -726,9 +718,6 @@ class ChapterListActivity : AppCompatActivity() {
     /* the picture sweep runs once per open of this screen, not on every
        reload — see load() */
     private var swept = false
-    /* the sort direction the bound adapter was built in */
-    private var shownNewestFirst = false
-
     /* The listing the last load got, in reading order (before newest-first
        turns it round), with the LiveSaves generation read before it was
        taken and how many saved names it already accounts for. A live tick
@@ -742,23 +731,42 @@ class ChapterListActivity : AppCompatActivity() {
     private var liveApplied = 0
     private var liveJob: kotlinx.coroutines.Job? = null
 
-    /* Full chapter order for this novel (display order already applied). The
-       ListView only holds [winStart, winEnd); scroll near an edge widens it. */
-    private var allOrdered: List<String> = emptyList()
-    private var winStart = 0
-    private var winEnd = 0
+    /* What the list shows: the chapters in the order picked, which of them is
+       being read, the ones the sleep timer read through (see SleepCrumbs),
+       and the filenames that have a picture. load() sets them all together. */
+    private var shown: List<String> = emptyList()
     private var currentPos = -1
-    /* positions in allOrdered the sleep timer read through — see SleepCrumbs */
     private var sleepRows: IntRange? = null
-    private var expanding = false
-    /* True from bind until the posted jump onto the current row has
-       landed. onScroll at the top of a fresh window would otherwise
-       grow toward chapter 1 and steal the jump — see ChapterListFocus. */
-    private var settling = false
-    private var listAdapter: ArrayAdapter<String>? = null
-    /* Chapter filenames that have a picture on the chapter row.
-       Filled with the listing, not after the synopsis-grid thumbs. */
     private var pictured = emptySet<String>()
+
+    private val rows = object : BaseAdapter() {
+        override fun getCount() = shown.size
+        override fun getItem(position: Int) = shown[position]
+        override fun getItemId(position: Int) = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val v = convertView ?: layoutInflater.inflate(R.layout.item_chapter, parent, false)
+            val name = shown[position]
+            val current = position == currentPos
+            v.setBackgroundResource(if (current) R.drawable.bg_chapter_current else 0)
+            v.findViewById<View>(R.id.chapterAccent).isInvisible = !current
+            v.findViewById<TextView>(R.id.chapterLabel).apply {
+                text = labelOf(name)
+                setTextColor(getColor(if (current) R.color.accent else R.color.fg))
+                setTypeface(null, if (current) Typeface.BOLD else Typeface.NORMAL)
+            }
+            v.findViewById<View>(R.id.chapterNow).isVisible = current
+            v.findViewById<View>(R.id.chapterAsleep).isVisible = sleepRows?.contains(position) == true
+            val pic = v.findViewById<ImageView>(R.id.chapterPictureBtn)
+            pic.isVisible = name in pictured
+            pic.setOnClickListener { openChapterPicture(name) }
+            /* Bind the chapter tap on the row itself. ListView's
+               item click is dropped when a child is clickable, so
+               pictured rows used to open only from the mark. */
+            v.setOnClickListener { openChapter(name) }
+            return v
+        }
+    }
 
     /* While this novel is downloading, fold newly saved chapters in as they
        land. Every saved chapter invalidates the listing cache, so a tick
@@ -786,167 +794,6 @@ class ChapterListActivity : AppCompatActivity() {
     }
 
     private fun labelOf(name: String) = name.removeSuffix(".txt")
-
-    private fun windowLabels(): ArrayList<String> {
-        val out = ArrayList<String>(winEnd - winStart)
-        for (i in winStart until winEnd) out.add(labelOf(allOrdered[i]))
-        return out
-    }
-
-    /* Center the first window on the current chapter (± WINDOW_RADIUS).
-       No current chapter → start of the list. */
-    private fun resetWindow(center: Int) {
-        val n = allOrdered.size
-        if (n == 0) {
-            winStart = 0
-            winEnd = 0
-            return
-        }
-        if (center < 0) {
-            winStart = 0
-            winEnd = minOf(n, WINDOW_RADIUS * 2)
-        } else {
-            winStart = maxOf(0, center - WINDOW_RADIUS)
-            winEnd = minOf(n, center + WINDOW_RADIUS + 1)
-        }
-    }
-
-    private fun bindWindow(
-        listView: ListView,
-        preserveScroll: Boolean,
-        scrollToCurrent: Boolean,
-        keepPos: Int = 0,
-        keepTop: Int = 0,
-    ) {
-        val labels = windowLabels()
-        val relativeCurrent =
-            if (currentPos in winStart until winEnd) currentPos - winStart else -1
-        val adapter = object : ArrayAdapter<String>(
-            this, R.layout.item_chapter, R.id.chapterLabel, labels,
-        ) {
-            override fun getView(
-                position: Int,
-                convertView: View?,
-                parent: android.view.ViewGroup,
-            ): View {
-                val v = super.getView(position, convertView, parent)
-                val current = currentPos >= 0 && winStart + position == currentPos
-                v.setBackgroundResource(
-                    if (current) R.drawable.bg_chapter_current else 0,
-                )
-                v.findViewById<View>(R.id.chapterAccent).isInvisible = !current
-                val label = v.findViewById<TextView>(R.id.chapterLabel)
-                label.setTextColor(getColor(if (current) R.color.accent else R.color.fg))
-                label.setTypeface(
-                    null,
-                    if (current) Typeface.BOLD
-                    else Typeface.NORMAL,
-                )
-                v.findViewById<View>(R.id.chapterNow).isVisible = current
-                v.findViewById<View>(R.id.chapterAsleep).isVisible =
-                    sleepRows?.contains(winStart + position) == true
-                val name = allOrdered.getOrNull(winStart + position)
-                val pic = v.findViewById<ImageView>(R.id.chapterPictureBtn)
-                val hasPic = ChapterImagePreview.shouldShowListButton(
-                    name != null && pictured.contains(name),
-                )
-                pic.isVisible = hasPic
-                pic.isFocusable = ChapterImagePreview.listButtonTakesFocus()
-                pic.isFocusableInTouchMode = ChapterImagePreview.listButtonTakesFocus()
-                pic.setOnClickListener {
-                    if (name != null) openChapterPicture(name)
-                }
-                /* Bind the chapter tap on the row itself. ListView's
-                   item click is dropped when a child is clickable, so
-                   pictured rows used to open only from the mark. */
-                v.setOnClickListener {
-                    if (name != null) openChapter(name)
-                }
-                return v
-            }
-        }
-        listAdapter = adapter
-        listView.adapter = adapter
-
-        settling = scrollToCurrent && relativeCurrent >= 0
-        if (preserveScroll) {
-            listView.setSelectionFromTop(keepPos, keepTop)
-        } else if (settling) {
-            val rel = relativeCurrent
-            listView.post {
-                listView.setSelectionFromTop(rel, (listView.height * 0.2f).toInt())
-                settling = false
-            }
-        }
-
-        listView.setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
-            override fun onScrollStateChanged(
-                view: android.widget.AbsListView?,
-                scrollState: Int,
-            ) {}
-
-            override fun onScroll(
-                view: android.widget.AbsListView?,
-                firstVisible: Int,
-                visibleCount: Int,
-                totalCount: Int,
-            ) {
-                if (expanding || !ChapterListFocus.mayGrow(settling) ||
-                    allOrdered.isEmpty() || totalCount == 0
-                ) return
-                if (firstVisible <= EXPAND_NEAR && winStart > 0) {
-                    expandUp(listView)
-                } else if (
-                    firstVisible + visibleCount >= totalCount - EXPAND_NEAR &&
-                    winEnd < allOrdered.size
-                ) {
-                    expandDown(listView)
-                }
-            }
-        })
-    }
-
-    private fun expandUp(listView: ListView) {
-        if (expanding || winStart <= 0) return
-        val adapter = listAdapter ?: return
-        expanding = true
-        try {
-            val keepPos = listView.firstVisiblePosition
-            val keepTop = listView.getChildAt(0)?.top ?: 0
-            val newStart = maxOf(0, winStart - EXPAND_BY)
-            val added = winStart - newStart
-            if (added <= 0) return
-            /* prepend without rebuilding: insert highest-index-first so
-               positions stay correct as the list grows at 0 */
-            adapter.setNotifyOnChange(false)
-            for (i in (winStart - 1) downTo newStart) {
-                adapter.insert(labelOf(allOrdered[i]), 0)
-            }
-            adapter.notifyDataSetChanged()
-            winStart = newStart
-            listView.setSelectionFromTop(keepPos + added, keepTop)
-        } finally {
-            expanding = false
-        }
-    }
-
-    private fun expandDown(listView: ListView) {
-        if (expanding || winEnd >= allOrdered.size) return
-        expanding = true
-        try {
-            val newEnd = minOf(allOrdered.size, winEnd + EXPAND_BY)
-            if (newEnd <= winEnd) return
-            val adapter = listAdapter ?: return
-            val toAdd = ArrayList<String>(newEnd - winEnd)
-            for (i in winEnd until newEnd) toAdd.add(labelOf(allOrdered[i]))
-            winEnd = newEnd
-            adapter.setNotifyOnChange(false)
-            adapter.addAll(toAdd)
-            adapter.notifyDataSetChanged()
-        } finally {
-            expanding = false
-        }
-    }
 
     /* The kept listing with the chapters saved since folded in, or null when
        this has to be an ordinary load: not a live tick, nothing kept, or the
@@ -1028,8 +875,6 @@ class ChapterListActivity : AppCompatActivity() {
                 showContinue(false)
                 return@launch
             }
-            val shownPictured = pictured
-            pictured = chapters.pictured
             val desc = prefs.getBoolean(descKey, false)
             val ordered = chapters.ordered.let {
                 if (desc) it.reversed() else it
@@ -1039,10 +884,8 @@ class ChapterListActivity : AppCompatActivity() {
                 showContinue(false)
                 /* and none left on screen: a re-download empties the folder
                    under a list that is still showing it */
-                allOrdered = emptyList()
-                resetWindow(-1)
-                listAdapter = null
-                listView.adapter = null
+                shown = emptyList()
+                rows.notifyDataSetChanged()
                 return@launch
             }
             status.text = if (ordered.size == 1) "1 chapter" else "${ordered.size} chapters"
@@ -1078,81 +921,38 @@ class ChapterListActivity : AppCompatActivity() {
             } else {
                 showContinue(false)
             }
-            /* swapping the adapter drops the scroll position; note where the
-               list is sitting so a live refresh can put it back */
-            val keepPos = listView.firstVisiblePosition
-            val keepTop = listView.getChildAt(0)?.top ?: 0
-            /* Chapters arriving underneath shouldn't move the reader's
-               place in the list. Ascending, they land at the end and every
-               index keeps its meaning — but newest-first PREPENDS them, so
-               restoring the same index walked the list backwards by the
-               number that arrived, visibly jumping every few seconds for
-               the length of a download. Shift by how many appeared. */
-            val grew = ordered.size - allOrdered.size
-            val shift = if (grew > 0 && desc) grew else 0
-
             val crumbs = slug?.let { SleepCrumbs.load(prefs, it) }
             val newSleepRows = crumbs?.let { (from, to) -> SleepCrumbs.range(ordered, from, to) }
             val sleepNote = findViewById<TextView>(R.id.sleepNote)
             sleepNote.isVisible = newSleepRows != null
             if (crumbs != null) sleepNote.text = SleepCrumbs.note(crumbs.first, crumbs.second)
 
-            /* A live refresh during a download usually finds nothing new, or
-               chapters added at the end. Rebuilding the adapter for either
-               swapped every row and re-seated the scroll every 5 s — a visible
-               flicker for the length of the download. Every row field getView
-               reads (allOrdered, currentPos, sleepRows, pictured, winStart) is
-               either unchanged here or updated below before any row redraws. */
-            val adapter = listAdapter
-            val sameShape = preserveScroll && adapter != null && allOrdered.isNotEmpty() &&
-                desc == shownNewestFirst && newCurrent == currentPos && newSleepRows == sleepRows
-            if (sameShape && ordered == allOrdered && chapters.pictured == shownPictured) {
-                return@launch
-            }
-            /* Ascending only: newest-first puts new chapters at the top,
-               which moves every index, so that takes the full path. */
-            if (sameShape && !desc &&
-                ChapterListFocus.appended(allOrdered, ordered) > 0
+            val was = shown
+            if (ordered != was || newCurrent != currentPos ||
+                newSleepRows != sleepRows || chapters.pictured != pictured
             ) {
-                /* The window [winStart, winEnd) still names the same rows of
-                   the longer list, so the adapter's labels stay true. */
-                allOrdered = ordered
-                val endBefore = winEnd
-                val nearEnd =
-                    listView.lastVisiblePosition + 1 >= adapter.count - EXPAND_NEAR
-                if (nearEnd && ChapterListFocus.mayGrow(settling)) expandDown(listView)
-                if (winEnd == endBefore && chapters.pictured != shownPictured) {
-                    adapter.notifyDataSetChanged()
+                /* read before the change; newest-first puts arriving chapters
+                   on top, where keeping the same row number would walk the
+                   list backwards by as many, every few seconds of a download */
+                val top = listView.firstVisiblePosition
+                val offset = listView.getChildAt(0)?.top ?: 0
+                shown = ordered
+                currentPos = newCurrent
+                sleepRows = newSleepRows
+                pictured = chapters.pictured
+                rows.notifyDataSetChanged()
+                val arrived = ordered.size - was.size
+                if (preserveScroll && desc && was.isNotEmpty() && arrived > 0) {
+                    listView.setSelectionFromTop(top + arrived, offset)
                 }
-                return@launch
             }
-
-            allOrdered = ordered
-            currentPos = newCurrent
-            sleepRows = newSleepRows
-            shownNewestFirst = desc
-            /* keepPos is relative to the visible window. When newest-first
-               prepends, slide the window by the same shift so the relative
-               position still points at the same rows. */
-            val keptWindow = if (preserveScroll && listAdapter != null && winEnd > winStart) {
-                winStart = (winStart + shift).coerceIn(0, ordered.size)
-                winEnd = (winEnd + shift).coerceIn(winStart, ordered.size)
-                if (winEnd == winStart) {
-                    resetWindow(newCurrent)
-                    false
-                } else true
-            } else {
-                resetWindow(newCurrent)
-                false
+            /* posted: the list has no height until it is laid out */
+            if (!preserveScroll || was.isEmpty()) listView.post {
+                listView.setSelectionFromTop(
+                    newCurrent.coerceAtLeast(0),
+                    if (newCurrent >= 0) (listView.height * 0.2f).toInt() else 0,
+                )
             }
-
-            bindWindow(
-                listView,
-                preserveScroll = preserveScroll && keptWindow,
-                scrollToCurrent = !preserveScroll || !keptWindow,
-                keepPos = keepPos,
-                keepTop = keepTop,
-            )
           } finally {
             loading = false
             if (reloadWanted) {
