@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import java.io.IOException
 
 /* SAF I/O for the documents folder. The naming rules live in Documents. */
 object DocumentFiles {
@@ -23,14 +24,18 @@ object DocumentFiles {
         )
     }
 
+    /* Throws when the folder cannot be read, which is not the same as having
+       no documents. */
     fun list(ctx: Context, treeUri: Uri): List<Documents.Item> {
         val cr = ctx.contentResolver
-        val dir = dirEntry(cr, treeUri, create = false) ?: return emptyList()
-        return try { items(cr, treeUri, dir.docId) } catch (e: Exception) { emptyList() }
+        return items(cr, treeUri, storeId(cr, treeUri) ?: return emptyList())
     }
 
     private fun items(cr: ContentResolver, treeUri: Uri, dirId: String): List<Documents.Item> =
-        Documents.resolve(Saf.children(cr, treeUri, dirId).map { Folder.Item(it.name, it.docId, it.isDir, it.size) })
+        Documents.resolve(children(cr, treeUri, dirId, includeSize = true).map { it.toItem() })
+
+    private fun children(cr: ContentResolver, treeUri: Uri, dirId: String, includeSize: Boolean = false) =
+        Saf.childrenOrNull(cr, treeUri, dirId, includeSize) ?: throw IOException("could not read the folder")
 
     private fun find(ctx: Context, treeUri: Uri, plainName: String) =
         list(ctx, treeUri).firstOrNull { it.plainName == plainName }
@@ -61,30 +66,39 @@ object DocumentFiles {
         replacing: String? = null,
     ): String? {
         val cr = ctx.contentResolver
-        val dir = dirEntry(cr, treeUri, create = true) ?: return null
         return try {
+            val dirId = storeId(cr, treeUri) ?: createStore(cr, treeUri) ?: return null
             val current = replacing?.let { Documents.stemOf(it) }
-            val stored = items(cr, treeUri, dir.docId)
+            val stored = items(cr, treeUri, dirId)
             val stem = Documents.stemFor(title, current, stored.map { it.title }.toSet())
             val name = Documents.plainName(stem)
-            val parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, dir.docId)
+            val parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, dirId)
             val save = { to: String -> Zips.writeText(cr, parent, to, text, Compression.enabled(ctx)) }
             /* the same file even when only the case of the title changed */
             if (replacing != null && stem.equals(current, ignoreCase = true)) {
-                return overwrite(cr, treeUri, dir.docId, stored, replacing, name, save)
+                val read = stored.firstOrNull { it.plainName == replacing }
+                return Documents.saveOver(
+                    replacing, name,
+                    sidecar = Documents.savingPlainName(name, stored.map { it.plainName }.toSet()),
+                    write = save,
+                    delete = { deleteNamed(cr, treeUri, dirId, it) },
+                    stillThere = { read != null && Saf.exists(cr, treeUri, Zips.gzDocId(read.ref)) },
+                    rename = { written -> rename(cr, treeUri, written, name) },
+                )
             }
             save(name)
-            if (replacing != null) deleteNamed(cr, treeUri, dir.docId, replacing)
+            if (replacing != null) deleteNamed(cr, treeUri, dirId, replacing)
             name
         } catch (e: Exception) {
             null
         }
     }
 
+    /* Throws, as list does, when the folder cannot be read. */
     fun delete(ctx: Context, treeUri: Uri, plainName: String): Boolean {
         val cr = ctx.contentResolver
-        val dir = dirEntry(cr, treeUri, create = false) ?: return true
-        return deleteNamed(cr, treeUri, dir.docId, plainName)
+        val dirId = storeId(cr, treeUri) ?: return true
+        return deleteNamed(cr, treeUri, dirId, plainName)
     }
 
     /* Already gone is success — the reader is about to leave either way, and
@@ -96,7 +110,7 @@ object DocumentFiles {
         plainName: String,
     ): Boolean {
         val kids = try {
-            Saf.children(cr, treeUri, parentId, includeSize = false)
+            children(cr, treeUri, parentId)
         } catch (e: Exception) {
             return false
         }
@@ -110,67 +124,33 @@ object DocumentFiles {
         return !failed
     }
 
-    private fun dirEntry(cr: ContentResolver, treeUri: Uri, create: Boolean): Saf.Entry? {
-        val kids = try {
-            Saf.children(cr, treeUri, Saf.rootId(treeUri), includeSize = false)
-        } catch (e: Exception) {
-            emptyList()
-        }
-        /* Prefer the current store name. Fall back only to an exact
-           "documents" leftover — not "Documents", which is the user's. */
-        kids.firstOrNull { it.isDir && it.name.equals(Documents.DIR, ignoreCase = true) }?.let { return it }
-        kids.firstOrNull { it.isDir && it.name == Documents.LEGACY_DIR }?.let { return it }
-        if (!create) return null
-        val parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, Saf.rootId(treeUri))
-        val made = try {
-            DocumentsContract.createDocument(
-                cr, parent, DocumentsContract.Document.MIME_TYPE_DIR, Documents.DIR,
-            )
-        } catch (e: Exception) { null } ?: return null
-        val id = try { DocumentsContract.getDocumentId(made) } catch (e: Exception) { null }
-            ?: return null
-        val got = try { Zips.docName(cr, made) } catch (e: Exception) { null }
+    private fun storeId(cr: ContentResolver, treeUri: Uri): String? {
+        val stores = children(cr, treeUri, Saf.rootId(treeUri)).filter { it.isDir && Documents.isStoreDir(it.name) }
+        /* the current name before the one of the first builds */
+        return (stores.firstOrNull { it.name != Documents.LEGACY_DIR } ?: stores.firstOrNull())?.docId
+    }
+
+    private fun createStore(cr: ContentResolver, treeUri: Uri): String? {
+        val made = createDir(cr, treeUri, Documents.DIR) ?: return null
+        val got = Zips.docName(cr, made)
         /* A taken name is minted, not refused. If something else already
            owns "novel-documents", do not write into the minted sibling. */
         if (got != null && !got.equals(Documents.DIR, ignoreCase = true)) {
             Saf.delete(cr, made)
             return null
         }
-        return Saf.Entry(id, got ?: Documents.DIR, true)
+        return DocumentsContract.getDocumentId(made)
     }
 
-    /* Saves over `old`, under `name`: the same name, or the same but for its
-       case. The new text is written to a sidecar first. Deleting the original
-       before the new bytes were down meant a failed create/open/rename (or a
-       kill between the delete and the write) erased the only copy and then
-       told the user the save had failed. Returns the name the text is under. */
-    private fun overwrite(
-        cr: ContentResolver,
-        treeUri: Uri,
-        dirId: String,
-        stored: List<Documents.Item>,
-        old: String,
-        name: String,
-        save: (String) -> Uri,
-    ): String {
-        val sidecar = Documents.savingPlainName(name, stored.map { it.plainName }.toSet())
-        val written = save(sidecar)
-        if (!deleteNamed(cr, treeUri, dirId, old)) {
-            /* One of the document's two files would not go. If it is the one
-               that was being read, nothing has changed and the save failed.
-               If it is an older copy left beside it, the sidecar is now the
-               only place the text is right, and it carries on to its name. */
-            val before = stored.firstOrNull { it.plainName == old }
-            if (before != null && Saf.exists(cr, treeUri, Zips.gzDocId(before.ref))) {
-                deleteNamed(cr, treeUri, dirId, sidecar)
-                throw java.io.IOException("could not replace $old")
-            }
-        }
-        /* The original is gone; until the rename takes, the sidecar is the
-           document. */
-        val landed = Zips.docName(cr, written) ?: return sidecar
+    /* A new folder at the top of the library. */
+    internal fun createDir(cr: ContentResolver, treeUri: Uri, name: String): Uri? {
+        val top = DocumentsContract.buildDocumentUriUsingTree(treeUri, Saf.rootId(treeUri))
+        return DocumentsContract.createDocument(cr, top, DocumentsContract.Document.MIME_TYPE_DIR, name)
+    }
+
+    private fun rename(cr: ContentResolver, treeUri: Uri, written: Uri, name: String): Boolean {
+        val landed = Zips.docName(cr, written) ?: return false
         val ending = if (landed.endsWith(".gz")) ".gz" else ""
-        val renamed = Saf.rename(cr, treeUri, DocumentsContract.getDocumentId(written), name + ending)
-        return if (renamed != null) name else sidecar
+        return Saf.rename(cr, treeUri, DocumentsContract.getDocumentId(written), name + ending) != null
     }
 }

@@ -52,13 +52,10 @@ object BookImport {
         val cr = ctx.contentResolver
         val folder = tree.toString()
         val store = DownloadStore.of(ctx)
-        val rootId = Saf.rootId(tree)
-        val takenNames = Saf.children(cr, tree, rootId, includeSize = false).map { it.name }.toSet()
+        val takenNames = Saf.children(cr, tree, Saf.rootId(tree), includeSize = false).map { it.name }.toSet()
         val wanted = Documents.freeName(Extractor.folderName(book.title, slug), takenNames)
-        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
-        val made = DocumentsContract.createDocument(
-            cr, parent, DocumentsContract.Document.MIME_TYPE_DIR, wanted,
-        ) ?: throw ImportedBook.CannotRead(ImportedBook.SAVE)
+        val made = DocumentFiles.createDir(cr, tree, wanted)
+            ?: throw ImportedBook.CannotRead(ImportedBook.SAVE)
         val dirId = DocumentsContract.getDocumentId(made)
         val dirName = Zips.docName(cr, made) ?: wanted
         store.registerNovel(folder, slug, url, book.title, System.currentTimeMillis())
@@ -72,7 +69,6 @@ object BookImport {
             try { store.clear(folder, slug) } catch (ex: Exception) {}
             try { store.removeNovel(folder, slug) } catch (ex: Exception) {}
             try { store.releaseFolderName(folder, slug) } catch (ex: Exception) {}
-            if (e is ImportedBook.CannotRead) throw e
             throw ImportedBook.CannotRead(ImportedBook.SAVE)
         }
     }
@@ -98,11 +94,11 @@ object BookImport {
             val body = ch.text.ifBlank { ch.title.ifBlank { " " } }
             Zips.writeText(cr, parent, file, body, compress)
             names.add(file)
-            if (ch.images.isNotEmpty()) {
-                ChapterImages.saveImported(
-                    ctx, folder, dirName, slug, file,
-                    ch.images.map { it.bytes to it.alt },
-                )
+            try {
+                ChapterImages.saveImported(ctx, folder, dirName, slug, file, ch.images.map { it.bytes to it.alt })
+            } catch (e: OutOfMemoryError) {
+                /* a picture too big for the phone to open costs the book
+                   that chapter's pictures, not the whole import */
             }
         }
         store.setNovelInfo(

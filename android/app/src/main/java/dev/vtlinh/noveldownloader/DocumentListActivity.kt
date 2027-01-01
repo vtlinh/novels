@@ -57,8 +57,14 @@ class DocumentListActivity : AppCompatActivity() {
         }
         status.text = "Loading…"
         lifecycleScope.launch {
-            val items = withContext(Dispatchers.IO) { DocumentFiles.list(this@DocumentListActivity, Uri.parse(tree)) }
+            val items = withContext(Dispatchers.IO) {
+                try { DocumentFiles.list(this@DocumentListActivity, Uri.parse(tree)) } catch (e: Exception) { null }
+            }
             list.removeAllViews()
+            if (items == null) {
+                status.text = "Could not read your documents. Leave this page and come back to try again."
+                return@launch
+            }
             if (items.isEmpty()) {
                 status.text = "No documents yet. Tap + to add one."
                 return@launch

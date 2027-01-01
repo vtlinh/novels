@@ -30,6 +30,7 @@ class BookEditActivity : AppCompatActivity() {
     private lateinit var titleInput: EditText
     private lateinit var authorInput: EditText
     private lateinit var descriptionInput: EditText
+    private val fields get() = listOf(titleInput, authorInput, descriptionInput)
     private lateinit var chooseCoverBtn: Button
     private lateinit var saveBtn: Button
 
@@ -41,6 +42,7 @@ class BookEditActivity : AppCompatActivity() {
     private var pickedUri: Uri? = null
     private var picked: Bitmap? = null
     private var busyWithCover = false
+    private var coverJob: Job? = null
     private var saving = false
 
     private val pickCover =
@@ -82,9 +84,7 @@ class BookEditActivity : AppCompatActivity() {
     }
 
     private fun load(fill: Boolean) {
-        titleInput.isEnabled = false
-        authorInput.isEnabled = false
-        descriptionInput.isEnabled = false
+        fields.forEach { it.isEnabled = false }
         lifecycleScope.launch {
             val (rec, cover) = withContext(Dispatchers.IO) {
                 val rec = try {
@@ -102,9 +102,7 @@ class BookEditActivity : AppCompatActivity() {
                 authorInput.setText(rec.author)
                 descriptionInput.setText(rec.description)
             }
-            titleInput.isEnabled = true
-            authorInput.isEnabled = true
-            descriptionInput.isEnabled = true
+            fields.forEach { it.isEnabled = true }
             book = rec
             showPicks()
             if (picked == null && cover != null) showCover(cover)
@@ -112,38 +110,36 @@ class BookEditActivity : AppCompatActivity() {
         }
     }
 
-    private fun showPicked(uri: Uri) {
-        busyWithCover = true
-        refreshButtons()
-        lifecycleScope.launch {
-            val bmp = withContext(Dispatchers.IO) { Covers.decodePicked(this@BookEditActivity, uri) }
-            busyWithCover = false
-            if (bmp == null) {
-                toast("Could not open that picture")
-            } else {
-                pickedUri = uri
-                picked = bmp
-                showCover(bmp)
-            }
-            refreshButtons()
-        }
+    private fun showPicked(uri: Uri) = coverWork("Could not open that picture", { Covers.decodePicked(this, uri) }) { bmp ->
+        pickedUri = uri
+        picked = bmp
+        showCover(bmp)
     }
 
     /* A PDF chosen here fills the row to choose from — the way in for a book
        added before the app kept its pictures. */
-    private fun readPdf(uri: Uri) {
+    private fun readPdf(uri: Uri) = coverWork(
+        "Could not find any pictures in that PDF",
+        {
+            try {
+                contentResolver.openInputStream(uri)?.use { BookImport.readCapped(it) }
+                    ?.takeIf { CoverPicks.saveFromPdf(this, slug, it) }
+            } catch (e: Exception) { null }
+        },
+    ) { showPicks() }
+
+    /* One at a time, and the last one asked for wins: a picture picked
+       before this screen was rebuilt may still be opening when the reader
+       comes back with another. */
+    private fun <T : Any> coverWork(failed: String, work: () -> T?, done: suspend (T) -> Unit) {
+        coverJob?.cancel()
         busyWithCover = true
         refreshButtons()
-        lifecycleScope.launch {
-            val found = withContext(Dispatchers.IO) {
-                try {
-                    contentResolver.openInputStream(uri)?.use { BookImport.readCapped(it) }
-                        ?.let { CoverPicks.saveFromPdf(this@BookEditActivity, slug, it) } ?: false
-                } catch (e: Exception) { false }
-            }
+        coverJob = lifecycleScope.launch {
+            val got = withContext(Dispatchers.IO) { work() }
             busyWithCover = false
             refreshButtons()
-            if (found) showPicks() else toast("Could not find any pictures in that PDF")
+            if (got == null) toast(failed) else done(got)
         }
     }
 

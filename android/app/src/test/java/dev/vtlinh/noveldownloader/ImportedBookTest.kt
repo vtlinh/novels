@@ -161,6 +161,126 @@ class ImportedBookTest {
         assertEquals(listOf(0, 1, 0), book.chapters.map { it.images.size })
     }
 
+    /* One story printed by the two programs most PDFs on a phone come from.
+       Both number each font's letters their own way, and start a new piece
+       at every change of font. */
+    @Test
+    fun `a pdf made by Chrome or LibreOffice reads as written`() {
+        for (name in listOf("chrome.pdf", "libreoffice.pdf")) {
+            val book = ImportedBook.read(name, madeBook(name))
+            assertEquals(name, listOf("Chapter 1", "Chapter 2"), book.chapters.map { it.title })
+            assertEquals(
+                name,
+                listOf(
+                    "Chapter 1",
+                    "Rain hit the roof and the road, and nobody in the house said a word about it. “Mưa rơi trên mái nhà,” " +
+                        "she said at last, and the windows went on rattling as they had all afternoon.",
+                    "He waited while the rain went on and the lamp burned low, and then AVATAR the wind Took the gate and " +
+                        "threw it wide open to Yesterday.",
+                    "Keep to the road, and when the river comes up over the stones you wait there until someone calls " +
+                        "across to you from the other bank.",
+                    "He did not answer. The second paragraph is short.",
+                    "Strength 10",
+                    "Speed 12",
+                ),
+                book.chapters[0].text.lines(),
+            )
+        }
+        val picture = ImportedBook.read("chrome.pdf", madeBook("chrome.pdf")).chapters[1].images.single().bytes
+        assertTrue(BookBytes.isPictureAt(picture, 0))
+    }
+
+    /* A newer Kindle file holds every page whole, title and all, and its
+       styles behind the last one. */
+    @Test
+    fun `a kindle book made by Calibre holds the story and nothing else`() {
+        val book = ImportedBook.read("gate.azw3", madeBook("calibre.azw3"))
+        assertEquals(listOf("The Gate", "Ada Lovelace"), listOf(book.title, book.author))
+        assertEquals(listOf("Chapter 1", "Chapter 2"), book.chapters.map { it.title })
+        assertFalse(book.chapters.any { it.text.contains("The Gate") })
+        assertTrue(book.chapters[0].text.endsWith("Strength 10\nSpeed 12"))
+        /* Calibre ends the book with its own list of the chapters */
+        assertTrue(book.chapters[1].text.endsWith("Then it stopped.\nTable of Contents\nChapter 1\nChapter 2"))
+    }
+
+    /* A book file wraps its lines where it likes. Each line kept is one the
+       reader shows and reads aloud as a paragraph of its own. */
+    @Test
+    fun `a paragraph wrapped in the file is one line`() {
+        val epub = javaClass.getResourceAsStream("/pages/bdebooks/the-blue-castle-by-l-m-montgomery.epub")!!.readBytes()
+        val first = ImportedBook.read("x.epub", epub).chapters.first { it.title == "CHAPTER I" }.text.lines()
+        assertTrue(first[2], first[2].startsWith("If it had not rained on a certain May morning Valancy Stirling’s whole life"))
+        val verse = epub(listOf("c1.html" to html("<h1>1</h1><p>$PROSE</p><pre>Go, little book,\nand wish to all</pre>")), emptyMap())
+        assertTrue(ImportedBook.read("x.epub", verse).chapters.single().text.endsWith("Go, little book,\nand wish to all"))
+    }
+
+    /* Letters 5 wide on a page 100 wide, lines 12 apart. A cut word is whole
+       when the book prints it whole elsewhere. */
+    @Test
+    fun `printed lines go on only where the next word had no room`() {
+        fun line(i: Int, text: String, indent: Int = 0) =
+            PdfLine(text, 10.0 + indent, 10.0 + indent + text.length * 5, 700.0 - 12 * i, 10.0)
+        val page = listOf(
+            line(0, "The gate to the win-"), line(1, "dow was shut."),
+            line(2, "A window, banner-"), line(3, "hung, was open."),
+            line(4, "Then he left."),
+            line(5, "He waited for a time"), line(6, "It rained.", indent = 10),
+            line(7, "He read the Anglo-", indent = 10), line(8, "Saxon poem."),
+        )
+        assertEquals(
+            listOf(
+                "The gate to the window was shut.", "A window, banner-hung, was open.", "Then he left.",
+                "He waited for a time", "It rained.", "He read the Anglo-Saxon poem.",
+            ),
+            PdfLines(listOf(page)).text(page).lines(),
+        )
+    }
+
+    private fun madeBook(name: String) = javaClass.getResourceAsStream("/books/$name")!!.readBytes()
+
+    /* Many files list every picture of the book on every page. */
+    @Test
+    fun `a page has only the pictures it draws`() {
+        val pdf = String(pdfPage("($PROSE) Tj", listOf(jpeg(48), jpeg(64))), Charsets.ISO_8859_1).replace("/Im1 Do", "/Im9 Do")
+        val page = ImportedBook.read("x.pdf", pdf.toByteArray(Charsets.ISO_8859_1)).chapters.single()
+        assertEquals(listOf(48), page.images.map { it.bytes.size })
+    }
+
+    /* img2pdf and LaTeX put a PNG's rows in as they are. */
+    @Test
+    fun `a picture packed as png rows is kept`() {
+        val rows = String(packed(byteArrayOf(2, 1, 2, 3, 2, 0, 0, 0)), Charsets.ISO_8859_1)
+        val pdf = "%PDF-1.4\n6 0 obj\n<< /Subtype /Image /Width 1 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceRGB " +
+            "/Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 3 /Columns 1 >> /Length ${rows.length} >>\n" +
+            "stream\n$rows\nendstream\nendobj\n"
+        val picture = PdfFile(pdf.toByteArray(Charsets.ISO_8859_1)).pictures().single()
+        assertTrue(String(picture, Charsets.ISO_8859_1).contains("IDAT$rows"))
+    }
+
+    /* A font without a table names its joined and accented letters, as
+       LaTeX does. */
+    @Test
+    fun `letters named by the font are read`() {
+        val pdf = "%PDF-1.4\n3 0 obj\n<< /Type /Page /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n" +
+            "5 0 obj\n<< /Type /Font /Subtype /Type1 /Encoding << /Differences [ 2 /fi /fl /eacute /uni1EA0 ] >> >>\nendobj\n"
+        val text = "BT /F1 10 Tf (\\002nd the o\\003oor, caf\\004 \\005) Tj 0 -14 Td ($PROSE) Tj ET"
+        assertEquals(
+            "find the ofloor, café Ạ",
+            onlyChapter(pdf + "4 0 obj\n<< /Length ${text.length} >>\nstream\n$text\nendstream\nendobj\n").lineSequence().first(),
+        )
+    }
+
+    /* Newer files pack their pages and fonts together in one stream. */
+    @Test
+    fun `a pdf with its pages packed away is read`() {
+        val text = "BT ($PROSE) Tj ET"
+        val page = "<< /Type /Page /Contents 4 0 R >>"
+        val pack = "3 0 $page"
+        val pdf = "%PDF-1.5\n9 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Length ${pack.length} >>\nstream\n$pack\nendstream\nendobj\n" +
+            "4 0 obj\n<< /Length ${text.length} >>\nstream\n$text\nendstream\nendobj\n"
+        assertEquals(PROSE.trim(), onlyChapter(pdf))
+    }
+
     @Test
     fun `a pdf page keeps every picture on that page`() {
         val a = jpeg(48)
@@ -259,7 +379,7 @@ class ImportedBookTest {
     fun `the mask of a see-through picture is not a picture`() {
         val shown = imageObj(5, jpeg(48)).replace("/Width 1", "/SMask 6 0 R /Width 1")
         val pdf = ("%PDF-1.4\n" + shown + imageObj(6, jpeg(64))).toByteArray(Charsets.ISO_8859_1)
-        assertEquals(listOf(48), ImportedBook.pdfPictures(pdf).map { it.size }.toList())
+        assertEquals(listOf(48), PdfFile(pdf).pictures().map { it.size }.toList())
     }
 
     /* The object layout older Acrobat versions write: nothing between "obj"
@@ -337,7 +457,7 @@ class ImportedBookTest {
         val pdf = "%PDF-1.3\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
             "2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n" +
             "3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources 5 0 R /Contents 4 0 R >>\nendobj\n" +
-            stream(4, "", "BT ($PROSE) Tj ET") +
+            stream(4, "", "BT ($PROSE) Tj ET /Im1 Do") +
             "5 0 obj\n<< /XObject << /Im1 6 0 R >> >>\nendobj\n" +
             stream(
                 6,
@@ -352,7 +472,7 @@ class ImportedBookTest {
         val picture = ImportedBook.read("map.pdf", bytes).chapters.single().images.single().bytes
         assertEquals("a palette png", 3, picture[25].toInt())
         assertTrue(String(picture, Charsets.ISO_8859_1).contains("PLTE" + String(colours, Charsets.ISO_8859_1)))
-        assertTrue(picture.contentEquals(ImportedBook.pdfPictures(bytes).single()))
+        assertTrue(picture.contentEquals(PdfFile(bytes).pictures().single()))
     }
 
     /* A Kindle picture record can carry bytes ahead of the picture; the
@@ -493,7 +613,8 @@ class ImportedBookTest {
 
     /* One page, two JPEG pictures named from its resource dictionary. */
     private fun pdfPage(text: String, images: List<ByteArray>): ByteArray {
-        val stream = "BT $text ET".toByteArray()
+        val drawn = images.indices.joinToString("") { " /Im$it Do" }
+        val stream = "BT $text ET$drawn".toByteArray()
         val objs = ArrayList<String>()
         val xobj = StringBuilder()
         images.forEachIndexed { i, bytes ->
