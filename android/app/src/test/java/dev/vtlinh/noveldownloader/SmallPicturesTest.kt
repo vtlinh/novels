@@ -41,4 +41,10 @@ class SmallPicturesTest {
         assertFalse(ChapterImages.captionLookDue("Chapter 33.txt", "x/scenes/Chapter 33.png", "", now))
         assertTrue(ChapterImages.captionLookDue("Chapter 33.txt", "x/scenes/Chapter 33.webp", "", now))
     }
+
+    @Test
+    fun `a picture's own address says which novel folder it is in`() {
+        assertEquals("The Novel", ChapterImages.novelFolderNameOf("primary:Novels/The Novel/scenes/Chapter 1.png"))
+        assertEquals(null, ChapterImages.novelFolderNameOf("Chapter 1.png"))
+    }
 }

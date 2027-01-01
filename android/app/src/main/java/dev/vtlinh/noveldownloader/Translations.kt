@@ -120,9 +120,7 @@ object Translations {
        request that never got an answer (offline, timeout, dropped socket). */
     fun recoveryVerdict(httpCode: Int?, transport: Boolean): RecoveryVerdict = when {
         httpCode == 404 || httpCode == 410 -> RecoveryVerdict.DROP
-        httpCode == 401 || httpCode == 403 || httpCode == 408 || httpCode == 429 -> RecoveryVerdict.KEEP
-        httpCode != null && httpCode in 500..599 -> RecoveryVerdict.KEEP
-        httpCode == null && transport -> RecoveryVerdict.KEEP
+        httpCode == 401 || httpCode == 403 || worthWaitingOut(httpCode, transport) -> RecoveryVerdict.KEEP
         else -> RecoveryVerdict.COUNT
     }
 

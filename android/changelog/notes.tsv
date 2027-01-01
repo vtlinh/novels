@@ -5,6 +5,8 @@
 # (tools/seal-changelog.py).
 	Chapter pictures take about a twentieth of the space, and the ones you already have are made smaller too
 	Chapter pictures that take long to make now arrive by themselves, and a chapter with several pictures shows each one
+	Pictures of novels marked as read are now also removed for novels downloaded with older versions of the app
+1.53.30	A translation is never paid for twice when the phone fails to list a novel's files. Old folders are brought up to date, and compression comes back to a folder it could not open.
 1.53.29	The chapter list's scroll handle covers the whole novel, Logs stays where you scrolled, and the Browser's download banner no longer flickers
 1.53.28	Counts once how much of your library was saved by older versions of the app, and sends only the totals. Nothing in your library changes
 1.53.27	Novels from Vietnamese sites are translated again when translation is on, and a translation cut off in the background is not paid for twice

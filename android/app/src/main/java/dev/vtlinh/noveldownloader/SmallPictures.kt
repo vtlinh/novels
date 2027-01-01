@@ -128,10 +128,10 @@ object SmallPictures {
         var before = 0L
         var after = 0L
         var count = 0
-        for ((slug, images) in store.picturesNotEnding(folder, EXT)) {
+        for ((novel, images) in picturesByFolder(store, folder)) {
+            val (slug, dirName) = novel
             try {
-                val dirName = store.dirNameFor(folder, slug) ?: store.dirNameOrGuess(folder, slug, "")
-                val shelf = ChapterImages.PictureFolder.open(ctx, folder, dirName, slug)
+                val shelf = ChapterImages.PictureFolder.open(ctx, folder, dirName, slug, make = false)
                 if (shelf == null) { settled = false; continue }
                 for (image in images) {
                     /* a download may be moving its chapters to new names */
@@ -157,6 +157,15 @@ object SmallPictures {
         if (count > 0) log("made $count saved picture(s) smaller, ${Storage.format(before)} is now ${Storage.format(after)}")
         if (settled) ctx.appPrefs.edit().putString(DONE_KEY, folder).apply()
     }
+
+    /* The pictures to look at, by novel and the name of the folder they are
+       in. The address a picture was saved at says which folder that is; the
+       one on record, or the guess, is for an old row without one. */
+    private fun picturesByFolder(store: DownloadStore, folder: String): Map<Pair<String, String>, List<String>> =
+        store.picturesNotEnding(folder, EXT).groupBy { (slug, image) ->
+            slug to (ChapterImages.novelFolderNameOf(image)
+                ?: store.dirNameFor(folder, slug) ?: store.dirNameOrGuess(folder, slug, ""))
+        }.mapValues { (_, pictures) -> pictures.map { it.second } }
 
     private fun log(msg: String) = DownloadService.appendLog("image: $msg")
 }

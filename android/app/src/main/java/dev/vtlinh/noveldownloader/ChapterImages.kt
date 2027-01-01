@@ -1386,6 +1386,15 @@ object ChapterImages {
         return if (image.isEmpty()) base else "$base/$image"
     }
 
+    /* The pictures folder a stored document id lies in; null for an older
+       record, which is a bare file name. */
+    fun picturesFolderOf(stored: String): String? =
+        stored.substringBeforeLast('/', "").takeIf { it.endsWith("/" + Scenes.DIR) }
+
+    /* The name of the novel folder that one is in. */
+    fun novelFolderNameOf(stored: String): String? =
+        picturesFolderOf(stored)?.removeSuffix("/" + Scenes.DIR)?.substringAfterLast('/')
+
     /* A stored value with a slash is the provider's document id from
        the write. A bare filename is the older row — guess the path. */
     fun resolveImageDocId(rootId: String, dirName: String, stored: String): String {
@@ -1552,11 +1561,11 @@ object ChapterImages {
         }
 
         companion object {
-            /* Made if it is missing. null when the folders cannot be listed:
+            /* Made if it is missing and `make`. null when the folders cannot be listed:
                taking that for "no scenes/ here" would make a second one. So
                would two saves at once, hence one caller at a time. */
             @Synchronized
-            fun open(ctx: Context, folder: String, dirName: String, slug: String): PictureFolder? {
+            fun open(ctx: Context, folder: String, dirName: String, slug: String, make: Boolean = true): PictureFolder? {
                 val cr = ctx.contentResolver
                 val tree = Uri.parse(folder)
                 fun list(id: String) = try {
@@ -1565,7 +1574,7 @@ object ChapterImages {
                 fun List<Saf.Entry>.dir(name: String) = firstOrNull { it.isDir && it.name == name }?.docId
                 val novel = list(Saf.rootId(tree))?.dir(dirName) ?: return null
                 val scenes = (list(novel) ?: return null).dir(Scenes.DIR)
-                    ?: DocumentsContract.createDocument(
+                    ?: if (!make) return null else DocumentsContract.createDocument(
                         cr, DocumentsContract.buildDocumentUriUsingTree(tree, novel),
                         DocumentsContract.Document.MIME_TYPE_DIR, Scenes.DIR,
                     )?.let { DocumentsContract.getDocumentId(it) }
