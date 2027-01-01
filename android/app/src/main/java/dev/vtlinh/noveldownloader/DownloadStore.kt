@@ -450,13 +450,6 @@ class DownloadStore private constructor(context: Context) :
     fun touchNovel(folder: String, slug: String, now: Long) =
         updateNovel(folder, slug, "last_dl=?", now)
 
-    /* ---- one-time root-folder scan marker ---- */
-
-    fun isScanned(folder: String): Boolean = text("scanned", "at", "folder=?", folder) != null
-
-    fun markScanned(folder: String, now: Long) =
-        exec("INSERT OR REPLACE INTO scanned(folder,at) VALUES(?,?)", folder, now)
-
     fun setDiskCount(folder: String, slug: String, n: Int) =
         updateNovel(folder, slug, "disk_count=?", n)
 

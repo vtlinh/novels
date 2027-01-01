@@ -985,20 +985,22 @@ class DownloadEngine(
         val files = Folder.resolve(onDisk.map { it.toItem() }, emptyList())
             .source.filterKeys { it in unknown }.toList()
         val listed = inSiteOrder.map { Renumber.Listed(it.url, it.filename, it.num, it.text) }
+        val inPlace = inSiteOrder.filter { byUrl[it.url] == it.filename }.mapTo(HashSet()) { it.url }
+        /* page -> file, pages that already have a file of their own included */
         fun match(of: List<Pair<String, String>>): Map<String, String>? {
             val firstLines = HashMap<String, String>()
             for ((name, ref) in of) {
                 if (stopRequested) return null
                 Zips.firstLine(cr, treeUri, ref)?.let { firstLines[name] = it }
             }
-            val all = Renumber.byHeading(listed, firstLines)
+            val all = Renumber.byHeading(listed, firstLines, inPlace)
             val new = all.filterKeys { it !in byUrl }
             OldFormats.logMatching(
                 context, files = files.size, tried = of.size, unread = of.size - firstLines.size, matched = new.size,
                 hasPage = all.size - new.size, why = Renumber.whyUnmatched(listed, firstLines, all.values),
             )
             /* not one file could be opened: the folder, not the headings */
-            return new.takeIf { firstLines.isNotEmpty() }
+            return all.takeIf { firstLines.isNotEmpty() }
         }
         if (files.size < unknown.size) OldFormats.logNotRead(context, "noFile", unknown.size - files.size)
         if (files.isEmpty()) return emptyMap()
@@ -1008,10 +1010,12 @@ class DownloadEngine(
             val sample = match(files.filterIndexed { i, _ -> i % step == 0 }) ?: return null
             if (sample.isEmpty()) return sample
         }
-        val matched = match(files) ?: return null
+        val told = match(files) ?: return null
+        val matched = told.filterKeys { it !in byUrl }
         val found = Renumber.withoutPushing(
             matched, inSiteOrder.associate { it.url to it.filename },
-            files.mapTo(HashSet()) { it.first } - matched.values.toSet(),
+            /* a second copy of a chapter that has its file may be moved aside */
+            files.mapTo(HashSet()) { it.first } - told.values.toSet(),
         )
         if (found.size < matched.size) OldFormats.logHeldBack(context, matched.size - found.size)
         if (found.isNotEmpty()) log("recognised ${found.size} of ${files.size} chapter file(s) by their headings")
@@ -1112,8 +1116,12 @@ class DownloadEngine(
     }
 
     /* `filesTold`: the novel's files were looked at, and those without a page
-       matched to one where their heading allows it. */
-    class SiteStatus(site: Site, doc: org.jsoup.nodes.Document, val total: Int, val filesTold: Boolean = false) {
+       matched to one where their heading allows it. `missing`: how many listed
+       chapters have no file, null when the folder was not looked into. */
+    class SiteStatus(
+        site: Site, doc: org.jsoup.nodes.Document, val total: Int,
+        val filesTold: Boolean = false, val missing: Int? = null,
+    ) {
         val completed = site.isCompleted(doc)
         val info = NovelPageInfo.from(site, doc)
     }
@@ -1263,7 +1271,16 @@ class DownloadEngine(
            page in the middle of the novel as its end, and the next check
            would splice the rest of the book away. */
         saveResumePoint(store, folderKey, site, base, slug, walk)
-        SiteStatus(site, doc, siteOrdered.size, filesTold)
+        /* counted in the folder: a copy moved aside above leaves a chapter
+           missing that the number of files does not show */
+        val missing = if (dir == null || !filesTold) null else {
+            val kids = Saf.childrenOrNull(context.contentResolver, treeUri, DocumentsContract.getDocumentId(dir.uri))
+            kids?.ifEmpty { null }?.let { listing ->
+                val here = savedChapters(treeUri, listing).mapTo(HashSet()) { it.first }
+                siteOrdered.count { it.filename !in here }
+            }
+        }
+        SiteStatus(site, doc, siteOrdered.size, filesTold, missing)
     }
 
     private fun resumePageUrl(site: Site, base: String, slug: String, page: Int) =

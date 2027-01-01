@@ -186,7 +186,8 @@ object NovelCheck {
         res: DownloadEngine.SiteStatus,
         local: Int,
     ): Result {
-        val complete = res.completed && local >= res.total
+        val missing = res.missing ?: maxOf(0, res.total - local)
+        val complete = res.completed && missing == 0
         try {
             /* deleted while its page was being read: saving would bring it back */
             if (rec.url.isNotEmpty() && store.novel(folder, rec.slug) == null) return Result(url, res.total, complete, 0)
@@ -203,7 +204,7 @@ object NovelCheck {
         } catch (e: Exception) {
             DownloadService.appendLog("Could not save the check for $display — ${e.message}")
         }
-        return Result(url, res.total, complete, maxOf(0, res.total - local))
+        return Result(url, res.total, complete, missing)
     }
 
     /* One novel the Library (or auto-check) wants visited. `display` is the
@@ -256,8 +257,8 @@ object NovelCheck {
             (!LibraryRow.settled(rec.complete, rec.total, local) ||
                 store.chapterOrderCount(folder, rec.slug) == 0 || headingsUntried(context, store, folder, rec.slug, local))
 
-    /* a new key after v1.53.40, which skipped some novels without saying so */
-    const val HEADINGS_TRIED = "headingsRead:"
+    /* a new key whenever more headings can be told apart than before, last after v1.53.41 */
+    const val HEADINGS_TRIED = "headingsTold:"
 
     /* how often a novel whose files could not be opened is visited for them */
     private const val HEADING_TRIES = 3

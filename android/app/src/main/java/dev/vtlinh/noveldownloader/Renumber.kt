@@ -525,8 +525,12 @@ object Renumber {
         val title = titleKey(Extractor.cleanEncoding(linkText))
     }
 
-    private fun titleKey(heading: String): String =
-        Extractor.parseHeading(SiteStamps.strip(heading)).second.trim().lowercase()
+    /* Letters and digits only: quotes, dashes and spaces are typed one way in a
+       link and another in a file. */
+    private fun titleKey(heading: String): String {
+        val title = Extractor.parseHeading(SiteStamps.strip(heading)).second.trim().lowercase()
+        return title.filter { it.isLetterOrDigit() }.ifEmpty { title }
+    }
 
     /* Which listed chapter each file holds, page -> filename, for files with
        no page on record: a library from before pages were recorded, one
@@ -537,11 +541,22 @@ object Renumber {
        files are named by look alike, and trusting one for the other recorded
        every file's neighbour. So the heading has to say it: by its title, with
        the same number, or 0, which is how an unnumbered chapter used to be
-       written. Chapters that share a title are taken in order, and only when
-       as many files hold it as the list has, each with its number. A heading
-       without a title needs a number that one chapter alone has. What is left
-       counts only for the file already standing in that chapter's place. */
-    fun byHeading(listed: List<Listed>, firstLines: Map<String, String>): Map<String, String> {
+       written, or a number the title itself gives: a link like "Chapter 2962:
+       Chapter 2960: Title" was once filed as 2960. Chapters that share a title
+       are taken in order, and only when as many files hold it as the list has,
+       each with its number. Where the heading or the list gives no title, it
+       takes a number that one chapter alone has. What is left counts only for
+       the file already standing in that chapter's place.
+
+       `inPlace` is the pages whose own file already has the right name. Once
+       nearly all do, the files and the list number alike, and a file in its
+       place with the right number and a title the list does not have is that
+       chapter too: the site has changed the title since. */
+    fun byHeading(
+        listed: List<Listed>,
+        firstLines: Map<String, String>,
+        inPlace: Set<String> = emptySet(),
+    ): Map<String, String> {
         class Held(val name: String, val num: Int, val title: String) {
             val place = PLACE.matchEntire(name)?.groupValues?.get(1)?.toIntOrNull()
         }
@@ -550,31 +565,40 @@ object Renumber {
         }
         val heldAs = held.groupBy { it.title }
         val perNum = listed.groupingBy { it.num }.eachCount()
+        val perNumUntitled = listed.filter { it.title.isEmpty() }.groupingBy { it.num }.eachCount()
+        val titles = listed.mapTo(HashSet()) { it.title }
+        /* a title that is some chapter's own says more than a number does */
+        fun saysNoChapter(f: Held) = f.title.isEmpty() || f.title !in titles
         val out = HashMap<String, String>()
         for ((title, chapters) in listed.groupBy { it.title }) {
             val files = heldAs[title].orEmpty()
             if (title.isEmpty()) {
-                val byNum = files.groupBy { it.num }
+                val byNum = held.filter(::saysNoChapter).groupBy { it.num }
                 for (ch in chapters) {
-                    if (perNum[ch.num] == 1) byNum[ch.num]?.singleOrNull()?.let { out[ch.url] = it.name }
+                    val file = byNum[ch.num]?.singleOrNull() ?: continue
+                    /* an extra carries the number before it, but would have its own title */
+                    val perNumHere = if (file.title.isEmpty()) perNum else perNumUntitled
+                    if (perNumHere[ch.num] == 1) out[ch.url] = file.name
                 }
                 continue
             }
             if (files.size != chapters.size || (files.size > 1 && files.any { it.place == null })) continue
             val pairs = chapters.zip(files.sortedBy { it.place })
-            if (pairs.all { (ch, f) -> f.num == ch.num || (f.num == 0 && files.size == 1) }) {
+            val ownNum = TITLE_NUM.find(title)?.groupValues?.get(1)?.toIntOrNull()
+            if (pairs.all { (ch, f) -> f.num == ch.num || (files.size == 1 && (f.num == 0 || ownNum == ch.num)) }) {
                 for ((ch, f) in pairs) out[ch.url] = f.name
             }
         }
         val taken = out.values.toHashSet()
         val byName = held.associateBy { it.name }
         val listedByNum = listed.groupBy { it.num }
+        val agree = 10 * listed.count { it.url in inPlace || out[it.url] == it.want } >= 9 * listed.size
         for (ch in listed) {
             if (ch.url in out) continue
             val there = byName[ch.want]?.takeIf { it.name !in taken && it.num == ch.num } ?: continue
             /* a run of unnumbered extras all carry the number before them */
             val could = listedByNum.getValue(ch.num)
-                .filter { it.title == there.title || it.title.isEmpty() || there.title.isEmpty() }
+                .filter { it.title == there.title || it.title.isEmpty() || there.title.isEmpty() || (agree && there.title !in titles) }
             if (could.singleOrNull() === ch) out[ch.url] = there.name
         }
         return out
@@ -596,6 +620,7 @@ object Renumber {
         }.eachCount()
     }
 
+    private val TITLE_NUM = Regex("""^(?:end)?chapter(\d+)""")   // of a titleKey; "_End" marks a last chapter
     private val PLACE = Regex("""Chapter (\d+)\.txt""")
 
     /* `found` (page -> filename) without the moves that would push out a file
