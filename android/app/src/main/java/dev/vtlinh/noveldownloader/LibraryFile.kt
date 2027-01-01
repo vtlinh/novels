@@ -287,9 +287,10 @@ object LibraryFile {
         }
     }
 
-    /* `sizes` is what the records file may measure: one size, or two while a
-       new one is taking the old one's place. A replacement cut short leaves
-       either, and both are ours. -1 is a size the phone won't tell. */
+    /* `sizes` is what the records file may measure: the old and the new one
+       while a replacement is under way, since one cut short leaves either;
+       then what the folder told and what was written. -1 is a size the phone
+       won't tell. */
     internal fun isExpected(size: Long, sizes: String?): Boolean =
         size < 0 || sizes.orEmpty().split(' ').any { it == size.toString() }
 
@@ -310,12 +311,12 @@ object LibraryFile {
                 val packed = File(file.path + ".gz")
                 try {
                     GZIPOutputStream(packed.outputStream()).use { zip -> file.inputStream().use { it.copyTo(zip) } }
-                    val size = packed.length().toString()
-                    prefs.edit().putString(SIZE_KEY, listOfNotNull(shelf.entry(Kept.RECORDS)?.size?.toString(), size).joinToString(" ")).commitOrThrow()
+                    /* What the folder tells is what is compared later, but it can
+                       be missing or late, so the size written always counts too. */
+                    fun sizes() = listOfNotNull(shelf.entry(Kept.RECORDS)?.size, packed.length()).joinToString(" ")
+                    prefs.edit().putString(SIZE_KEY, sizes()).commitOrThrow()
                     shelf.replace(Kept.RECORDS) { out -> packed.inputStream().use { it.copyTo(out) } }
-                    prefs.edit().putString(HASH_KEY, made)
-                        /* as the folder tells it, which is what it is compared with */
-                        .putString(SIZE_KEY, shelf.entry(Kept.RECORDS)?.size?.toString() ?: size).commitOrThrow()
+                    prefs.edit().putString(HASH_KEY, made).putString(SIZE_KEY, sizes()).commitOrThrow()
                 } finally {
                     packed.delete()
                 }
@@ -366,7 +367,7 @@ object LibraryFile {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun log(msg: String) = DownloadService.appendLog("library: $msg")
+    internal fun log(msg: String) = DownloadService.appendLog("library: $msg")
 
     private class TableRows(private val db: SQLiteDatabase) : SavedLibrary.Db {
         override fun columns(table: String): List<String> {

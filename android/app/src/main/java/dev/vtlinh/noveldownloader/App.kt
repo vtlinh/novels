@@ -56,7 +56,7 @@ class App : Application() {
                         val replaced = withContext(Dispatchers.IO) {
                             try { LibraryFile.sync(applicationContext) } catch (e: Exception) {
                                 /* the folder in use stays in use, so the work goes on */
-                                DownloadService.appendLog("library: could not look at the folder (${e.message})")
+                                LibraryFile.log("could not look at the folder (${e.message})")
                                 false
                             }
                         }
