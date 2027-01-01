@@ -75,11 +75,11 @@ data class SpeechEdit(
 }
 
 object SpeechEdits {
-    private const val PREFS = "speechEdits"
-    private const val USER_KEY = "user"
+    internal const val PREFS = "speechEdits"
+    internal const val USER_KEY = "user"
     private const val DISABLED = 256   // @Voice flag bit: rule is turned off
 
-    private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    internal fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     private const val EMOJI =
         "([\\u00A9\\u00AE\\u200D\\u203C\\u2049\\u2122\\u2139\\u2194-\\u21AA\\u231A-\\u231B" +

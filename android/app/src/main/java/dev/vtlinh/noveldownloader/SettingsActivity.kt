@@ -8,7 +8,6 @@ import android.widget.EditText
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
@@ -38,14 +37,17 @@ class SettingsActivity : AppCompatActivity() {
     /* bumped on every scan so a slower walk cannot overwrite a newer folder */
     private var storageGen = 0
 
-    private val pickFolder =
-        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
-            if (uri != null) {
-                Saf.adoptTree(this, uri)
-                updateFolderLabel()
-                refreshStorage()
-            }
+    private val pickFolder = FolderPick(this) { picked ->
+        if (picked) {
+            updateFolderLabel()
+            refreshStorage()
         }
+    }
+
+    /* The folder's own settings were read in after this screen was filled.
+       What its fields hold is the old ones, and saving those would undo it. */
+    private val filledAt = LibraryFile.restores.value
+    private fun settingsReplaced() = LibraryFile.restores.value != filledAt
 
     /* Android does not deliver onFocusChange(false) when the screen is torn
        down, so the focus-loss save alone lost the key whenever it was typed
@@ -62,7 +64,7 @@ class SettingsActivity : AppCompatActivity() {
         setContentView(R.layout.activity_settings)
 
         findViewById<TextView>(R.id.backBtn).setOnClickListener { finish() }
-        findViewById<TextView>(R.id.folderBtn).setOnClickListener { pickFolder.launch(null) }
+        findViewById<TextView>(R.id.folderBtn).setOnClickListener { pickFolder.launch() }
 
         for ((pref, id) in KEY_FIELDS) {
             findViewById<EditText>(id).apply {
@@ -252,6 +254,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun saveAutoImage() {
+        if (settingsReplaced()) return
         fun number(id: Int, default: Int, range: IntRange) =
             findViewById<EditText>(id).settleNumber(default, range)
         fun ticked(id: Int) = findViewById<CheckBox>(id).isChecked
@@ -280,6 +283,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun saveKeys() {
         val edit = prefs.edit()
         for ((pref, id) in KEY_FIELDS) {
+            if (pref == "slackChannelId" && settingsReplaced()) continue   // the others are never in the folder
             edit.putString(pref, findViewById<EditText>(id).text.toString().trim())
         }
         edit.apply()

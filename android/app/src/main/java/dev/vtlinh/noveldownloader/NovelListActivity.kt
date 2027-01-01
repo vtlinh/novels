@@ -54,6 +54,12 @@ class NovelListActivity : AppCompatActivity() {
         private const val PREF_READ_TAB = "libraryShowRead"
 
         private const val COVERS_PER_REDRAW = 5
+
+        /* The app from the top, with no screen left from before. */
+        fun startAgain(context: android.content.Context) = context.startActivity(
+            Intent(context, NovelListActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+        )
     }
 
     private val prefs by lazy { appPrefs }
@@ -105,6 +111,7 @@ class NovelListActivity : AppCompatActivity() {
 
         /* share target */
         if (savedInstanceState == null) handleIncomingShare(intent)
+        download.goOn()
 
         /* Only while this screen is visible. The Library stays alive behind
            the reader, and collecting from a bare launch ran the full render
@@ -251,8 +258,10 @@ class NovelListActivity : AppCompatActivity() {
        so an unexpectedly empty list can explain itself */
     @Volatile private var sourceInfo = ""
 
-    /* The library folder this screen has already looked through. */
-    private var scannedFolder: String? = null
+    /* The library folder this screen has already looked through, and the
+       saved libraries read in by then: one read in later may have come with
+       other novels. */
+    private var scannedFolder: Pair<String, Int>? = null
 
     /* Reads the list from the DB, after looking through the library folder
        once each time this screen opens (scanFolder below). */
@@ -411,7 +420,10 @@ class NovelListActivity : AppCompatActivity() {
        One at a time: a check lists the novels too, beside the list on screen. */
     @Synchronized
     private fun scanFolder(folder: String): String {
-        if (scannedFolder == folder) return ""
+        if (scannedFolder == folder to LibraryFile.restores.value) return ""
+        /* first, or the novels it knows would be listed by their folder names */
+        if (LibraryFile.sync(this)) runOnUiThread { startAgain(this) }
+        val look = folder to LibraryFile.restores.value
         val treeUri = Uri.parse(folder)
         fun children(docId: String) = Saf.children(contentResolver, treeUri, docId, includeSize = false)
 
@@ -481,7 +493,7 @@ class NovelListActivity : AppCompatActivity() {
                     try { store.claimFolderNameIfFree(folder, name, slug) } catch (e: Exception) {}
                 }
             }
-            scannedFolder = folder
+            scannedFolder = look
         } catch (e: Exception) {
             return " scan:${e.message}"
         }
@@ -563,7 +575,7 @@ class NovelListActivity : AppCompatActivity() {
             val message = pendingFinalStatus
             pendingFinalStatus = null
             fun say(ordinary: String) {
-                if (message != null || !importing) status.text = message ?: ordinary
+                if (message != null || !importing) status.text = message ?: LibraryFile.notice ?: ordinary
             }
             if (listing.all.isEmpty()) {
                 clearList(list)
