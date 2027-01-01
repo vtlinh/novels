@@ -1931,7 +1931,8 @@ class ReaderActivity : AppCompatActivity() {
     /* Nothing is left to say. A last chapter that could not be read was not
        heard, so the novel is not finished either. */
     private fun stopAtEnd() {
-        val heardLast = loadedChapters.lastOrNull()?.idx == chapters?.ordered?.lastIndex
+        val lastHeard = loadedChapters.lastOrNull()?.idx
+        val heardLast = lastHeard != null && lastHeard == chapters?.ordered?.lastIndex
         stopTts()
         if (heardLast && !asDocument()) slug?.let { FinishedNovel.heardToTheEnd(this, it) }
     }

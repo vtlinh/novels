@@ -56,7 +56,9 @@ object FinishedNovel {
     /* The story is complete and its last chapter is the one just heard.
        Either every chapter is here, or the one read aloud last is numbered as
        the last: a finished novel of which only the first part was downloaded
-       is not finished by its reader. */
+       is not finished by its reader. One the site never counted goes by what
+       is here, as its Complete tag in the Library does. Files past the site's
+       count, which cost it that tag, do not matter here. */
     fun isFinished(complete: Boolean, total: Int, local: Int, ttsPos: String?): Boolean =
         complete && ((local > 0 && local >= total) || LibraryUnread.atLast(ttsPos, total, local))
 
