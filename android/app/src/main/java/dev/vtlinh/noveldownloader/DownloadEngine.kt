@@ -985,7 +985,6 @@ class DownloadEngine(
         val files = Folder.resolve(onDisk.map { it.toItem() }, emptyList())
             .source.filterKeys { it in unknown }.toList()
         val listed = inSiteOrder.map { Renumber.Listed(it.url, it.filename, it.num, it.text) }
-        val inPlace = inSiteOrder.filter { byUrl[it.url] == it.filename }.mapTo(HashSet()) { it.url }
         /* page -> file, pages that already have a file of their own included */
         fun match(of: List<Pair<String, String>>): Map<String, String>? {
             val firstLines = HashMap<String, String>()
@@ -993,7 +992,7 @@ class DownloadEngine(
                 if (stopRequested) return null
                 Zips.firstLine(cr, treeUri, ref)?.let { firstLines[name] = it }
             }
-            val all = Renumber.byHeading(listed, firstLines, inPlace)
+            val all = Renumber.byHeading(listed, firstLines, byUrl)
             val new = all.filterKeys { it !in byUrl }
             OldFormats.logMatching(
                 context, files = files.size, tried = of.size, unread = of.size - firstLines.size, matched = new.size,

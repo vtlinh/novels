@@ -15,7 +15,7 @@ object FolderScan {
         return slugFrom(vn)
     }
 
-    private fun slugFrom(name: String) =
+    fun slugFrom(name: String) =
         Extractor.sanitize(name).lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
 
     /* Folder name to the slug of the novel living in it. A novel whose own
@@ -38,6 +38,12 @@ object FolderScan {
         settle { home, name -> home.title == name }
         settle { home, name -> Ownership.sameSlug(home.slug, slugOf(name)) }
         return owners
+    }
+
+    /* Whether a novel on record might still be looked for under this name. */
+    fun wanted(folderName: String, homes: List<Home>): Boolean {
+        val slug = slugOf(folderName)
+        return homes.any { it.title == folderName || Ownership.sameSlug(it.slug, slug) }
     }
 
     /* A slug no novel has yet. Two folders can hold the same book, one under

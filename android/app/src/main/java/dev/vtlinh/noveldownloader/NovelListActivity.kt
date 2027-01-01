@@ -254,9 +254,8 @@ class NovelListActivity : AppCompatActivity() {
     /* The library folder this screen has already looked through. */
     private var scannedFolder: String? = null
 
-    /* The list itself is pure DB reads. The library folder is looked through
-       once each time this screen opens (scanFolder below), and what it finds
-       is folded into the registry. */
+    /* Reads the list from the DB, after looking through the library folder
+       once each time this screen opens (scanFolder below). */
     private fun rows(): List<Row> {
         val folder = folderKey ?: return emptyList()
         var err = ""
@@ -271,7 +270,7 @@ class NovelListActivity : AppCompatActivity() {
         if (!granted) err += " folder-access-lost"
         /* not during a download, which may be about to record the folder it
            writes into: the list is drawn again when it ends */
-        if (granted && scannedFolder != folder && !DownloadService.isBusy()) err += scanFolder(folder)
+        if (granted && !DownloadService.isBusy()) err += scanFolder(folder)
 
         val all = LinkedHashMap<String, NovelRec>()
         try {
@@ -409,9 +408,13 @@ class NovelListActivity : AppCompatActivity() {
     /* Puts every folder that holds chapters on record, so that it can be read
        or deleted here, whether it was copied in or left behind by a novel no
        longer on record. One query for each directory (DocumentFile's per-file
-       queries took minutes on big folders), and only the folders nobody is on
-       record for are opened. Returns an error tag or "". */
+       queries took minutes on big folders), and a folder on record is opened
+       only while its chapters are still uncounted. Returns an error tag or "".
+
+       One at a time: a check lists the novels too, beside the list on screen. */
+    @Synchronized
     private fun scanFolder(folder: String): String {
+        if (scannedFolder == folder) return ""
         val treeUri = Uri.parse(folder)
         fun children(docId: String) = Saf.children(contentResolver, treeUri, docId, includeSize = false)
 
@@ -438,6 +441,9 @@ class NovelListActivity : AppCompatActivity() {
                     title = store.getTitle(folder, it.slug) ?: Extractor.sanitize(it.title),
                 )
             }
+            /* a novel marked as garbage keeps its mark: a folder it left
+               behind is listed under another slug */
+            taken += Garbage.all(prefs)
             val owners = FolderScan.owners(dirs.keys, homes)
             for ((name, docId) in dirs) {
                 val owner = owners[name]
@@ -451,8 +457,7 @@ class NovelListActivity : AppCompatActivity() {
                 val count = countIn(docId)
                 if (count == 0) continue   // not a novel folder
                 val slug = FolderScan.freeSlug(name, taken)
-                val key = Ownership.normKey(slug)
-                taken.add(key)
+                taken.add(Ownership.normKey(slug))
                 store.registerNovel(folder, slug, "", name, 0L)
                 store.setDiskCount(folder, slug, count)
                 /* We are LOOKING AT the directory, so record it. Storing the
@@ -470,11 +475,12 @@ class NovelListActivity : AppCompatActivity() {
                    the folder unclaimed, unrecorded and (the scan writes no
                    chapter rows) invisible to every ownership test — so the next
                    novel whose title sanitises to the same name moves straight
-                   in and adopts this book's chapters as its own. */
-                try { store.claimFolderNameIfFree(folder, name, slug) } catch (e: Exception) {}
-                /* its chapters are still here, so a mark left from an earlier
-                   removal would only hide them where nobody can delete them */
-                Garbage.unmark(prefs, key)
+                   in and adopts this book's chapters as its own. Not a name
+                   a novel on record may still go by: taken from it, its next
+                   download would start over in a fresh folder. */
+                if (!FolderScan.wanted(name, homes)) {
+                    try { store.claimFolderNameIfFree(folder, name, slug) } catch (e: Exception) {}
+                }
             }
             scannedFolder = folder
         } catch (e: Exception) {
@@ -1020,8 +1026,12 @@ class NovelListActivity : AppCompatActivity() {
                    danger was being tried alongside the recorded name, where
                    the provider's enumeration order decided which of two
                    colliding novels got deleted. */
+                fun othersFolder(name: String) =
+                    store.novels(folder).any { it.slug != slug && store.dirNameFor(folder, it.slug) == name }
                 val dir = kids.firstOrNull { it.isDir && it.name == dirName }
-                    ?: kids.firstOrNull { it.isDir && FolderScan.slugOf(it.name) == slug }
+                    ?: kids.firstOrNull {
+                        it.isDir && FolderScan.slugOf(it.name) == slug && !othersFolder(it.name)
+                    }
                 if (dir != null) {
                     deleted = Saf.delete(contentResolver, treeUri, dir.docId)
                 } else if (row.local > 0 && filesStillThere(folder, slug)) {

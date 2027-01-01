@@ -169,18 +169,46 @@ class RenumberTest {
     fun `a list without titles is matched by number`() {
         val list = listed(284 to "Chapter 284", 285 to "Chapter 285", 285 to "Interlude", 286 to "Chapter 286", 287 to "Chapter 287")
         val files = mapOf(
-            "Chapter 3.txt" to "Chapter 286: The Most Powerful!", "Chapter 4.txt" to "Chapter 287: Blood Divinity",
+            "Chapter 286.txt" to "Chapter 286: The Most Powerful!", "Chapter 287.txt" to "Chapter 287: Blood Divinity",
         )
-        assertEquals(mapOf("u4" to "Chapter 3.txt", "u5" to "Chapter 4.txt"), Renumber.byHeading(list, files))
+        assertEquals(mapOf("u4" to "Chapter 286.txt", "u5" to "Chapter 287.txt"), Renumber.byHeading(list, files))
         assertEquals(
-            mapOf("u2" to "Chapter 9.txt"),
-            Renumber.byHeading(list, mapOf("Chapter 9.txt" to "Chapter 285: The Lightning Cloud")),
+            mapOf("u2" to "Chapter 285.txt"),
+            Renumber.byHeading(list, mapOf("Chapter 285.txt" to "Chapter 285: The Lightning Cloud")),
         )
         /* a title of some other chapter's is believed over the number */
         assertEquals(
-            mapOf("u5" to "Chapter 4.txt"),
-            Renumber.byHeading(list, files + ("Chapter 3.txt" to "Chapter 286: Interlude")),
+            mapOf("u5" to "Chapter 287.txt"),
+            Renumber.byHeading(list, files + ("Chapter 286.txt" to "Chapter 286: Interlude")),
         )
+    }
+
+    @Test
+    fun `a number alone is not believed where it may mean another chapter`() {
+        /* the extra after a chapter whose title the site has changed */
+        val extra = listed(5 to "Chapter 5: Foo", 5 to "Chapter 5")
+        assertEquals(emptyMap<String, String>(), Renumber.byHeading(extra, mapOf("Chapter 5.txt" to "Chapter 5: Bar")))
+        /* named by position and numbered two lower by an older rule */
+        val list = listed(*(1..10).map { it to "Chapter $it" }.toTypedArray())
+        val linked = (1..4).associate { "u$it" to "Chapter $it.txt" }
+        for (title in listOf("", ": Some Title")) {
+            val lower = (5..10).associate { "Chapter $it.txt" to "Chapter ${it - 2}$title" }
+            val told = Renumber.byHeading(list, lower, linked)
+            val unplaced = lower.keys - told.values.toSet()
+            val wants = (1..10).associate { "u$it" to "Chapter $it.txt" }
+            assertEquals(emptyMap<String, String>(), Renumber.withoutPushing(told, wants, unplaced))
+        }
+        /* the title gives another number than the heading */
+        assertEquals(
+            emptyMap<String, String>(),
+            Renumber.byHeading(listed(2 to "Chapter 2", 3 to "Chapter 3"), mapOf("Chapter 3.txt" to "Chapter 3: Chapter 5: Some Title")),
+        )
+    }
+
+    @Test
+    fun `two numbers in a title stay apart`() {
+        val list = listed(1 to "Chapter 1: Battle (1/2)", 2 to "Chapter 2: Battle 12")
+        assertEquals(mapOf("u2" to "Chapter 2.txt"), Renumber.byHeading(list, mapOf("Chapter 2.txt" to "Chapter 2: Battle 12")))
     }
 
     @Test
@@ -208,11 +236,11 @@ class RenumberTest {
     fun `a new title is believed once nearly every other file is in place`() {
         val list = listed(*(1..10).map { it to "Chapter $it: T$it" }.toTypedArray())
         val files = mapOf("Chapter 10.txt" to "Chapter 10: Contrac")
-        assertEquals(emptyMap<String, String>(), Renumber.byHeading(list, files, setOf("u1", "u2")))
-        assertEquals(mapOf("u10" to "Chapter 10.txt"), Renumber.byHeading(list, files, (1..9).mapTo(HashSet()) { "u$it" }))
+        assertEquals(emptyMap<String, String>(), Renumber.byHeading(list, files, (1..2).associate { "u$it" to "Chapter $it.txt" }))
+        assertEquals(mapOf("u10" to "Chapter 10.txt"), Renumber.byHeading(list, files, (1..9).associate { "u$it" to "Chapter $it.txt" }))
         assertEquals(
             emptyMap<String, String>(),
-            Renumber.byHeading(list, mapOf("Chapter 10.txt" to "Chapter 9: Contrac"), (1..9).mapTo(HashSet()) { "u$it" }),
+            Renumber.byHeading(list, mapOf("Chapter 10.txt" to "Chapter 9: Contrac"), (1..9).associate { "u$it" to "Chapter $it.txt" }),
         )
     }
 

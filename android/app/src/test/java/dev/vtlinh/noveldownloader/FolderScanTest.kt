@@ -39,6 +39,12 @@ class FolderScanTest {
         assertEquals(mapOf(english to titled.slug), FolderScan.owners(linkedSetOf(viet, english), listOf(titled)))
     }
 
+    @Test fun `a name a novel on record may go by is wanted`() {
+        val homes = listOf(home(FolderScan.slugOf(viet), viet, title = "His Freud"))
+        for (name in listOf(english, viet, "His Freud")) assertEquals(name, true, FolderScan.wanted(name, homes))
+        assertEquals(false, FolderScan.wanted("Coiling Dragon", homes))
+    }
+
     @Test fun `each folder gets a slug of its own`() {
         val taken = HashSet<String>()
         fun next(name: String) = FolderScan.freeSlug(name, taken).also { taken.add(Ownership.normKey(it)) }
