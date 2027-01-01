@@ -16,15 +16,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /* Chapter pictures are kept no wider than the app shows them, as lossy
    WebP. Slack sends a png of some 3 MB for a picture shown 1,090 pixels
-   wide on a 1,200 pixel screen; that one is about 100 KB here. New
+   wide on a 1,200 pixel screen; that one is under 100 KB here. New
    pictures are saved this way. The ones saved before are converted once,
    in the background. */
 object SmallPictures {
 
-    /* Measured on pictures from the app at the size it shows them: 75 is
-       about a twelfth of a png of the same size and looks the same on a
-       phone. AVIF would save some 30 KB more a picture, but encoding it takes
-       a library larger than this whole app. */
+    /* Measured on three of the pictures Slack sends, 2.2 to 2.5 MB each: at
+       75 they come to 35 to 81 KB, a little softer only when enlarged. AVIF
+       would save 10 to 20 KB more a picture at the same quality, but encoding
+       it takes a library larger than this whole app. */
     private const val QUALITY = 75
 
     const val EXT = ".webp"
