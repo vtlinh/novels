@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
 class LogsActivity : AppCompatActivity() {
 
     companion object {
-        /* lines the view may hold between full rebuilds */
+        /* lines the view may hold between full rebuilds, while it follows the end */
         private const val MAX_SHOWN = 800
     }
 
@@ -58,13 +58,14 @@ class LogsActivity : AppCompatActivity() {
         /* A busy download logs several lines a second, and rebuilding the
            whole 400-line text for each one re-laid-out all of it. Only the
            new lines are appended; the view is rebuilt when the feed was
-           cleared or replaced, and once it has grown to MAX_SHOWN lines —
-           the feed drops its head at 400, appending never does. */
+           cleared or replaced, and once it has grown past MAX_SHOWN lines —
+           the feed drops its head at 400, appending never does. Not while the
+           reader is scrolled up, though: it would take away what they read. */
         var rendered: List<String> = emptyList()
         var shownLines = 0
         fun render(lines: List<String>) {
             val k = LogTail.added(rendered, lines)
-            if (rendered.isEmpty() || lines.isEmpty() || k < 0 || shownLines + k > MAX_SHOWN) {
+            if (rendered.isEmpty() || lines.isEmpty() || k < 0 || (following && shownLines + k > MAX_SHOWN)) {
                 text.text = if (lines.isEmpty()) {
                     "Nothing logged yet."
                 } else {
