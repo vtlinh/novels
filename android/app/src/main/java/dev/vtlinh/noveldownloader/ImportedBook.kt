@@ -173,6 +173,8 @@ object ImportedBook {
             }
         } catch (e: CannotRead) {
             throw e
+        } catch (e: OutOfMemoryError) {
+            throw CannotRead(TOO_BIG)
         } catch (e: Exception) {
             throw CannotRead(COULDNT)
         }

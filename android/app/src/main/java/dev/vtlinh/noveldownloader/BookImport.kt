@@ -65,11 +65,10 @@ object BookImport {
             writeChapters(ctx, tree, dirId, folder, slug, dirName, book, onProgress)
         } catch (e: Exception) {
             Saf.delete(cr, made)
-            try { store.setChapterOrder(folder, slug, emptyList()) } catch (ex: Exception) {}
-            try { store.clear(folder, slug) } catch (ex: Exception) {}
-            try { store.removeNovel(folder, slug) } catch (ex: Exception) {}
-            try { store.releaseFolderName(folder, slug) } catch (ex: Exception) {}
-            if (e is ImportedBook.CannotRead) throw e
+            CoverPicks.optional { store.setChapterOrder(folder, slug, emptyList()) }
+            CoverPicks.optional { store.clear(folder, slug) }
+            CoverPicks.optional { store.removeNovel(folder, slug) }
+            CoverPicks.optional { store.releaseFolderName(folder, slug) }
             throw ImportedBook.CannotRead(ImportedBook.SAVE)
         }
     }
@@ -95,11 +94,9 @@ object BookImport {
             val body = ch.text.ifBlank { ch.title.ifBlank { " " } }
             Zips.writeText(cr, parent, file, body, compress)
             names.add(file)
-            if (ch.images.isNotEmpty()) {
-                ChapterImages.saveImported(
-                    ctx, folder, dirName, slug, file,
-                    ch.images.map { it.bytes to it.alt },
-                )
+            /* a picture too big for the phone to open is left out */
+            CoverPicks.optional {
+                ChapterImages.saveImported(ctx, folder, dirName, slug, file, ch.images.map { it.bytes to it.alt })
             }
         }
         store.setNovelInfo(
