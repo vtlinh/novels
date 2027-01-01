@@ -91,10 +91,15 @@ object ReadPictures {
         val (stay, go) = pictures.partition { it.chapter in asked }
         val stayIds = stay.map { it.image }.toSet()
         val stayNames = stay.map { it.image.substringAfterLast('/') }.toSet()
-        fun free(files: List<Saf.Entry>) =
-            files.filter { !it.isDir && it.docId !in stayIds && it.name !in stayNames }
-        val byId = free(folders.values.flatten()).associateBy { it.docId }
-        val ownByName = free(folders[own].orEmpty()).associateBy { it.name }
+        /* A kept picture is known by name too, in its own folder, or in any
+           while that is not on record. */
+        val free = folders.mapValues { (id, files) ->
+            files.filter {
+                !it.isDir && it.docId !in stayIds && !((own == null || id == own) && it.name in stayNames)
+            }
+        }
+        val byId = free.values.flatten().associateBy { it.docId }
+        val ownByName = free[own].orEmpty().associateBy { it.name }
         return go.mapNotNull { picture ->
             val file = byId[picture.image] ?: ownByName[picture.image.substringAfterLast('/')]
             val goneIfMissing = (own ?: ChapterImages.picturesFolderOf(picture.image)) in folders
@@ -165,8 +170,9 @@ object ReadPictures {
     private fun isAnothers(store: DownloadStore, folder: String, slug: String, picturesId: String): Boolean {
         val dir = picturesId.substringBeforeLast('/').substringAfterLast('/')
         val me = Ownership.normKey(slug)
-        return (store.diskCaches(folder).filter { it.dirName == dir }.map { it.slug } +
-            listOfNotNull(store.slugOwningName(folder, dir))).any { Ownership.normKey(it) != me }
+        /* a novel known only by its chapters has no folder name at all */
+        val byChapters = store.chapterSlugs(folder).filter { Ownership.normKey(it) == Ownership.normKey(dir) }
+        return (store.slugsInDir(folder, dir) + byChapters).any { Ownership.normKey(it) != me }
     }
 
     /* What a pictures folder holds, null when that cannot be told. Asked of

@@ -573,13 +573,15 @@ class DownloadStore private constructor(context: Context) :
 
     fun forgetDiskBytes(folder: String, slug: String) = exec(FORGET_DISK_BYTES_SQL, folder, slug)
 
-    /* By the name each novel's folder goes by, and by the owner on record:
-       either may be the only link from a rewritten folder to its novel. */
     fun forgetDiskBytesForDir(folder: String, dirName: String) {
-        val slugs = diskCaches(folder).filter { it.dirName == dirName }.mapTo(HashSet()) { it.slug }
-        slugOwningName(folder, dirName)?.let { slugs.add(it) }
-        for (slug in slugs) forgetDiskBytes(folder, slug)
+        for (slug in slugsInDir(folder, dirName)) forgetDiskBytes(folder, slug)
     }
+
+    /* By the name each novel's folder goes by, and by the owner on record:
+       either may be the only link from a folder to its novel. */
+    fun slugsInDir(folder: String, dirName: String): Set<String> =
+        diskCaches(folder).filter { it.dirName == dirName }.mapTo(HashSet()) { it.slug }
+            .apply { slugOwningName(folder, dirName)?.let(::add) }
 
     /* ---- novels registry (List Novels screen) ---- */
 

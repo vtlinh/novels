@@ -91,6 +91,20 @@ class ReadPicturesTest {
     }
 
     @Test
+    fun `a file left in an old folder goes even if a kept picture shares its name`() {
+        val old = file("p:Old", "Chapter 2.png")
+        val kept = file("p:New", "Chapter 2.png")
+        assertEquals(
+            listOf(Removal(old.docId, old.docId)),
+            removals(
+                listOf(picture(1, old.docId), picture(2, kept.docId)),
+                mapOf("p:Old" to listOf(old), "p:New" to listOf(kept)),
+                own = "p:New", asked = setOf("Chapter 2.txt"),
+            ),
+        )
+    }
+
+    @Test
     fun `a renamed folder's pictures are still found`() {
         val files = listOf(file("p:New", "Chapter 1.png"))
         for (stored in listOf("p:Old/scenes/Chapter 1.png", "Chapter 1.png")) {
