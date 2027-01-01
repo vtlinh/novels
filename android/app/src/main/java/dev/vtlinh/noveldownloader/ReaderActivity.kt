@@ -292,11 +292,6 @@ class ReaderActivity : AppCompatActivity() {
        instead; that turns "can't restore" into "lost for good". */
     private var chaptersEpoch = 0L
 
-    /* How far either side of its old position a loaded chapter is looked for
-       after a rename. A pass that inserts or drops chapters moves everything
-       after that point by the same small amount; anything larger is not a
-       shift we should be guessing at. */
-    private val SHIFT_SEARCH = 8
     private var spotLost = false
 
     /* a rename has moved the chapters since the listing here was read */
@@ -342,94 +337,51 @@ class ReaderActivity : AppCompatActivity() {
         drawerAdapter?.notifyDataSetChanged()
     }
 
-    private fun resyncIfRenamed() {
-        val slug = slug ?: return
-        val now = DownloadEngine.renameEpochOf(slug)
-        if (now == chaptersEpoch) return
-        /* One at a time. onResume was the only caller and could hardly
-           overlap itself, but an append refused for a stale listing asks on
-           every scroll event, and every ask is a folder listing. */
-        if (resyncing) return
+    /* `then` runs once it has been tried; false when there is nothing to try,
+       or one is under way. An append refused for a stale listing asks on every
+       scroll event, and every ask is a folder listing. */
+    private fun resyncIfRenamed(then: () -> Unit = {}): Boolean {
+        val slug = slug ?: return false
+        val dir = dir ?: return false
+        if (!listingMoved() || resyncing) return false
         resyncing = true
-        val job = lifecycleScope.launch {
-            val dir = dir ?: return@launch
-            val fresh = listChapters(dir, slug)
-            if (fresh == null || fresh.ordered.isEmpty()) return@launch
-            /* The text on screen, the drawer position and the chapter we are
-               about to name a saved spot after are all POSITIONS in the old
-               listing. Swapping the listing without moving them re-opens the
-               write gate over a mismatch: the spot is then saved under the
-               name one chapter along — overwriting the correction the rename
-               pass just made — a drawer tap scrolls to a neighbour's text
-               without reloading, and the next append reads a chapter already
-               on screen.
-
-               Matching the old NAMES against the new listing cannot find the
-               shift: both listings are "Chapter 1.txt".."Chapter N.txt", so
-               that map is the identity and passes while proving nothing. The
-               heading inside the file is the chapter itself. Look for the
-               shift that puts the buffer back over its own text — the ends are
-               enough, and the answer is almost always 0 or ±1. */
-            /* Not while a load is in flight. openAt clears the buffer and
-               then suspends on every chapter it reads, so this can land in the
-               middle of one — swapping the listing under indices it is still
-               stamping in, and (with the buffer momentarily empty) taking the
-               epoch with nothing whatsoever verified. The next onResume, or
-               the next rename, comes back to it. */
-            if (loading) return@launch
-            val loaded = loadedChapters.toList()
-            val probes = listOfNotNull(loaded.firstOrNull(), loaded.lastOrNull())
-            /* Nothing loaded to check the new listing against, and the first
-               open has not run yet: onCreate is still walking the folder and
-               will assign ITS listing to `chapters` when it finishes. Adopting
-               here installs a fresh listing that a pre-rename one overwrites
-               moments later — and takes the new epoch with it, so those stale
-               names are then treated as trustworthy and the reading spot is
-               saved under one of them. That is exactly the confusion the epoch
-               exists to prevent, and it would be reached having verified
-               nothing at all. Leave the epoch stale; the next resume (or the
-               next rename) comes back to it over a buffer there is something
-               to measure against. */
-            if (probes.isEmpty() && !openedOnce) return@launch
-            var shift: Int? = 0
-            if (probes.isNotEmpty()) {
-                shift = null
-                val order = ArrayList<Int>(2 * SHIFT_SEARCH + 1)
-                order.add(0)
-                for (d in 1..SHIFT_SEARCH) { order.add(d); order.add(-d) }
-                for (d in order) {
-                    val ok = probes.all { lc -> lc.heading in headingsIn(fresh, lc.idx + d) }
-                    if (ok) { shift = d; break }
-                }
-            }
-            /* Nothing lines up — the chapters on screen were dropped, or moved
-               further than we look. The old listing at least agrees with the
-               indices we hold, so keep both and leave the gate shut until an
-               open rebuilds them together. */
-            val d = shift ?: return@launch
-            /* Re-checked HERE, not only at the top. headingsIn suspends on a
-               SAF read for every candidate shift, and openAt / appendChapters
-               / prependChapters all mutate the buffer from their own
-               coroutines meanwhile — so a guard before the probes does not
-               cover the case it was written for. If the buffer is not still
-               the one we measured, element for element, the shift we worked
-               out does not describe it: leave both alone and let the next
-               resume do it properly. */
-            if (loading ||
-                loadedChapters.size != loaded.size ||
-                loadedChapters.indices.any { loadedChapters[it] !== loaded[it] }
-            ) {
-                return@launch
-            }
-            adoptListing(fresh)
-            for (lc in loadedChapters) lc.idx += d
-            if (currentChapterIdx >= 0) currentChapterIdx += d
-            loadedChapters.firstOrNull()?.let { firstIdx = it.idx }
-            loadedChapters.lastOrNull()?.let { nextIdx = it.idx + 1 }
-            if (::readerAdapter.isInitialized) readerAdapter.notifyDataSetChanged()
-            chaptersEpoch = now
+        lifecycleScope.launch {
+            moveAlong(dir, slug)
+            resyncing = false
+            then()
         }
-        job.invokeOnCompletion { resyncing = false }
+        return true
+    }
+
+    /* Take the renamed listing, with every position held here moved to the
+       same chapter in it. Left alone, the spot is saved under the name one
+       chapter along, overwriting the correction the rename pass just made, a
+       drawer tap scrolls to a neighbour's text, and the next append reads a
+       chapter already on screen. Whatever cannot be told for certain leaves
+       the old listing and its epoch: they agree with each other, nothing is
+       recorded, and the next resume or rename comes back to it. */
+    private suspend fun moveAlong(dir: String, slug: String) {
+        val epoch = DownloadEngine.renameEpochOf(slug)
+        val fresh = listChapters(dir, slug)
+        if (fresh == null || fresh.ordered.isEmpty()) return
+        /* A load is filling the buffer by positions in the old listing. */
+        if (loading) return
+        val loaded = loadedChapters.toList()
+        /* The first open has not run yet: onCreate is still walking the folder,
+           and its listing, older than this one, would land on top of it. */
+        if (loaded.isEmpty() && !openedOnce) return
+        val ends = listOfNotNull(loaded.firstOrNull(), loaded.lastOrNull())
+        val d = ListingShift.find(ends.map { it.idx to it.heading }) { headingsIn(fresh, it) } ?: return
+        /* Reading those headings took time: the buffer has to be the one that
+           was measured still. */
+        if (loading || loadedChapters != loaded) return
+        adoptListing(fresh)
+        for (lc in loadedChapters) lc.idx += d
+        if (currentChapterIdx >= 0) currentChapterIdx += d
+        loadedChapters.firstOrNull()?.let { firstIdx = it.idx }
+        loadedChapters.lastOrNull()?.let { nextIdx = it.idx + 1 }
+        if (::readerAdapter.isInitialized) readerAdapter.notifyDataSetChanged()
+        chaptersEpoch = epoch
     }
 
     /* Asking for a resync from the LOAD path (an append refused because the
@@ -1793,8 +1745,11 @@ class ReaderActivity : AppCompatActivity() {
         if (sent == null) {
             clearHighlight()
             if (nextIdx < (chapters?.ordered?.size ?: 0)) {
-                pendingSpeakContinue = true
-                appendChapters(LOAD_BATCH)
+                loadMoreToSpeak()
+                return
+            }
+            if (listingMoved()) {
+                speakAfterResync()
                 return
             }
             /* The end of the LISTING is not necessarily the end of the novel —
@@ -1839,8 +1794,7 @@ class ReaderActivity : AppCompatActivity() {
         ) {
             t.stop()   // make sure nothing is mid-utterance while we load
             speechGen++   // ...and its report must not advance us either
-            pendingSpeakContinue = true
-            appendChapters(LOAD_BATCH)
+            loadMoreToSpeak()
             return
         }
         resumeAt = s0
@@ -1880,7 +1834,7 @@ class ReaderActivity : AppCompatActivity() {
         if (!speaking || revivingEngine) return@Runnable
         val busy = try { tts?.isSpeaking == true } catch (e: Exception) { false }
         /* between sentences while the next chapters load, it is idle rightly */
-        if (!pendingSpeakContinue && !relisting && engineWatch.died(speechGen, busy)) reviveEngine()
+        if (!pendingSpeakContinue && !relisting && !resyncing && engineWatch.died(speechGen, busy)) reviveEngine()
         else watchEngine()
     }
 
@@ -1906,6 +1860,30 @@ class ReaderActivity : AppCompatActivity() {
         revivingEngine = true
         voiceWait.restart()
         rebindTts()
+    }
+
+    /* the next chapters, and then the next sentence */
+    private fun loadMoreToSpeak() {
+        if (listingMoved()) {
+            speakAfterResync()
+            return
+        }
+        pendingSpeakContinue = true
+        appendChapters(LOAD_BATCH)
+    }
+
+    /* A download or a check for new chapters renamed this novel's files while
+       it is read aloud. The next chapter cannot be told from the old listing:
+       move to the new one first. Stopping here, as it once did, left a
+       listener in silence two chapters after every such check. */
+    private fun speakAfterResync() {
+        val gen = speechGen
+        val asked = resyncIfRenamed {
+            if (speaking && speechGen == gen) {
+                if (listingMoved()) stopTts() else speakNext()
+            }
+        }
+        if (!asked) stopTts()
     }
 
     /* Speech edits (managed on the Speech-edits screen) applied before a
@@ -3448,8 +3426,7 @@ class ReaderActivity : AppCompatActivity() {
                prefix — otherwise leave everything exactly as it was. */
             if (fresh != null && chapters === old && !loading &&
                 !listingMoved() &&
-                fresh.ordered.size > old.ordered.size &&
-                old.ordered.indices.all { fresh.ordered[it] == old.ordered[it] }
+                ListingShift.extends(fresh.ordered, old.ordered)
             ) {
                 adoptListing(fresh)
                 /* adopted: re-arm at once, so a live download is followed
@@ -3499,16 +3476,11 @@ class ReaderActivity : AppCompatActivity() {
         if (loading || nextIdx >= ch.ordered.size) return
         /* A rename has moved the listing since we read it, so nextIdx no
            longer names the chapter it named: appending would put the WRONG
-           chapter on the end of the buffer, and while reading aloud, speak it.
-           Hand the job to the resync — it carries the buffer across by the
-           headings inside the files — and drop this append. Reading stops the
-           way the end of the book stops it: silence that can be restarted,
-           rather than a chapter nobody asked for. */
+           chapter on the end of the buffer. Hand the job to the resync — it
+           carries the buffer across by the headings inside the files — and
+           drop this append. */
         if (listingMoved()) {
             askResync()
-            /* nothing is going to arrive for TTS to continue into */
-            pendingSpeakContinue = false
-            if (speaking) stopTts()
             return
         }
         loading = true
