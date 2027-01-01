@@ -1461,7 +1461,7 @@ object ChapterImages {
         for ((bytes, alt) in images) {
             val small = importedPicture(bytes)
             if (small == null) {
-                log("${describe(dirName, chapter)} — a picture in the file could not be opened")
+                log("${describe(dirName, chapter)} — a picture in the file could not be saved")
                 continue
             }
             try {
@@ -1562,7 +1562,7 @@ object ChapterImages {
             }
             keepCaptionLooks(ctx, slug, oldName, newName)
             files.remove(oldName)
-            if (!Saf.delete(cr, tree, oldId)) log("could not delete the old $oldName, the app now uses $newName")
+            if (!Saf.delete(cr, tree, oldId)) log("${describe(dirName, oldName)} — could not delete the old picture, the app now uses its smaller copy")
             fun uri(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree, id)
             Converted(uri(oldId), uri(newId), old.size, small.size)
         }

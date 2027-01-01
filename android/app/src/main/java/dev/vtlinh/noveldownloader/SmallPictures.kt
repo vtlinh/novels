@@ -75,7 +75,7 @@ object SmallPictures {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             ?.let { scaled(it, maxW) }
             ?.let { small -> webp(small).also { small.recycle() } }
-            ?.takeIf { BitmapFactory.decodeByteArray(it, 0, it.size) != null }
+            ?.takeIf { BitmapFactory.decodeByteArray(it, 0, it.size)?.recycle() != null }
     } catch (e: OutOfMemoryError) { null }
 
     /* Halved until one more step is less than half: a single larger step
@@ -110,8 +110,6 @@ object SmallPictures {
                 convertAll(app)
             } catch (e: Exception) {
                 log("could not make the saved pictures smaller (${e.message})")
-            } catch (e: OutOfMemoryError) {
-                log("could not make the saved pictures smaller, the phone is short of memory")
             } finally {
                 running.set(false)
             }
@@ -128,7 +126,9 @@ object SmallPictures {
         var count = 0
         val root = Uri.parse(folder)
         val dirs = Saf.childrenOrNull(ctx.contentResolver, root, Saf.rootId(root), includeSize = false)
-            ?.mapTo(HashSet()) { it.name } ?: return
+            ?.mapTo(HashSet()) { it.name }
+        /* no answer, or the storage is out of reach: try another time */
+        if (dirs.isNullOrEmpty()) return
         for ((novel, images) in picturesByFolder(store, folder)) {
             val (slug, dirName) = novel
             if (dirName !in dirs) continue
@@ -143,6 +143,10 @@ object SmallPictures {
                     } catch (e: Exception) {
                         settled = false
                         log("could not make a picture of $slug smaller (${e.message})")
+                        null
+                    } catch (e: OutOfMemoryError) {
+                        settled = false
+                        log("could not make a picture of $slug smaller, the phone is short of memory")
                         null
                     } ?: continue
                     moved[made.from] = made.to
