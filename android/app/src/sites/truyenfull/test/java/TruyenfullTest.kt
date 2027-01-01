@@ -40,4 +40,24 @@ class TruyenfullTest : SiteContract() {
             assertEquals(r[1], "https://${java.net.URI(r[3]).host}/", link.referer)
         }
     }
+
+    /* Later list pages raise the count too: page 4 of this 23-page novel
+       links page 24, which is a 404. */
+    @Test
+    fun `a list page does not count links past the last page`() {
+        for (file in listOf("page-4", "page-23-last")) {
+            val doc = Jsoup.parse(page("truyenfull/listing-ga-cho-thu-sinh-benh-tat-$file.html"))
+            assertEquals(file, 23, site.maxPage(doc, "ga-cho-thu-sinh-benh-tat"))
+        }
+    }
+
+    /* A count that is behind would end the list early, and the chapters after
+       it would pass for ones the site dropped. */
+    @Test
+    fun `a stated count that is behind still leads to the next page`() {
+        val doc = Jsoup.parse(page("truyenfull/listing-ga-cho-thu-sinh-benh-tat-page-4.html"))
+        doc.selectFirst("input#total-page")!!.attr("value", "4")
+        doc.select("a[href*=/trang-23/]").remove()
+        assertEquals(5, site.maxPage(doc, "ga-cho-thu-sinh-benh-tat"))
+    }
 }

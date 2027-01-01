@@ -3,6 +3,8 @@
 # capture_url is where the bytes came from; app_url is the URL the app uses.
 # The columns after them were measured at capture time by a script that does
 # NOT use this app's parser, so the tests cross-check rather than echo it.
+# max page (8th column): the page the site's own "Cuối" (last) link names. The numbered
+# links can name pages past it, which answer 404.
 # rating (10th column): the reader rating the page prints, out of 10, blank when it prints none or nobody has voted — measured by tools/measure-ratings.py from the raw HTML, not with this app's parser.
 truyenfull	truyenfull/an-the-tong-tai.html	https://truyenfull.today/an-the-tong-tai/	https://truyenfull.today/an-the-tong-tai/	novel	true	20	1		5.5
 truyenfull	truyenfull/bi-an-cua-nhung-trang-bi.html	https://truyenfull.today/bi-an-cua-nhung-trang-bi/	https://truyenfull.today/bi-an-cua-nhung-trang-bi/	novel	true	25	1		1.0
@@ -57,8 +59,8 @@ truyenfull	truyenfull/enigma-nhat-quyet-muon-hai-hoa-hong.html	https://truyenful
 truyenfull	truyenfull/ca-tong-mon-deu-muon-khu-ta.html	https://truyenfull.today/ca-tong-mon-deu-muon-khu-ta/	https://truyenfull.today/ca-tong-mon-deu-muon-khu-ta/	novel	true	50	7		9.4
 truyenfull	truyenfull/hon-nhan-sap-dat-gap-anh-o-cuoi-troi-tay-bac.html	https://truyenfull.today/hon-nhan-sap-dat-gap-anh-o-cuoi-troi-tay-bac/	https://truyenfull.today/hon-nhan-sap-dat-gap-anh-o-cuoi-troi-tay-bac/	novel	true	50	8		5.5
 truyenfull	truyenfull/trong-sinh-thap-nien-80-my-mao-nhu-hoa-.html	https://truyenfull.today/trong-sinh-thap-nien-80-my-mao-nhu-hoa-/	https://truyenfull.today/trong-sinh-thap-nien-80-my-mao-nhu-hoa-/	novel	true	50	10		7.0
-truyenfull	truyenfull/khanh-von-phong-luu-lam-gia-thanh.html	https://truyenfull.today/khanh-von-phong-luu-lam-gia-thanh/	https://truyenfull.today/khanh-von-phong-luu-lam-gia-thanh/	novel	true	50	21		7.8
-truyenfull	truyenfull/tram-tran-duyen-di-nhien.html	https://truyenfull.today/tram-tran-duyen-di-nhien/	https://truyenfull.today/tram-tran-duyen-di-nhien/	novel	true	50	21		8.6
+truyenfull	truyenfull/khanh-von-phong-luu-lam-gia-thanh.html	https://truyenfull.today/khanh-von-phong-luu-lam-gia-thanh/	https://truyenfull.today/khanh-von-phong-luu-lam-gia-thanh/	novel	true	50	18		7.8
+truyenfull	truyenfull/tram-tran-duyen-di-nhien.html	https://truyenfull.today/tram-tran-duyen-di-nhien/	https://truyenfull.today/tram-tran-duyen-di-nhien/	novel	true	50	16		8.6
 truyenfull	truyenfull/dau-la-dai-luc-2.html	https://truyenfull.today/dau-la-dai-luc-2/	https://truyenfull.today/dau-la-dai-luc-2/	novel	true	50	28		8.0
 truyenfull	truyenfull/vinh-sinh.html	https://truyenfull.today/vinh-sinh/	https://truyenfull.today/vinh-sinh/	novel	true	50	32		6.6
 truyenfull	truyenfull/truyen-dau-pha-thuong-khung.html	https://truyenfull.today/truyen-dau-pha-thuong-khung/	https://truyenfull.today/truyen-dau-pha-thuong-khung/	novel	true	50	33		8.0
@@ -92,8 +94,8 @@ truyenfull	truyenfull/am-quan-minh-the.html	https://truyenfull.today/am-quan-min
 truyenfull	truyenfull/livestream-bat-chuoc-gay-an-xin-chu-y-toi-chi-dien-mot-lan.html	https://truyenfull.today/livestream-bat-chuoc-gay-an-xin-chu-y-toi-chi-dien-mot-lan/	https://truyenfull.today/livestream-bat-chuoc-gay-an-xin-chu-y-toi-chi-dien-mot-lan/	novel	false	50	8		10.0
 truyenfull	truyenfull/trong-sinh-thap-nien-80-vo-toi-co-chut-nong-tinh.html	https://truyenfull.today/trong-sinh-thap-nien-80-vo-toi-co-chut-nong-tinh/	https://truyenfull.today/trong-sinh-thap-nien-80-vo-toi-co-chut-nong-tinh/	novel	false	50	8		7.9
 truyenfull	truyenfull/su-muoi-dung-dan-lo-nau-chao-trang-khien-tong-mon-cach-vach-.html	https://truyenfull.today/su-muoi-dung-dan-lo-nau-chao-trang-khien-tong-mon-cach-vach-them-den-phat-khoc/	https://truyenfull.today/su-muoi-dung-dan-lo-nau-chao-trang-khien-tong-mon-cach-vach-them-den-phat-khoc/	novel	false	50	10		5.7
-truyenfull	truyenfull/thap-nien-70-quan-tau-danh-da-nguoc-tra-va-mat.html	https://truyenfull.today/thap-nien-70-quan-tau-danh-da-nguoc-tra-va-mat/	https://truyenfull.today/thap-nien-70-quan-tau-danh-da-nguoc-tra-va-mat/	novel	false	50	21		8.8
-truyenfull	truyenfull/thap-nien-70-tro-thanh-nu-xung-nuoi-con-lam-giau.html	https://truyenfull.today/thap-nien-70-tro-thanh-nu-xung-nuoi-con-lam-giau/	https://truyenfull.today/thap-nien-70-tro-thanh-nu-xung-nuoi-con-lam-giau/	novel	false	50	21		6.8
+truyenfull	truyenfull/thap-nien-70-quan-tau-danh-da-nguoc-tra-va-mat.html	https://truyenfull.today/thap-nien-70-quan-tau-danh-da-nguoc-tra-va-mat/	https://truyenfull.today/thap-nien-70-quan-tau-danh-da-nguoc-tra-va-mat/	novel	false	50	19		8.8
+truyenfull	truyenfull/thap-nien-70-tro-thanh-nu-xung-nuoi-con-lam-giau.html	https://truyenfull.today/thap-nien-70-tro-thanh-nu-xung-nuoi-con-lam-giau/	https://truyenfull.today/thap-nien-70-tro-thanh-nu-xung-nuoi-con-lam-giau/	novel	false	50	18		6.8
 truyenfull	truyenfull/quan-tai-my-nhan-linh-di-13-hao.html	https://truyenfull.today/quan-tai-my-nhan-linh-di-13-hao/	https://truyenfull.today/quan-tai-my-nhan-linh-di-13-hao/	novel	false	50	24		10.0
 truyenfull	truyenfull/muc-than-ky.html	https://truyenfull.today/muc-than-ky/	https://truyenfull.today/muc-than-ky/	novel	false	50	40		8.0
 truyenfull	truyenfull/re-quy-troi-cho-480197.html	https://truyenfull.today/re-quy-troi-cho-480197/	https://truyenfull.today/re-quy-troi-cho-480197/	novel	false	50	45		7.4
@@ -112,7 +114,7 @@ truyenfull	truyenfull/live-quan-tai-my-nhan-linh-di-13-hao.html	https://truyenfu
 truyenfull	truyenfull/live-sau-khi-nu-quyen-hau-phu-bi-giang-lam-thuong-dan.html	https://truyenfull.live/sau-khi-nu-quyen-hau-phu-bi-giang-lam-thuong-dan/	https://truyenfull.live/sau-khi-nu-quyen-hau-phu-bi-giang-lam-thuong-dan/	novel	false	50	3		7.0
 truyenfull	truyenfull/live-thoat-khoi-bui-gai-tu-nghi.html	https://truyenfull.live/thoat-khoi-bui-gai-tu-nghi/	https://truyenfull.live/thoat-khoi-bui-gai-tu-nghi/	novel	false	50	1		8.5
 truyenfull	truyenfull/live-toi-cuong-than-thoai-de-hoang.html	https://truyenfull.live/toi-cuong-than-thoai-de-hoang/	https://truyenfull.live/toi-cuong-than-thoai-de-hoang/	novel	true	50	48		7.9
-truyenfull	truyenfull/live-tram-tran-duyen-di-nhien.html	https://truyenfull.live/tram-tran-duyen-di-nhien/	https://truyenfull.live/tram-tran-duyen-di-nhien/	novel	true	50	21		8.0
+truyenfull	truyenfull/live-tram-tran-duyen-di-nhien.html	https://truyenfull.live/tram-tran-duyen-di-nhien/	https://truyenfull.live/tram-tran-duyen-di-nhien/	novel	true	50	16		8.0
 truyenfull	truyenfull/live-tui-khoc-la-xao-do.html	https://truyenfull.live/tui-khoc-la-xao-do/	https://truyenfull.live/tui-khoc-la-xao-do/	novel	true	50	2		7.0
 truyenfull	truyenfull/live-tuyet-xuan-nam-an-hoa-thu-chin.html	https://truyenfull.live/tuyet-xuan-nam-an-hoa-thu-chin/	https://truyenfull.live/tuyet-xuan-nam-an-hoa-thu-chin/	novel	true	50	3		9.7
 truyenfull	truyenfull/live-am-quan-minh-the.html	https://truyenfull.live/am-quan-minh-the/	https://truyenfull.live/am-quan-minh-the/	novel	false	50	6		5.9
@@ -127,7 +129,7 @@ truyenfull	truyenfull/live-enigma-nhat-quyet-muon-hai-hoa-hong.html	https://truy
 truyenfull	truyenfull/live-ga-cho-bieu-ca-thanh-lanh.html	https://truyenfull.live/ga-cho-bieu-ca-thanh-lanh/	https://truyenfull.live/ga-cho-bieu-ca-thanh-lanh/	novel	false	50	2		8.2
 truyenfull	truyenfull/live-ga-cho-ke-thu-khong-doi-troi-chung.html	https://truyenfull.live/ga-cho-ke-thu-khong-doi-troi-chung/	https://truyenfull.live/ga-cho-ke-thu-khong-doi-troi-chung/	novel	false	50	3		8.9
 truyenfull	truyenfull/live-hon-nhan-sap-dat-gap-anh-o-cuoi-troi-tay-bac.html	https://truyenfull.live/hon-nhan-sap-dat-gap-anh-o-cuoi-troi-tay-bac/	https://truyenfull.live/hon-nhan-sap-dat-gap-anh-o-cuoi-troi-tay-bac/	novel	true	50	8		5.8
-truyenfull	truyenfull/live-khanh-von-phong-luu-lam-gia-thanh.html	https://truyenfull.live/khanh-von-phong-luu-lam-gia-thanh/	https://truyenfull.live/khanh-von-phong-luu-lam-gia-thanh/	novel	true	50	21		7.7
+truyenfull	truyenfull/live-khanh-von-phong-luu-lam-gia-thanh.html	https://truyenfull.live/khanh-von-phong-luu-lam-gia-thanh/	https://truyenfull.live/khanh-von-phong-luu-lam-gia-thanh/	novel	true	50	18		7.7
 truyenfull	truyenfull/live-khe-uoc-cam-duc-co-vo-ngot-ngao.html	https://truyenfull.live/khe-uoc-cam-duc-co-vo-ngot-ngao/	https://truyenfull.live/khe-uoc-cam-duc-co-vo-ngot-ngao/	novel	false	50	3		8.0
 truyenfull	truyenfull/live-kiem-dao-doc-ton.html	https://truyenfull.live/kiem-dao-doc-ton/	https://truyenfull.live/kiem-dao-doc-ton/	novel	true	50	36		7.9
 truyenfull	truyenfull/live-kim-tue-vo-uu-thap-vi-tho.html	https://truyenfull.live/kim-tue-vo-uu-thap-vi-tho/	https://truyenfull.live/kim-tue-vo-uu-thap-vi-tho/	novel	false	50	3		9.2
@@ -151,7 +153,7 @@ truyenfull	truyenfull/live-su-muoi-dung-dan-lo-nau-chao-trang-khien-tong-mon-cac
 truyenfull	truyenfull/live-tao-hoa-tien-de.html	https://truyenfull.live/tao-hoa-tien-de/	https://truyenfull.live/tao-hoa-tien-de/	novel	true	50	33		7.3
 truyenfull	truyenfull/live-thang-tu-on-hoa-mong-tieu-nhi.html	https://truyenfull.live/thang-tu-on-hoa-mong-tieu-nhi/	https://truyenfull.live/thang-tu-on-hoa-mong-tieu-nhi/	novel	true	50	2		8.3
 truyenfull	truyenfull/live-thap-nien-70-mang-theo-hang-ty-vat-tu-ga-cho-anh-lai-may-keo-gioi-nhat-thon.html	https://truyenfull.live/thap-nien-70-mang-theo-hang-ty-vat-tu-ga-cho-anh-lai-may-keo-gioi-nhat-thon/	https://truyenfull.live/thap-nien-70-mang-theo-hang-ty-vat-tu-ga-cho-anh-lai-may-keo-gioi-nhat-thon/	novel	false	30	1		7.5
-truyenfull	truyenfull/live-thap-nien-70-quan-tau-danh-da-nguoc-tra-va-mat.html	https://truyenfull.live/thap-nien-70-quan-tau-danh-da-nguoc-tra-va-mat/	https://truyenfull.live/thap-nien-70-quan-tau-danh-da-nguoc-tra-va-mat/	novel	false	50	21		8.4
+truyenfull	truyenfull/live-thap-nien-70-quan-tau-danh-da-nguoc-tra-va-mat.html	https://truyenfull.live/thap-nien-70-quan-tau-danh-da-nguoc-tra-va-mat/	https://truyenfull.live/thap-nien-70-quan-tau-danh-da-nguoc-tra-va-mat/	novel	false	50	19		8.4
 truyenfull	truyenfull/live-thap-nien-70-tieu-kieu-the-mang-khong-gian-dieu-ky.html	https://truyenfull.live/thap-nien-70-tieu-kieu-the-mang-khong-gian-dieu-ky/	https://truyenfull.live/thap-nien-70-tieu-kieu-the-mang-khong-gian-dieu-ky/	novel	false	39	1		7.6
 truyenfull	truyenfull/live-thap-nien-70-tro-thanh-nu-xung-nuoi-con-lam-giau.html	https://truyenfull.live/thap-nien-70-tro-thanh-nu-xung-nuoi-con-lam-giau/	https://truyenfull.live/thap-nien-70-tro-thanh-nu-xung-nuoi-con-lam-giau/	novel	true	50	22		6.6
 truyenfull	truyenfull/live-the-gioi-hoan-my.html	https://truyenfull.live/the-gioi-hoan-my/	https://truyenfull.live/the-gioi-hoan-my/	novel	true	50	41		7.8
@@ -168,3 +170,6 @@ truyenfull	truyenfull/live-vinh-sinh.html	https://truyenfull.live/vinh-sinh/	htt
 truyenfull	truyenfull/live-vu-luyen-dien-phong.html	https://truyenfull.live/vu-luyen-dien-phong/	https://truyenfull.live/vu-luyen-dien-phong/	novel	false	50	58		7.0
 truyenfull	truyenfull/live-vu-than-chua-te.html	https://truyenfull.live/vu-than-chua-te/	https://truyenfull.live/vu-than-chua-te/	novel	false	50	104		6.7
 truyenfull	truyenfull/live-xuyen-thu-cung-nam-nhi-my-cuong-tham-he.html	https://truyenfull.live/xuyen-thu-cung-nam-nhi-my-cuong-tham-he/	https://truyenfull.live/xuyen-thu-cung-nam-nhi-my-cuong-tham-he/	novel	true	50	4		8.2
+truyenfull	truyenfull/live-luu-day-linh-nam-ta-dan-ca-thon-an-sung-mac-suong.html	https://truyenfull.live/luu-day-linh-nam-ta-dan-ca-thon-an-sung-mac-suong/	https://truyenfull.live/luu-day-linh-nam-ta-dan-ca-thon-an-sung-mac-suong/	novel	true	50	18		8.0
+truyenfull	truyenfull/listing-ga-cho-thu-sinh-benh-tat-page-4.html	https://truyenfull.live/ga-cho-thu-sinh-benh-tat/trang-4/	https://truyenfull.live/ga-cho-thu-sinh-benh-tat/trang-4/	listing		50	
+truyenfull	truyenfull/listing-ga-cho-thu-sinh-benh-tat-page-23-last.html	https://truyenfull.live/ga-cho-thu-sinh-benh-tat/trang-23/	https://truyenfull.live/ga-cho-thu-sinh-benh-tat/trang-23/	listing		10	
