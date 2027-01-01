@@ -36,7 +36,6 @@ object LibraryFile {
 
     const val DIR = "novel-library"
     private const val COVERS = "covers"
-    private const val NO_FILE = -2L   // -1 is a file whose size the phone won't tell
 
     internal const val OWNER_KEY = "libraryFileOwner"
     internal const val OPENED_KEY = "libraryFileOpened"
@@ -142,7 +141,7 @@ object LibraryFile {
         }
         val records = shelf?.entry(Kept.RECORDS)
         val ours = settings?.let { it.owner == owner(ctx) }
-        val these = "$folder ${text.hashCode()} ${records?.size}"
+        val these = "$folder ${Scenes.contentHash(text.orEmpty())} ${records?.size}"
         val step = step(
             ours, records != null,
             opened = prefs.getString(OPENED_KEY, null) == folder,
@@ -182,7 +181,7 @@ object LibraryFile {
     /* Last: cut short before this, the folder is simply opened again. */
     private fun opened(ctx: Context, folder: String, records: Saf.Entry?): Opened {
         ctx.appPrefs.edit().putString(TREE_KEY, folder).putString(OPENED_KEY, folder)
-            .putLong(SIZE_KEY, records?.size ?: NO_FILE).remove(HASH_KEY).remove(TAKEN_KEY).commitOrThrow()
+            .putString(SIZE_KEY, records?.size?.toString()).remove(HASH_KEY).remove(TAKEN_KEY).commitOrThrow()
         return Opened.Ready
     }
 
@@ -273,7 +272,7 @@ object LibraryFile {
             if (othersSettings) return
             /* Someone else's records, whose settings were read in before
                these had arrived. */
-            if (records != null && records.size != prefs.getLong(SIZE_KEY, NO_FILE)) {
+            if (records != null && !isExpected(records.size, prefs.getString(SIZE_KEY, null))) {
                 prefs.edit().remove(OPENED_KEY).commitOrThrow()
                 return
             }
@@ -287,6 +286,12 @@ object LibraryFile {
             log("could not save the library in its folder (${e.message})")
         }
     }
+
+    /* `sizes` is what the records file may measure: one size, or two while a
+       new one is taking the old one's place. A replacement cut short leaves
+       either, and both are ours. -1 is a size the phone won't tell. */
+    internal fun isExpected(size: Long, sizes: String?): Boolean =
+        size < 0 || sizes.orEmpty().split(' ').any { it == size.toString() }
 
     private fun saveRecords(ctx: Context, shelf: Shelf, folder: String) {
         val prefs = ctx.appPrefs
@@ -302,11 +307,16 @@ object LibraryFile {
             }
             val made = sha256(file)
             if (!there || made != hash) {
-                shelf.replace(Kept.RECORDS) { out ->
-                    GZIPOutputStream(out).use { zip -> file.inputStream().use { it.copyTo(zip) } }
+                val packed = File(file.path + ".gz")
+                try {
+                    GZIPOutputStream(packed.outputStream()).use { zip -> file.inputStream().use { it.copyTo(zip) } }
+                    val size = packed.length().toString()
+                    prefs.edit().putString(SIZE_KEY, listOfNotNull(shelf.entry(Kept.RECORDS)?.size, size).joinToString(" ")).commitOrThrow()
+                    shelf.replace(Kept.RECORDS) { out -> packed.inputStream().use { it.copyTo(out) } }
+                    prefs.edit().putString(HASH_KEY, made).putString(SIZE_KEY, size).commitOrThrow()
+                } finally {
+                    packed.delete()
                 }
-                prefs.edit().putString(HASH_KEY, made)
-                    .putLong(SIZE_KEY, shelf.entry(Kept.RECORDS)?.size ?: NO_FILE).commitOrThrow()
             }
         }
         savedChanges = changes

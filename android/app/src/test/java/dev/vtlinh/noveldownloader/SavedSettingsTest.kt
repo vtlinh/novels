@@ -73,6 +73,7 @@ class SavedSettingsTest {
         val out = SavedSettings.toStore("speechEdits", mapOf("user" to rules("a", "b")), mapOf("user" to rules("b", "c")))
         val all = JSONArray(out["user"] as String)
         assertEquals(listOf("b", "c", "a"), (0 until all.length()).map { all.getJSONObject(it).getString("id") })
+        assertEquals(rules("a"), SavedSettings.toStore("speechEdits", mapOf("user" to rules("a")), mapOf("user" to "broken"))["user"])
     }
 
     @Test

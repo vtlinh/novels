@@ -130,15 +130,16 @@ data class SavedSettings(val owner: String, val prefs: Map<String, Map<String, A
             ReadingSpot.LAST_CH_AT to listOf(ReadingSpot.LAST_CH, ReadingSpot.LAST_CH_AT),
         )
 
-        private fun allRules(theirs: String, ours: String?): String = try {
-            val all = JSONArray(theirs)
-            val ids = (0 until all.length()).mapTo(HashSet()) { all.getJSONObject(it).optString("id") }
-            val mine = JSONArray(ours ?: "[]")
-            for (i in 0 until mine.length()) {
-                val rule = mine.getJSONObject(i)
-                if (rule.optString("id") !in ids) all.put(rule)
-            }
-            all.toString()
-        } catch (e: org.json.JSONException) { theirs }
+        /* a list that can't be read leaves the other as it is */
+        private fun allRules(theirs: String, ours: String?): String {
+            fun read(text: String): List<JSONObject>? = try {
+                JSONArray(text).let { a -> List(a.length()) { a.getJSONObject(it) } }
+            } catch (e: org.json.JSONException) { null }
+
+            val mine = read(ours ?: "[]") ?: return theirs
+            val all = read(theirs) ?: return ours ?: theirs
+            val ids = all.mapTo(HashSet()) { it.optString("id") }
+            return JSONArray(all + mine.filter { it.optString("id") !in ids }).toString()
+        }
     }
 }

@@ -40,4 +40,13 @@ class LibraryFileTest {
     fun `a library read in once is not read in again over later changes`() {
         assertEquals(Step.TAKEN, step(ours = false, opened = true, taken = true))
     }
+
+    /* A save cut short must not make this phone's own file look like another's:
+       it would be read in again over what changed since. */
+    @Test
+    fun `records are ours while a new file takes the old one's place`() {
+        assertEquals(listOf(true, true, false), listOf(10L, 12L, 11L).map { LibraryFile.isExpected(it, "10 12") })
+        assertEquals(false, LibraryFile.isExpected(10, null))
+        assertEquals(true, LibraryFile.isExpected(-1, "10"))
+    }
 }

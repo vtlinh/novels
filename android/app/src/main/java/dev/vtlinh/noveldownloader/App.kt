@@ -53,9 +53,10 @@ class App : Application() {
                     scope.launch {
                         /* Before any of the work below, which writes the very
                            records a folder copied in would replace. */
-                        if (withContext(Dispatchers.IO) { LibraryFile.sync(applicationContext) }) {
-                            NovelListActivity.startAgain(applicationContext)
+                        val replaced = withContext(Dispatchers.IO) {
+                            try { LibraryFile.sync(applicationContext) } catch (e: Exception) { false }
                         }
+                        if (replaced) NovelListActivity.startAgain(applicationContext)
                         goOnWithWork()
                     }
                 }

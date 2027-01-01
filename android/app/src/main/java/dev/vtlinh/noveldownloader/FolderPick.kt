@@ -28,7 +28,12 @@ class FolderPick(private val activity: AppCompatActivity, private val done: (pic
         activity.lifecycleScope.launch {
             val found = try {
                 /* to its end even if this screen goes away meanwhile */
-                withContext(NonCancellable + Dispatchers.IO) { LibraryFile.adopt(activity.applicationContext, uri, startOver) }
+                val app = activity.applicationContext
+                withContext(NonCancellable + Dispatchers.IO) {
+                    LibraryFile.adopt(app, uri, startOver).also {
+                        if (it is LibraryFile.Opened.Restored && activity.isDestroyed) NovelListActivity.startAgain(app)
+                    }
+                }
             } finally {
                 if (!activity.isDestroyed) wait.dismiss()
             }
@@ -45,7 +50,7 @@ class FolderPick(private val activity: AppCompatActivity, private val done: (pic
                     .setMessage(
                         "If you are still copying this folder, wait until that is done and pick it again.\n\n" +
                             "You can also start without it. Your novels stay, but ratings, reading places and " +
-                            "settings saved in the folder are not used.",
+                            "settings saved in the folder are not used. That saved copy is kept in the folder.",
                     )
                     .setPositiveButton("Pick it later") { _, _ -> done(false) }
                     .setNegativeButton("Start without it") { _, _ -> take(uri, startOver = true) }
