@@ -85,6 +85,13 @@ object ReadingSpot {
         else -> shown
     }
 
+    fun latest(prefs: SharedPreferences, slug: String): String? = latest(
+        spoken = load(prefs, slug)?.chapter,
+        spokenAt = prefs.getLong(TTS_POS_AT + slug, 0L),
+        shown = prefs.getString(LAST_CH + slug, null),
+        shownAt = prefs.getLong(LAST_CH_AT + slug, 0L),
+    )
+
     /* Split at the FIRST '|', as every reader of the value always has. A
        missing or non-numeric paragraph is paragraph 0. Chapter file names
        never hold a '|' (Extractor.sanitize turns it into '-'), so the first

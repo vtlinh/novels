@@ -99,15 +99,8 @@ class ReaderActivity : AppCompatActivity() {
         }
 
         /* Which chapter to reopen for this novel. */
-        fun resumeChapter(ctx: android.content.Context, slug: String): String? {
-            val p = ctx.appPrefs
-            return ReadingSpot.latest(
-                spoken = ReadingSpot.parse(p.getString(ReadingSpot.TTS_POS + slug, null))?.first,
-                spokenAt = p.getLong(ReadingSpot.TTS_POS_AT + slug, 0L),
-                shown = p.getString(ReadingSpot.LAST_CH + slug, null),
-                shownAt = p.getLong(ReadingSpot.LAST_CH_AT + slug, 0L),
-            )
-        }
+        fun resumeChapter(ctx: android.content.Context, slug: String): String? =
+            ReadingSpot.latest(ctx.appPrefs, slug)
     }
 
     private val prefs by lazy { appPrefs }
@@ -321,8 +314,7 @@ class ReaderActivity : AppCompatActivity() {
         if (!listingMoved() || resyncing) return false
         resyncing = true
         lifecycleScope.launch {
-            moveAlong(dir, slug)
-            resyncing = false
+            try { moveAlong(dir, slug) } finally { resyncing = false }
             then()
         }
         return true
@@ -350,6 +342,8 @@ class ReaderActivity : AppCompatActivity() {
         /* Reading those headings took time: the buffer has to be the one that
            was measured still. */
         if (loading || loadedChapters != loaded) return
+        val armed = chapters?.ordered.orEmpty().indexOf(sleepArmedIn)
+        if (armed >= 0) sleepArmedIn = fresh.ordered.getOrNull(armed + d)
         adoptListing(fresh)
         for (lc in loadedChapters) lc.idx += d
         if (currentChapterIdx >= 0) currentChapterIdx += d
@@ -1253,7 +1247,7 @@ class ReaderActivity : AppCompatActivity() {
                the sheet was opened. */
             val waitingPlay = pendingPlayUntil > android.os.SystemClock.elapsedRealtime()
             val step = voiceWait.loadStep(ttsConnecting, waitingPlay)
-            if (step == TtsPlay.Poll.REBIND && !speaking) {
+            if (step == TtsPlay.Poll.REBIND && mayRebind) {
                 rebindTts()
             } else if (step != TtsPlay.Poll.GIVE_UP) {
                 scheduleVoicePoll(TtsPlay.LOAD_POLL_MS)
@@ -1726,11 +1720,23 @@ class ReaderActivity : AppCompatActivity() {
 
     private val engineWatch = EngineWatch()
     private val engineLook = Runnable {
-        if (!speaking || revivingEngine) return@Runnable
+        if (!speaking) return@Runnable
+        /* an engine that cannot be asked is not speaking */
         val busy = try { tts?.isSpeaking == true } catch (e: Exception) { false }
-        /* between sentences while the next chapters load, it is idle rightly */
-        if (!pendingSpeakContinue && !relisting && !resyncing && engineWatch.died(speechGen, busy)) reviveEngine()
-        else watchEngine()
+        when {
+            revivingEngine ->
+                if (android.os.SystemClock.elapsedRealtime() > reviveBy) pauseTts() else watchEngine()
+            /* between sentences while the next chapters load, it is idle rightly */
+            loading || relisting || resyncing -> watchEngine()
+            /* whatever was loading has finished, and was not what speech waits for */
+            pendingSpeakContinue -> {
+                pendingSpeakContinue = false
+                watchEngine()
+                speakNext()
+            }
+            engineWatch.died(speechGen, busy) -> reviveEngine()
+            else -> watchEngine()
+        }
     }
 
     private fun watchEngine() {
@@ -1740,6 +1746,10 @@ class ReaderActivity : AppCompatActivity() {
 
     /* waiting for a new engine to say the sentence the last one died on */
     private var revivingEngine = false
+    /* and for how long: an engine that keeps crashing never answers at all */
+    private var reviveBy = 0L
+    /* a rebind would cut off nothing that is being said */
+    private val mayRebind get() = !speaking || revivingEngine
     /* one was bound, and has not finished a sentence yet */
     private var engineRevived = false
 
@@ -1753,6 +1763,12 @@ class ReaderActivity : AppCompatActivity() {
         }
         engineRevived = true
         revivingEngine = true
+        reviveBy = android.os.SystemClock.elapsedRealtime() + PLAY_WAIT_MS
+        speechGen++   // the old one may still report
+        /* it died in the pause after a sentence, which has been heard */
+        if (awaitingSilence) resumeAt = speakAt
+        awaitingSilence = false
+        watchEngine()
         voiceWait.restart()
         rebindTts()
     }
@@ -1764,6 +1780,7 @@ class ReaderActivity : AppCompatActivity() {
             return
         }
         pendingSpeakContinue = true
+        watchEngine()   // when this load cannot start, it asks again
         appendChapters(LOAD_BATCH)
     }
 
@@ -1772,6 +1789,11 @@ class ReaderActivity : AppCompatActivity() {
        move to the new one first. Stopping here, as it once did, left a
        listener in silence two chapters after every such check. */
     private fun speakAfterResync() {
+        if (loading || resyncing) {
+            pendingSpeakContinue = true
+            watchEngine()   // comes back here once that is over
+            return
+        }
         val gen = speechGen
         val asked = resyncIfRenamed {
             if (speaking && speechGen == gen) {
@@ -2361,12 +2383,12 @@ class ReaderActivity : AppCompatActivity() {
                 }
                 tick++
                 /* every ~4s of no voices, rebind Google TTS (never another engine) */
-                if (tick % 5 == 0 && !speaking) rebindTts()
+                if (tick % 5 == 0 && mayRebind) rebindTts()
                 diag.text = "No voices — $ttsInitState" +
                     if (!googleInstalled()) "\nGoogle TTS is not visible on this device" else ""
                 spinner.postDelayed({ refresh() }, 800)
             }
-            if (!speaking) rebindTts()
+            if (mayRebind) rebindTts()
             spinner.postDelayed({ refresh() }, 800)
         }
 
