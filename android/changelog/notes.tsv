@@ -1,3 +1,4 @@
+	Reading aloud keeps going when new chapters are found or the voice stops for a moment, and speech edits can say a dollar sign.
 # version<TAB>summary
 # Source for the About page. A blank version is unreleased: packaging
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
