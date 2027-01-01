@@ -84,6 +84,17 @@ class ReaderActivity : AppCompatActivity() {
             ctx.startActivity(intent)
         }
 
+        /* Close every reader that is not reading aloud, nor paused in it, and
+           have nothing to resume into unless one is. */
+        fun closeIdle(ctx: android.content.Context) {
+            live.filter { !it.holdsTts }.forEach { it.finish() }
+            /* a reader under another screen is not paused again on its way
+               out, which is where the marker is cleared otherwise */
+            if (live.none { it.holdsTts }) {
+                ctx.appPrefs.edit().remove(ChapterImages.LAST_READING_KEY).apply()
+            }
+        }
+
         /* The process-level TTS warmup stands aside while a reader already
            owns an engine — two binds at once is how a play went silent. */
         fun isOpen(): Boolean = active != null
@@ -1667,11 +1678,11 @@ class ReaderActivity : AppCompatActivity() {
             val n0 = chapters?.ordered?.size ?: 0
             if (!relistForNewChapters(force = true) {
                     if (speaking && speechGen == gen) {
-                        if ((chapters?.ordered?.size ?: 0) > n0) speakNext() else stopTts()
+                        if ((chapters?.ordered?.size ?: 0) > n0) speakNext() else stopAtEnd()
                     }
                 }
             ) {
-                stopTts()
+                stopAtEnd()
             }
             return
         }
@@ -1915,6 +1926,14 @@ class ReaderActivity : AppCompatActivity() {
         notifyReading()   // stays up with a Play action, wake lock off
         resumeAt?.let { speakAt = it }
         settlePage()
+    }
+
+    /* Nothing is left to say. A last chapter that could not be read was not
+       heard, so the novel is not finished either. */
+    private fun stopAtEnd() {
+        val heardLast = loadedChapters.lastOrNull()?.idx == chapters?.ordered?.lastIndex
+        stopTts()
+        if (heardLast && !asDocument()) slug?.let { FinishedNovel.heardToTheEnd(this, it) }
     }
 
     private fun stopTts() {

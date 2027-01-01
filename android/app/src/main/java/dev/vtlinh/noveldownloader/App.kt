@@ -27,6 +27,7 @@ class App : Application() {
         try { Updater.cleanupIfInstalled(applicationContext) } catch (e: Exception) {}
         registerActivityLifecycleCallbacks(AutoInstall.editorWatch)
         registerActivityLifecycleCallbacks(SystemBars.activityWatch)
+        registerActivityLifecycleCallbacks(FinishedNovel.activityWatch)
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {

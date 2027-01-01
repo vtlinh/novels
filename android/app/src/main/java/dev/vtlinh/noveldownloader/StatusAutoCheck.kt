@@ -119,11 +119,7 @@ object StatusAutoCheck {
             if (Ownership.normKey(rec.slug) in garbage) continue
             val local = NovelCheck.localCount(store, folder, rec)
             if (!NovelCheck.due(context, store, folder, rec, local)) continue
-            val display = Extractor.stripAuthor(
-                store.getTitle(folder, rec.slug) ?: rec.title.ifEmpty { rec.slug },
-                rec.author,
-            )
-            out.add(NovelCheck.Target(rec, display, local))
+            out.add(NovelCheck.Target(rec, LibraryRow.title(store, folder, rec), local))
         }
         return out
     }

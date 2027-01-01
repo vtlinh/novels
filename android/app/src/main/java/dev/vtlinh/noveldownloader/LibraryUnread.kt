@@ -48,8 +48,14 @@ object LibraryUnread {
         val addedAt = maxOf(lastDownloadAt, chaptersAddedAt)
         if (addedAt <= 0L || readAt <= 0L || addedAt <= readAt) return false
         if (!pastHalfway(ttsPos, siteTotal, onDisk)) return false
+        return !atLast(ttsPos, siteTotal, onDisk)
+    }
+
+    /* Read-aloud last stopped in the novel's last chapter. */
+    fun atLast(ttsPos: String?, siteTotal: Int, onDisk: Int): Boolean {
+        val total = totalOf(siteTotal, onDisk)
         val end = chapters(ttsPos)?.last ?: return false
-        return end < totalOf(siteTotal, onDisk)
+        return total > 0 && end >= total
     }
 
     private fun totalOf(siteTotal: Int, onDisk: Int): Int =
