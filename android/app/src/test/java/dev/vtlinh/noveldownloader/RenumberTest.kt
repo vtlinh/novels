@@ -245,21 +245,6 @@ class RenumberTest {
     }
 
     @Test
-    fun `what was left out is counted by its reason`() {
-        val list = listed(1 to "Chapter 1: A", 2 to "Chapter 2: Extra", 3 to "Chapter 3: Extra", 4 to "Chapter 4: D", 5 to "Chapter 5: E")
-        val files = mapOf(
-            "Chapter 1.txt" to "Chapter 1: A", "Chapter 8.txt" to "Chapter 2: Extra",
-            "Chapter 9.txt" to "Chapter 7: D", "Chapter 10.txt" to "Chapter 9", "Chapter 11.txt" to "Chapter 5: Gone",
-        )
-        val matched = Renumber.byHeading(list, files)
-        assertEquals(mapOf("u1" to "Chapter 1.txt"), matched)
-        assertEquals(
-            mapOf("titleShared" to 1, "numberDiffers" to 1, "untitled" to 1, "titleNotListed" to 1),
-            Renumber.whyUnmatched(list, files, matched.values),
-        )
-    }
-
-    @Test
     fun `a chapter nobody could name is not pushed out of its place`() {
         val wants = (1..5).associate { "u$it" to "Chapter $it.txt" }
         val found = mapOf("u1" to "Chapter 1.txt", "u3" to "Chapter 2.txt", "u4" to "Chapter 3.txt", "u2" to "Chapter 9.txt")

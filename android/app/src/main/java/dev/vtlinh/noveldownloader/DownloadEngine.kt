@@ -973,11 +973,7 @@ class DownloadEngine(
     ): Map<String, String>? {
         val claimed = byUrl.values.toHashSet()
         val unknown = onRecord.filterTo(HashSet()) { it !in claimed && ChapterName.RE.matches(it) }
-        if (unknown.isEmpty()) return emptyMap()
-        if (inSiteOrder.all { it.url in byUrl }) {
-            OldFormats.logNotRead(context, "everyPageHasFile", unknown.size)
-            return emptyMap()
-        }
+        if (unknown.isEmpty() || inSiteOrder.all { it.url in byUrl }) return emptyMap()
         val cr = context.contentResolver
         val dirId = DocumentsContract.getDocumentId(dir.uri)
         /* a folder that will not list now is left for the next pass */
@@ -992,16 +988,9 @@ class DownloadEngine(
                 if (stopRequested) return null
                 Zips.firstLine(cr, treeUri, ref)?.let { firstLines[name] = it }
             }
-            val all = Renumber.byHeading(listed, firstLines, byUrl)
-            val new = all.filterKeys { it !in byUrl }
-            OldFormats.logMatching(
-                context, files = files.size, tried = of.size, unread = of.size - firstLines.size, matched = new.size,
-                hasPage = all.size - new.size, why = Renumber.whyUnmatched(listed, firstLines, all.values),
-            )
             /* not one file could be opened: the folder, not the headings */
-            return all.takeIf { firstLines.isNotEmpty() }
+            return firstLines.ifEmpty { null }?.let { Renumber.byHeading(listed, it, byUrl) }
         }
-        if (files.size < unknown.size) OldFormats.logNotRead(context, "noFile", unknown.size - files.size)
         if (files.isEmpty()) return emptyMap()
         if (files.size > 2 * HEADING_SAMPLE) {
             status("Matching saved chapters to the site's list…")
@@ -1016,7 +1005,6 @@ class DownloadEngine(
             /* a second copy of a chapter that has its file may be moved aside */
             files.mapTo(HashSet()) { it.first } - told.values.toSet(),
         )
-        if (found.size < matched.size) OldFormats.logHeldBack(context, matched.size - found.size)
         if (found.isNotEmpty()) log("recognised ${found.size} of ${files.size} chapter file(s) by their headings")
         return found
     }
