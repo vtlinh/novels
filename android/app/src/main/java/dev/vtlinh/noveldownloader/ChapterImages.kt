@@ -613,6 +613,10 @@ object ChapterImages {
         }
     }
 
+    /* The same picture in a smaller file has had its look. */
+    private fun keepCaptionLooks(ctx: Context, slug: String, oldName: String, newName: String) =
+        updateCaptionLooked(ctx, slug) { renameCaptionLooks(it, oldName, newName) }
+
     private fun autoTried(ctx: Context, slug: String, chapter: String): Boolean =
         ctx.appPrefs.getBoolean(autoTriedKey(slug, chapter), false)
 
@@ -891,9 +895,13 @@ object ChapterImages {
             } else {
                 val dir = PictureFolder.open(ctx, folder, dirName, slug)
                     ?: throw IOException("the novel's folder could not be opened")
-                store.setChapterImage(folder, slug, chapter, dir.write(chapter, png), alt)
+                /* paid for, so one that cannot be made smaller is kept as it came */
+                val small = SmallPictures.encode(png)
+                val id = if (small != null) dir.write(chapter, small)
+                else dir.write(chapter, png, ext = ".png", mime = "image/png")
+                store.setChapterImage(folder, slug, chapter, id, alt)
                 pictureSaved(ctx, folder, slug, chapter)
-                report("$where — saved (${sizeLabel(png.size)})")
+                report("$where — saved (${sizeLabel((small ?: png).size)})")
             }
         }
 
@@ -1160,6 +1168,10 @@ object ChapterImages {
     fun dropCaptionLooks(looked: Set<String>, chapter: String): Set<String> =
         looked.filterNotTo(HashSet()) { it.startsWith("$chapter/") }
 
+    /* `looked` with the picture file `oldName` called `newName`. */
+    fun renameCaptionLooks(looked: Set<String>, oldName: String, newName: String): Set<String> =
+        looked.mapTo(HashSet()) { if (it.endsWith("/$oldName")) it.removeSuffix(oldName) + newName else it }
+
     /* Whether an automatic pass spends a picture's caption look.
        Slack answered for this picture, description or not: a picture
        Slack simply has no description for stays blank for ever, and
@@ -1400,8 +1412,9 @@ object ChapterImages {
         return thumb(ctx, uri, maxOf(screen.widthPixels, screen.heightPixels))
     }
 
-    fun thumb(ctx: Context, uri: Uri, edgePx: Int): android.graphics.Bitmap? {
+    fun thumb(ctx: Context, address: Uri, edgePx: Int): android.graphics.Bitmap? {
         return try {
+            val uri = SmallPictures.current(address)
             val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
             ctx.contentResolver.openInputStream(uri)?.use {
                 android.graphics.BitmapFactory.decodeStream(it, null, opts)
@@ -1418,7 +1431,7 @@ object ChapterImages {
     }
 
     /* Pictures from a file the reader added. Each one is saved the same
-       way a generated picture is — a png under scenes/, drawn under the
+       way a generated picture is — a small file under scenes/, drawn under the
        chapter heading — and a chapter keeps every picture it had. */
     fun saveImported(
         ctx: Context,
@@ -1434,9 +1447,9 @@ object ChapterImages {
         val used = HashSet<String>()
         val saved = ArrayList<Pair<String, String>>()
         for ((bytes, alt) in images) {
-            val png = toPng(bytes) ?: continue
+            val small = importedPicture(bytes) ?: continue
             try {
-                saved.add(dir.write(chapter, png, used) to alt)
+                saved.add(dir.write(chapter, small, used) to alt)
             } catch (e: Exception) {
                 log("${describe(dirName, chapter)} — could not save a picture (${e.message})")
             }
@@ -1452,48 +1465,90 @@ object ChapterImages {
         try { DownloadStore.of(ctx).forgetDiskBytes(folder, slug) } catch (e: Exception) {}
     }
 
-    private fun toPng(bytes: ByteArray): ByteArray? {
+    private fun importedPicture(bytes: ByteArray): ByteArray? {
         if (bytes.size < 32) return null
         val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
         android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth < 1 || bounds.outHeight < 1) return null
         if (bounds.outWidth > 8000 || bounds.outHeight > 8000) return null
-        val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-        return try {
-            val out = java.io.ByteArrayOutputStream()
-            if (!bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)) null
-            else out.toByteArray()
-        } finally {
-            bmp.recycle()
-        }
+        return SmallPictures.encode(bytes)
     }
+
+    /* From one picture file being deleted or named to the record that
+       points at it. Without it a save could take a converted picture,
+       not on record yet, for a leftover and delete it. */
+    private val placing = Any()
+
+    /* A picture that now lives in another file, and the bytes of both. */
+    class Converted(val from: Uri, val to: Uri, val before: Int, val after: Int)
 
     /* A novel's scenes/ folder. It is listed once: DocumentFile.findFile
        asks the provider about every file there, one by one, each time it
        looks for a name, which made adding an illustrated book slower with
        every picture it had. */
-    private class PictureFolder(
+    class PictureFolder private constructor(
         private val ctx: Context,
         private val folder: String,
+        private val dirName: String,
         private val slug: String,
         private val docId: String,
         private val files: MutableMap<String, String>,
     ) {
+        private val cr = ctx.contentResolver
+        private val tree = Uri.parse(folder)
+        private val store = DownloadStore.of(ctx)
+
         /* Saves one picture of `chapter` and returns its document id. It
            takes the place of the chapter's own file of that name, unless
            that is in `used`, the names this save has taken so far. */
-        fun write(chapter: String, png: ByteArray, used: MutableSet<String> = HashSet()): String {
-            val cr = ctx.contentResolver
-            val tree = Uri.parse(folder)
-            val name = Scenes.freeImageName(chapter) { n ->
-                val holder = files[n]?.let { DownloadStore.of(ctx).chapterWithImage(folder, slug, it) }
+        fun write(
+            chapter: String,
+            picture: ByteArray,
+            used: MutableSet<String> = HashSet(),
+            ext: String = SmallPictures.EXT,
+            mime: String = SmallPictures.MIME,
+        ): String = synchronized(placing) {
+            val name = Scenes.freeImageName(chapter, ext) { n ->
+                val holder = files[n]?.let { store.chapterWithImage(folder, slug, it) }
                 n in used || (holder != null && holder != chapter)
             }
             files.remove(name)?.let { Saf.delete(cr, tree, it) }
+            create(name, picture, mime).also { used.add(name) }
+        }
+
+        private fun create(name: String, picture: ByteArray, mime: String): String {
             val parent = DocumentsContract.buildDocumentUriUsingTree(tree, docId)
-            val saved = Zips.writeUnder(cr, parent, Zips.partName(name), name, "image/png") { it.write(png) }
-            used.add(name)
+            val saved = Zips.writeUnder(cr, parent, Zips.partName(name), name, mime) { it.write(picture) }
             return DocumentsContract.getDocumentId(saved).also { files[name] = it }
+        }
+
+        /* Puts a small copy in the place of a picture on record. The old
+           file goes last, once the copy has been read back from the folder
+           and the record points at it: a book's own illustrations cannot be
+           made again. null when the picture is left as it is, because its
+           file is gone, cannot be opened as a picture or would not get
+           smaller. Throws when it may work another time. */
+        fun convert(stored: String): Converted? = synchronized(placing) {
+            val oldId = resolveImageDocId(Saf.rootId(tree), dirName, stored)
+            val oldName = files.entries.firstOrNull { it.value == oldId }?.key ?: return null
+            /* deleted, or made small, since the record was read */
+            if (store.chapterWithImage(folder, slug, stored) == null) return null
+            val old = Saf.readBytes(cr, tree, oldId) ?: throw IOException("could not read $oldName")
+            val small = SmallPictures.encode(old)?.takeIf { it.size < old.size } ?: return null
+            val newName = Scenes.freeImageName(oldName, SmallPictures.EXT) { it in files }
+            val newId = create(newName, small, SmallPictures.MIME)
+            if (!Saf.readBytes(cr, tree, newId).contentEquals(small) ||
+                !store.movePicture(folder, slug, oldId, oldName, newId)
+            ) {
+                files.remove(newName)
+                Saf.delete(cr, tree, newId)
+                throw IOException("could not replace $oldName")
+            }
+            keepCaptionLooks(ctx, slug, oldName, newName)
+            files.remove(oldName)
+            if (!Saf.delete(cr, tree, oldId)) log("could not delete $oldName, its smaller copy is in use")
+            fun uri(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+            Converted(uri(oldId), uri(newId), old.size, small.size)
         }
 
         companion object {
@@ -1516,7 +1571,7 @@ object ChapterImages {
                     )?.let { DocumentsContract.getDocumentId(it) }
                     ?: return null
                 val files = (list(scenes) ?: return null).associateTo(HashMap()) { it.name to it.docId }
-                return PictureFolder(ctx, folder, slug, scenes, files)
+                return PictureFolder(ctx, folder, dirName, slug, scenes, files)
             }
         }
     }

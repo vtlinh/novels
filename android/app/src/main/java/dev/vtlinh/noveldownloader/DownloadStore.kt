@@ -1,5 +1,6 @@
 package dev.vtlinh.noveldownloader
 
+import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
@@ -865,6 +866,29 @@ class DownloadStore private constructor(context: Context) :
         )
         delete("chapter_picture", "$NOVEL AND image=?", arrayOf(folder, slug, image))
     }
+
+    /* Every picture on record whose file name does not end in `ext`, by novel. */
+    fun picturesNotEnding(folder: String, ext: String): Map<String, List<String>> {
+        val out = LinkedHashMap<String, MutableList<String>>()
+        readableDatabase.rawQuery(
+            "SELECT slug, image FROM chapters WHERE folder=?1 AND image<>'' AND image NOT LIKE ?2 " +
+                "UNION SELECT slug, image FROM chapter_picture WHERE folder=?1 AND image<>'' AND image NOT LIKE ?2",
+            arrayOf(folder, "%$ext"),
+        ).use { c -> while (c.moveToNext()) out.getOrPut(c.getString(0)) { ArrayList() }.add(c.getString(1)) }
+        return out
+    }
+
+    /* The file `docId` was replaced by `to`, so every record of it follows:
+       by the file and not by the chapter, like forgetPicture. An old row
+       names it by its file name only, which says nothing outside its novel.
+       False when there is no record of it. */
+    fun movePicture(folder: String, slug: String, docId: String, name: String, to: String): Boolean =
+        writableDatabase.transaction {
+            val values = ContentValues().apply { put("image", to) }
+            listOf("chapters", "chapter_picture").sumOf {
+                update(it, values, "folder=? AND (image=? OR (slug=? AND image=?))", arrayOf(folder, docId, slug, name))
+            } > 0
+        }
 
     /* Write every novel-page info field we have. Blank inputs leave the stored
        value alone — a status check that failed to find genres must not wipe

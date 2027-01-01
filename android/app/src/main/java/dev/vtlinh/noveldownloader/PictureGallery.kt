@@ -108,7 +108,7 @@ object PictureGallery {
                 setOnClickListener { close() }
             },
         )
-        val pad = dp(18)
+        val pad = dp(SmallPictures.EDGE_DP)
         val boxW = activity.resources.displayMetrics.widthPixels - pad * 2
         val slotH = ChapterImages.galleryImageSlot(
             activity.resources.displayMetrics.heightPixels,

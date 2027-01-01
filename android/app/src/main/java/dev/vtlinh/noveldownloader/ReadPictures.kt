@@ -54,6 +54,9 @@ object ReadPictures {
             ok
         }
 
+    /* Runs `work` while nothing else here changes the novel's pictures. */
+    fun <T> withPictures(slug: String, work: () -> T): T = locks.withLock(slug, work)
+
     fun start(ctx: Context) {
         val app = ctx.applicationContext
         scope.launch { sweep(app) }

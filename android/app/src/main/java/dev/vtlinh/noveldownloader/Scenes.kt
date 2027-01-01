@@ -2,7 +2,7 @@ package dev.vtlinh.noveldownloader
 
 /* The names a chapter and its picture go by: on Slack {sha256}.txt, the
    SHA-256 of the unzipped UTF-8 bytes and nothing else, and on the phone a
-   png under scenes/ named for the chapter. */
+   picture under scenes/ named for the chapter. */
 object Scenes {
 
     const val DIR = "scenes"
@@ -17,14 +17,14 @@ object Scenes {
     fun slackFileName(text: String) = contentHash(text) + ".txt"
 
     /* Pictures are named by position, and a renumbered listing moves the
-       chapter row without renaming its png — so the name this position
+       chapter row without renaming its picture — so the name this position
        gives can still be the picture of the chapter that moved away.
        Writing there deletes it first; step to a numbered name instead. */
-    fun freeImageName(filename: String, heldByOther: (String) -> Boolean): String {
+    fun freeImageName(filename: String, ext: String, heldByOther: (String) -> Boolean): String {
         val base = chapterStem(filename)
-        var name = "$base.png"
+        var name = "$base$ext"
         var n = 2
-        while (heldByOther(name)) name = "$base (${n++}).png"
+        while (heldByOther(name)) name = "$base (${n++})$ext"
         return name
     }
 
