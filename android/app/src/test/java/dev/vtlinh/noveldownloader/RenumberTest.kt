@@ -24,8 +24,6 @@ class RenumberTest {
         val plan = Renumber.plan(
             slots("u1" to "Chapter 1.txt", "u2" to "Chapter 2.txt"),
             byUrl = mapOf("u1" to "Chapter 1.txt", "u2" to "Chapter 2.txt"),
-            onRecord = setOf("Chapter 1.txt", "Chapter 2.txt"),
-            legacy = emptyMap(),
         )
         assertTrue(plan.pending.isEmpty())
         assertTrue(plan.linkNow.isEmpty())
@@ -38,8 +36,6 @@ class RenumberTest {
         val plan = Renumber.plan(
             slots("new" to "Chapter 1.txt", "u1" to "Chapter 2.txt", "u2" to "Chapter 3.txt"),
             byUrl = mapOf("u1" to "Chapter 1.txt", "u2" to "Chapter 2.txt"),
-            onRecord = setOf("Chapter 1.txt", "Chapter 2.txt"),
-            legacy = emptyMap(),
         )
         assertEquals("Chapter 3.txt", plan.pending["Chapter 2.txt"])
         assertEquals("Chapter 2.txt", plan.pending["Chapter 1.txt"])
@@ -53,8 +49,6 @@ class RenumberTest {
         val plan = Renumber.plan(
             slots("u1" to "Chapter 1.txt", "u3" to "Chapter 2.txt"),
             byUrl = mapOf("u1" to "Chapter 1.txt", "u2" to "Chapter 2.txt", "u3" to "Chapter 3.txt"),
-            onRecord = setOf("Chapter 1.txt", "Chapter 2.txt", "Chapter 3.txt"),
-            legacy = emptyMap(),
         )
         assertEquals("Chapter 2.txt", plan.pending["Chapter 3.txt"])
         /* the dropped chapter's own file is not moved by this pass — it is no
@@ -62,105 +56,93 @@ class RenumberTest {
         assertNull(plan.pending["Chapter 2.txt"])
     }
 
-    /* A file whose page is recorded has PROVED which chapter it is. The
-       legacy fallback only guesses from the site's own numbering, and the two
-       schemes share one namespace — so where number and position disagree the
-       guess could land on a file another chapter had already proved was its
-       own, and rename it away from that chapter. */
+    /* a recorded page is proof, and a heading is only asked for without one */
     @Test
-    fun `a legacy guess never steals a file that a recorded page owns`() {
+    fun `a recorded page goes before a heading`() {
         val plan = Renumber.plan(
-            slots("uA" to "Chapter 39.txt", "uB" to "Chapter 40.txt"),
-            byUrl = mapOf("uA" to "Chapter 39.txt"),      // A has proved it owns 39
-            onRecord = setOf("Chapter 39.txt"),
-            legacy = mapOf("uB" to "Chapter 39.txt"),     // B's guess points at the same file
-            )
-        assertTrue("B must not be able to claim A's proven file", plan.pending.isEmpty())
-    }
-
-    /* the legacy path is still how a pre-identity library gets recognised */
-    @Test
-    fun `a legacy guess is used when nothing else claims the file`() {
-        val plan = Renumber.plan(
-            slots("uB" to "Chapter 40.txt"),
-            byUrl = emptyMap(),
-            onRecord = setOf("Chapter 39.txt"),
-            legacy = mapOf("uB" to "Chapter 39.txt"),
+            slots("uA" to "Chapter 39.txt"),
+            byUrl = mapOf("uA" to "Chapter 39.txt"),
+            recognised = mapOf("uA" to "Chapter 12.txt"),
         )
-        assertEquals("Chapter 40.txt", plan.pending["Chapter 39.txt"])
-        /* and the page gets recorded once the move lands, so the next run
-           doesn't have to guess again from the same ambiguous namespace */
-        assertEquals("uB", plan.claimedUrl["Chapter 39.txt"])
+        assertTrue(plan.pending.isEmpty())
+        assertTrue(plan.linkNow.isEmpty())
     }
 
-    /* a file already in the right place whose page was never recorded should
-       be adopted in place, not moved */
+    @Test
+    fun `a recognised file moves to its place and gets its page`() {
+        val plan = Renumber.plan(
+            slots("uB" to "Chapter 40.txt"), byUrl = emptyMap(), recognised = mapOf("uB" to "Chapter 39-2.txt"),
+        )
+        assertEquals("Chapter 40.txt", plan.pending["Chapter 39-2.txt"])
+        assertEquals("uB", plan.claimedUrl["Chapter 39-2.txt"])
+    }
+
     @Test
     fun `a file already in place gets its page recorded without moving`() {
         val plan = Renumber.plan(
-            slots("uB" to "Chapter 39.txt"),
-            byUrl = emptyMap(),
-            onRecord = setOf("Chapter 39.txt"),
-            legacy = mapOf("uB" to "Chapter 39.txt"),
+            slots("uB" to "Chapter 39.txt"), byUrl = emptyMap(), recognised = mapOf("uB" to "Chapter 39.txt"),
         )
         assertTrue(plan.pending.isEmpty())
         assertEquals(listOf("Chapter 39.txt" to "uB"), plan.linkNow)
     }
 
-    /* THE WHOLE-LIBRARY SHIFT. A library adopted by the folder scan, or
-       rebuilt after a reinstall, is indexed by NAME with no page against any
-       row — so `byUrl` is empty, `spokenFor` with it, and the legacy guess is
-       the only thing matching anything. Where the site's own numbering runs
-       one behind the listing position (a listing whose first entry is an
-       unnumbered extra — a character page, a prologue the site doesn't
-       number) that guess lands on the previous chapter's file for EVERY
-       chapter, and the plan is a clean one-slot shift of the entire novel.
+    /* ---- byHeading: which chapter a file with no page on record holds ---- */
 
-       Nothing then reports it: each file is written back with its
-       neighbour's page, so the next run agrees with the corrupted mapping and
-       no chapter is ever re-fetched. A file sitting at another chapter's
-       position name is evidence of the position scheme, not the legacy one. */
-    @Test
-    fun `a legacy guess does not shift a library that is already named by position`() {
-        /* four listed chapters; the site numbers them 1..3 from position 2 on */
-        val plan = Renumber.plan(
-            slots(
-                "u0" to "Chapter 1.txt", "u1" to "Chapter 2.txt",
-                "u2" to "Chapter 3.txt", "u3" to "Chapter 4.txt",
-            ),
-            byUrl = emptyMap(),
-            onRecord = setOf("Chapter 1.txt", "Chapter 2.txt", "Chapter 3.txt", "Chapter 4.txt"),
-            legacy = mapOf("u1" to "Chapter 1.txt", "u2" to "Chapter 2.txt", "u3" to "Chapter 3.txt"),
-        )
-        assertTrue("the whole novel must not slide one slot: ${plan.pending}", plan.pending.isEmpty())
-        assertTrue("...and no file may be stamped with a neighbour's page", plan.claimedUrl.isEmpty())
+    private fun listed(vararg chapters: Pair<Int, String>) = chapters.mapIndexed { i, (num, text) ->
+        Renumber.Listed("u${i + 1}", ChapterName.at(i), num, text)
     }
 
-    /* ...without disarming the fallback where it belongs: a legacy name
-       outside the position scheme's namespace is still the only evidence a
-       pre-identity library offers. */
+    /* The whole-library shift: a listing that opens with an unnumbered extra
+       runs one ahead of the site's numbers. Matching by number took every
+       file for its neighbour, and recorded it. */
     @Test
-    fun `a legacy guess outside the listing's own names still works`() {
-        val plan = Renumber.plan(
-            slots("uA" to "Chapter 1.txt", "uB" to "Chapter 2.txt"),
-            byUrl = emptyMap(),
-            onRecord = setOf("Chapter 900.txt", "Chapter 901.txt"),
-            legacy = mapOf("uA" to "Chapter 900.txt", "uB" to "Chapter 901.txt"),
+    fun `a book whose numbers run behind its positions is not shifted`() {
+        val list = listed(1 to "Characters", 1 to "Chapter 1: Dawn", 2 to "Chapter 2: Noon", 3 to "Chapter 3: Dusk")
+        val files = mapOf(
+            "Chapter 1.txt" to "Chapter 1: Characters", "Chapter 2.txt" to "Chapter 1: Dawn",
+            "Chapter 3.txt" to "Chapter 2: Noon", "Chapter 4.txt" to "Chapter 3: Dusk",
         )
-        assertEquals("Chapter 1.txt", plan.pending["Chapter 900.txt"])
-        assertEquals("Chapter 2.txt", plan.pending["Chapter 901.txt"])
+        assertEquals(
+            (1..4).associate { "u$it" to "Chapter $it.txt" },
+            Renumber.byHeading(list, files),
+        )
     }
 
-    /* a legacy name the index has never heard of is not evidence of anything */
     @Test
-    fun `a legacy guess at a file that is not on record is ignored`() {
-        val plan = Renumber.plan(
-            slots("uB" to "Chapter 40.txt"),
-            byUrl = emptyMap(),
-            onRecord = emptySet(),
-            legacy = mapOf("uB" to "Chapter 39.txt"),
+    fun `a file named the old way is found by its title`() {
+        val list = listed(70 to "Chương 70: Mở", 70 to "Chương 70: Kết", 71 to "Chương 71: Sau")
+        val files = mapOf(
+            "Chapter 70.txt" to "Chapter 70: Mở", "Chapter 70-2.txt" to "Chapter 70: Kết",
+            "Chapter 71 - Sau.txt" to "Chapter 0: Sau",
         )
-        assertTrue(plan.pending.isEmpty())
+        assertEquals(
+            mapOf("u1" to "Chapter 70.txt", "u2" to "Chapter 70-2.txt", "u3" to "Chapter 71 - Sau.txt"),
+            Renumber.byHeading(list, files),
+        )
+    }
+
+    @Test
+    fun `a title many chapters share says nothing by itself`() {
+        val list = listed(1 to "Chapter 1: Interlude", 2 to "Chapter 2: Interlude", 3 to "Chapter 3: End")
+        /* in place and with the right number: that chapter. Elsewhere: unknown. */
+        assertEquals(
+            mapOf("u2" to "Chapter 2.txt"),
+            Renumber.byHeading(list, mapOf("Chapter 2.txt" to "Chapter 2: Interlude", "Chapter 9.txt" to "Chapter 1: Interlude")),
+        )
+    }
+
+    @Test
+    fun `a heading that contradicts the list is left alone`() {
+        val list = listed(1 to "Chapter 1: Dawn", 2 to "Chapter 2: Noon")
+        val files = mapOf("Chapter 1.txt" to "Chapter 1: Night", "Chapter 2.txt" to "Chapter 7: Noon")
+        assertEquals(emptyMap<String, String>(), Renumber.byHeading(list, files))
+    }
+
+    @Test
+    fun `a chapter with only a number is known in its own place`() {
+        val list = listed(1 to "Chương 1", 2 to "Chương 2")
+        val files = mapOf("Chapter 1.txt" to "Chapter 1", "Chapter 3.txt" to "Chapter 2")
+        assertEquals(mapOf("u1" to "Chapter 1.txt"), Renumber.byHeading(list, files))
     }
 
     /* A plan must never send two files to the same name — that is how one
@@ -170,7 +152,7 @@ class RenumberTest {
         val n = 200
         val order = (1..n).map { Renumber.Slot("u$it", "Chapter ${it + 1}.txt") }
         val byUrl = (1..n).associate { "u$it" to "Chapter $it.txt" }
-        val plan = Renumber.plan(order, byUrl, byUrl.values.toSet(), emptyMap())
+        val plan = Renumber.plan(order, byUrl)
         val targets = plan.pending.values
         assertEquals("every move must have a distinct target", targets.size, targets.toSet().size)
     }
@@ -183,7 +165,7 @@ class RenumberTest {
         val n = 50
         val order = (1..n).map { Renumber.Slot("u$it", "Chapter ${it + 1}.txt") }
         val before = (1..n).associate { "u$it" to "Chapter $it.txt" }
-        val plan = Renumber.plan(order, before, before.values.toSet(), emptyMap())
+        val plan = Renumber.plan(order, before)
 
         // apply it: every from -> to move, highest first
         val after = before.toMutableMap()
@@ -191,7 +173,7 @@ class RenumberTest {
             val url = after.entries.first { it.value == from }.key
             after[url] = to
         }
-        val again = Renumber.plan(order, after, after.values.toSet(), emptyMap())
+        val again = Renumber.plan(order, after)
         assertTrue("a settled library must plan no further moves", again.pending.isEmpty())
     }
 
@@ -202,7 +184,7 @@ class RenumberTest {
         val n = 20
         val order = (1..n).map { Renumber.Slot("u$it", "Chapter ${it + 1}.txt") }
         val byUrl = (1..n).associate { "u$it" to "Chapter $it.txt" }
-        val plan = Renumber.plan(order, byUrl, byUrl.values.toSet(), emptyMap())
+        val plan = Renumber.plan(order, byUrl)
 
         val occupied = byUrl.values.toMutableSet()
         for ((from, to) in plan.pending) {

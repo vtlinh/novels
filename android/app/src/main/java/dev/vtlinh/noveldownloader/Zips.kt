@@ -67,6 +67,14 @@ object Zips {
     fun readRef(cr: ContentResolver, treeUri: Uri, ref: String): String? =
         if (isGzRef(ref)) readGz(cr, treeUri, gzDocId(ref)) else Saf.readText(cr, treeUri, ref)
 
+    /* its first line, without reading the rest */
+    fun firstLine(cr: ContentResolver, treeUri: Uri, ref: String): String? = try {
+        cr.openInputStream(DocumentsContract.buildDocumentUriUsingTree(treeUri, gzDocId(ref)))?.use { ins ->
+            val text = if (isGzRef(ref)) java.util.zip.GZIPInputStream(ins) else ins
+            text.bufferedReader(Charsets.UTF_8).readLine()
+        }?.trim()?.ifEmpty { null }
+    } catch (e: Exception) { null }
+
     fun readGz(cr: ContentResolver, treeUri: Uri, docId: String): String? =
         readGzBytes(cr, treeUri, docId)?.toString(Charsets.UTF_8)
 

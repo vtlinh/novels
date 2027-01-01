@@ -425,9 +425,41 @@ abstract class SiteContract {
         }
     }
 
-    /* A chapter url that the site numbers has to read back as that number —
-       it goes into the saved heading and is the sole input to the legacy
-       rename guess. Sites that number nothing answer null, which is fine. */
+    /* A file with no page on record is known by its heading alone (see
+       Renumber.byHeading), so the heading written from a chapter's page has to
+       find that chapter in the list on the novel's page, and no other. Under
+       a name that says nothing a heading without a title finds none. */
+    @Test
+    fun `a saved chapter is never taken for another in the site's list`() {
+        val pages = chapters.associateBy { it[2] }
+        var found = 0
+        var asked = 0
+        for (r in novels) {
+            val doc = listingDoc(r)
+            val links = Listing.collect(doc, site, site.normalize(r[3]).second).links
+            if (links.none { it.url in pages }) continue
+            val nums = Renumber.headingNumbers(
+                links.map { site.chapterNumFromUrl(it.url) ?: Extractor.parseHeading(it.text).first },
+            )
+            val listed = links.mapIndexed { i, l -> Renumber.Listed(l.url, ChapterName.at(i), nums[i], l.text) }
+            for ((i, l) in links.withIndex()) {
+                val page = pages[l.url] ?: continue
+                val saved = Extractor.parseChapter(Jsoup.parse(page(page[1]), l.url), l.text, nums[i], site)
+                val heading = saved.lineSequence().first()
+                asked++
+                for (name in listOf("Chapter 9000.txt", ChapterName.at(i))) {
+                    val match = Renumber.byHeading(listed, mapOf(name to heading))
+                    if (match.isNotEmpty()) assertEquals(page[1], mapOf(l.url to name), match)
+                    if (match.isNotEmpty() && name == ChapterName.at(i)) found++
+                }
+            }
+        }
+        assertTrue("none of $asked chapters was found in its place", asked == 0 || found > 0)
+    }
+
+    /* A chapter url that the site numbers has to read back as that number,
+       since it goes into the saved heading. Sites that number nothing answer
+       null, which is fine. */
     @Test
     fun `a chapter url either yields the printed number or nothing`() {
         var read = 0

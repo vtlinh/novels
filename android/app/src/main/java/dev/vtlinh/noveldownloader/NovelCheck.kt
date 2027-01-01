@@ -225,14 +225,16 @@ object NovelCheck {
        genuinely done: the site has finished it AND every chapter is here.
        The stored flag alone isn't that, since it can be set on a novel still
        missing chapters. One whose chapter order was never indexed is visited
-       regardless, so the reader gets its ordering.
+       regardless, so the reader gets its ordering, and so is one whose files
+       have no pages on record, which the check tells apart by their headings.
 
        A busy novel is left to its download: a check renames and dedupes, and
        two passes would be moving the same files. */
     fun due(store: DownloadStore, folder: String, rec: NovelRec, local: Int): Boolean =
         !ImportedBook.fromFile(rec.url) &&
             !DownloadService.isBusy(Ownership.normKey(rec.slug)) &&
-            (!LibraryRow.settled(rec.complete, rec.total, local) || store.chapterOrderCount(folder, rec.slug) == 0)
+            (!LibraryRow.settled(rec.complete, rec.total, local) ||
+                store.chapterOrderCount(folder, rec.slug) == 0 || store.mostlyUnlinked(folder, rec.slug))
 
     /* Visit every target, up to three at a time, and queue a download for
        each novel whose setting says to fetch what is missing — the moment

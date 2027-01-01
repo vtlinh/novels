@@ -12,7 +12,7 @@ import android.provider.DocumentsContract
    them. Delete this with the code that reads the old forms. */
 object OldFormats {
 
-    private const val DONE_KEY = "oldFormatsConverted"
+    private const val DONE_KEY = "oldFormatsCountedBy"
 
     private val PLAIN = Regex("Chapter \\d+\\.txt")
     private val RANGE = Regex("Chapter \\d+-\\d+\\.txt")
@@ -70,10 +70,11 @@ object OldFormats {
        main thread. One line whatever happens: a count that failed on every
        start would push the update steps out of the log. */
     @Synchronized
-    fun countOnce(context: Context) {
+    fun countOncePerVersion(context: Context) {
         val prefs = context.appPrefs
         val folder = prefs.libraryFolder ?: return
-        if (prefs.getBoolean(DONE_KEY, false) || !Saf.hasGrant(context.contentResolver, folder)) return
+        val version = Updater.currentVersionCode(context)
+        if (prefs.getLong(DONE_KEY, 0) == version || !Saf.hasGrant(context.contentResolver, folder)) return
         fun step(what: String, totals: () -> List<Pair<String, Int>>) = UpdateLog.add(
             context,
             "$what: " + try {
@@ -84,7 +85,7 @@ object OldFormats {
         )
         step("Converted") { convert(context, folder) }
         step("Old formats") { count(context, folder) }
-        prefs.edit().putBoolean(DONE_KEY, true).apply()
+        prefs.edit().putLong(DONE_KEY, version).apply()
     }
 
     private fun docId(uri: String): String? =

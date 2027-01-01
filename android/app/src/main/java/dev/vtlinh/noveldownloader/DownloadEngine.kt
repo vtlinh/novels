@@ -48,6 +48,9 @@ class DownloadEngine(
         private const val SLOW_DOWN_TRIES = 4
         /* a differing heading shifts a chapter's size by only a few bytes */
         private const val HEADING_SLACK = 96L
+
+        /* files tried before a whole novel's headings are read */
+        private const val HEADING_SAMPLE = 30
         /* a page that wouldn't load is usually throttling, so give it room
            rather than spending every retry inside one busy second */
         private const val RETRY_MS = 7_000
@@ -268,9 +271,9 @@ class DownloadEngine(
        picks up whatever the backward pass could not place, and a genuine
        cycle falls back to a temp name.
 
-       A chapter's page URL says which file is its own. Files saved before
-       that was recorded are matched by the name the old numbering would have
-       given them, so an existing library is renamed into order rather than
+       A chapter's page URL says which file is its own. Files with none on
+       record are known by their headings, so a library from before pages were
+       recorded, or one copied in, is renamed into order rather than
        downloaded again. */
     private fun renameToListingOrder(
         treeUri: Uri,
@@ -284,7 +287,6 @@ class DownloadEngine(
         val byUrl = store.urlMap(folderKey, slug)
         val onRecord = store.get(folderKey, slug)
         if (byUrl.isEmpty() && onRecord.isEmpty()) return    // nothing downloaded yet
-        val legacy = legacyNames(inSiteOrder)
 
         /* Work out what has to move BEFORE listing anything: a library-wide
            status check runs this per novel, and most of them need no moves
@@ -296,8 +298,7 @@ class DownloadEngine(
         val plan = Renumber.plan(
             inSiteOrder.map { Renumber.Slot(it.url, it.filename) },
             byUrl,
-            onRecord.keys,
-            legacy,
+            recognise(treeUri, dir, inSiteOrder, byUrl, onRecord.keys),
         )
         val pending = plan.pending
         val claimedUrl = plan.claimedUrl
@@ -916,19 +917,42 @@ class DownloadEngine(
         } catch (e: Exception) {}
     }
 
-    /* How chapters were named before the URL map existed: the site's own
-       number, plus a suffix for a repeat. Only used to recognise files
-       already on disk so they aren't downloaded again under new names. */
-    private fun legacyNames(inSiteOrder: List<Chapter>): Map<String, String> {
-        val counts = HashMap<Int, Int>()
-        val out = HashMap<String, String>()
-        for (ch in inSiteOrder.sortedBy { it.num }) {
-            val n = ch.num
-            val c = (counts[n] ?: 0) + 1
-            counts[n] = c
-            out[ch.url] = "Chapter $n" + (if (c > 1) "-$c" else "") + ".txt"
+    /* Files the index knows with no page on record, told apart by their
+       headings. Empty, and nothing read, for a novel that has none.
+
+       A few are tried first: on a library whose headings say nothing this
+       site's list agrees with, reading thousands more would say no more. */
+    private fun recognise(
+        treeUri: Uri,
+        dir: DocumentFile,
+        inSiteOrder: List<Chapter>,
+        byUrl: Map<String, String>,
+        onRecord: Set<String>,
+    ): Map<String, String> {
+        val claimed = byUrl.values.toHashSet()
+        val unknown = onRecord.filterTo(HashSet()) { it !in claimed && ChapterName.RE.matches(it) }
+        if (unknown.isEmpty() || inSiteOrder.all { it.url in byUrl }) return emptyMap()
+        val cr = context.contentResolver
+        val dirId = DocumentsContract.getDocumentId(dir.uri)
+        val files = Folder.resolve(Saf.children(cr, treeUri, dirId).map { it.toItem() }, emptyList())
+            .source.filterKeys { it in unknown }.toList()
+        val listed = inSiteOrder.map { Renumber.Listed(it.url, it.filename, it.num, it.text) }
+        fun match(of: List<Pair<String, String>>): Map<String, String> {
+            val firstLines = HashMap<String, String>()
+            for ((name, ref) in of) {
+                if (stopRequested) return emptyMap()
+                Zips.firstLine(cr, treeUri, ref)?.let { firstLines[name] = it }
+            }
+            return Renumber.byHeading(listed, firstLines).filterKeys { it !in byUrl }
         }
-        return out
+        if (files.size > 2 * HEADING_SAMPLE) {
+            status("Matching saved chapters to the site's list…")
+            val step = files.size / HEADING_SAMPLE
+            if (match(files.filterIndexed { i, _ -> i % step == 0 }).isEmpty()) return emptyMap()
+        }
+        val found = match(files)
+        if (found.isNotEmpty()) log("recognised ${found.size} of ${files.size} chapter file(s) by their headings")
+        return found
     }
 
     /* The whole book as one EPUB, saved the way a file added from the phone
