@@ -55,17 +55,10 @@ class NovelListActivity : AppCompatActivity() {
 
     private val prefs by lazy { appPrefs }
     private val store by lazy { DownloadStore.of(this) }
-    private var folderKey: String? = null
+    private val folderKey: String? get() = prefs.libraryFolder
     private var showingRead = false
 
-    /* Novel URL waiting on a download folder being picked (share path). */
-    private var pendingShareUrl: String?
-        get() = prefs.getString("pendingShareUrl", null)
-        set(v) {
-            prefs.edit().apply {
-                if (v == null) remove("pendingShareUrl") else putString("pendingShareUrl", v)
-            }.apply()
-        }
+    private val download = DownloadAsk(this) { render(startDownload(it)) }
 
     @Volatile private var importing = false
 
@@ -83,17 +76,6 @@ class NovelListActivity : AppCompatActivity() {
             if (uris.isNotEmpty()) importBooks(uris)
         }
 
-    private val pickFolder =
-        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
-            val pending = pendingShareUrl
-            pendingShareUrl = null
-            if (uri != null) {
-                Saf.adoptTree(this, uri)
-                folderKey = uri.toString()
-                pending?.let { startShareDownload(it) }
-            }
-        }
-
     /* ---- per-novel user marks (read / garbage) ---- */
     private fun isRead(slug: String) = ChapterImages.novelRead(prefs, slug)
 
@@ -107,7 +89,6 @@ class NovelListActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_novels)
-        folderKey = prefs.libraryFolder
         findViewById<Button>(R.id.addBtn).setOnClickListener { addBook() }
         findViewById<Button>(R.id.checkBtn).setOnClickListener { checkStatuses() }
         showingRead = savedInstanceState?.getBoolean(STATE_READ_TAB)
@@ -254,66 +235,31 @@ class NovelListActivity : AppCompatActivity() {
         }
     }
 
-    private fun handleIncomingShare(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
-        val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
-        startShareDownload(Regex("https?://\\S+").find(text)?.value ?: return)
-    }
-
-    /* Share / deep-link download: same gates as the browser (folder, garbage,
-       API key). Stays on Library; progress is in Logs.
+    /* A link shared into the app. Stays on Library; progress is in Logs.
 
        Every answer goes through render: a share arrives just before onResume,
        whose own render replaced anything written straight to the status line
        before it could be read. */
-    private fun startShareDownload(typed: String) {
-        val site = Sites.forUrl(typed)
-        if (site == null) {
+    private fun handleIncomingShare(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
+        val shared = Regex("https?://\\S+").find(text)?.value ?: return
+        if (Sites.forUrl(shared) == null) {
             render(
                 "Enter a novel URL from " +
                     Sites.offered(EnglishOnly.enabled(this)).flatMap { it.hosts }.joinToString(", "),
             )
             return
         }
-        val url = try {
-            val (base, slug) = site.normalize(typed)
-            if (base.isEmpty() || slug.isEmpty()) {
-                render("That link doesn't name a novel — open the novel's own page and share that.")
-                return
-            }
-            base
-        } catch (e: Exception) { typed }
-        prefs.edit().putString("url", url).apply()
-        val slugKey = Sites.slugKey(url)
-        if (Garbage.isMarked(prefs, slugKey)) {
-            Garbage.confirmRedownload(this, prefs, slugKey) { startShareDownload(url) }
-            return
-        }
-        val tree = prefs.libraryFolder
-        if (tree == null) {
-            pendingShareUrl = url
-            pickFolder.launch(null)
-            return
-        }
-        folderKey = tree
-        val translate = prefs.getBoolean("translate", false) && !EnglishOnly.enabled(this)
-        if (translate && prefs.getString("apiKey", "").isNullOrBlank()) {
-            render("Set your Anthropic API key in Settings to translate.")
-            return
-        }
-        render(startDownload(url))
+        val novel = novelUrl(shared)
+            ?: return render("That link doesn't name a novel — open the novel's own page and share that.")
+        download.ask(novel)
     }
 
     /* re-render on every return so the RECENTLY READ section reflects the
        chapter we just came back from (onResume also follows onCreate) */
     override fun onResume() {
         super.onResume()
-        /* Settings is one tap away in this screen's own drawer and can change
-           the download folder. Reading it once in onCreate meant coming back
-           still listed the OLD folder's novels and, worse, handed the old tree
-           to the service — so chapters downloaded into the folder the user had
-           just stopped using. */
-        folderKey = prefs.libraryFolder
         render()
     }
 
@@ -586,13 +532,14 @@ class NovelListActivity : AppCompatActivity() {
            overwritten before it could be read — a first-time user got
            "No novels found. ()", empty parens and all, instead of being told
            a folder is needed. */
-        if (folderKey == null) {
+        val folder = folderKey
+        if (folder == null) {
             pendingFinalStatus = null
             clearList(list)
             status.text = "Pick a download folder first."
             return
         }
-        if (!Saf.hasGrant(contentResolver, folderKey ?: return)) {
+        if (!Saf.hasGrant(contentResolver, folder)) {
             pendingFinalStatus = null
             clearList(list)
             status.text = "The download folder is no longer available — pick it again in Settings."
@@ -1184,7 +1131,6 @@ class NovelListActivity : AppCompatActivity() {
        while another novel is downloading, so tapping several Download buttons
        just lines them up. */
     private fun startResume(url: String) {
-        prefs.edit().putString("url", url).apply()
         val msg = startDownload(url)
         findViewById<TextView>(R.id.statusText).text = msg
         DownloadService.appendLog(msg)

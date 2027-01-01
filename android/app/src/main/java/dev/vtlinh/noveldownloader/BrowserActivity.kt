@@ -15,8 +15,6 @@ import android.widget.CheckBox
 import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.TextView
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
@@ -76,27 +74,7 @@ class BrowserActivity : AppCompatActivity() {
     private val onStartScreen get() = recentPanel.isVisible
     private var currentUrl: String = "https://truyenfull.today/"
 
-    /* Novel URL waiting on a download folder being picked. Kept in prefs, not
-       a field: the picker is a separate activity, so rotating (or the system
-       reclaiming us) behind it destroys this one. The result callback is
-       re-delivered on the new instance, but a plain field is gone by then —
-       the folder got saved and the download the user asked for silently never
-       started. */
-    private var pendingDownload: String?
-        get() = prefs.getString("pendingDownloadUrl", null)
-        set(v) {
-            prefs.edit().apply { if (v == null) remove("pendingDownloadUrl") else putString("pendingDownloadUrl", v) }.apply()
-        }
-
-    private val pickFolder =
-        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
-            val pending = pendingDownload
-            pendingDownload = null
-            if (uri != null) {
-                Saf.adoptTree(this, uri)
-                pending?.let { startDownload(it) }
-            }
-        }
+    private val download = DownloadAsk(this) { startDownload(it) }
 
     /* Uri, not java.net.URI: that one refuses an address holding a character
        like |, and with no host for the open page the ad filter let everything
@@ -170,18 +148,6 @@ class BrowserActivity : AppCompatActivity() {
         val web = findViewById<WebView>(R.id.webview)
         val urlEdit = findViewById<EditText>(R.id.browseUrl)
         val downloadBtn = findViewById<Button>(R.id.browseDownload)
-
-        /* always open at the site level: the start page of the site the
-           saved URL belongs to, or the default site */
-        val saved = prefs.getString("url", "") ?: ""
-        val offered = Sites.offered(EnglishOnly.enabled(this))
-        val defaultStart = offered.first().let { "https://${it.hosts.first()}${it.startPath}" }
-        val start = try {
-            val u = java.net.URI(saved)
-            val site = Sites.forUrl(saved)?.takeIf { it in offered }
-            if (site != null && u.host != null) "${u.scheme}://${u.host}${site.startPath}"
-            else defaultStart
-        } catch (e: Exception) { defaultStart }
 
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
@@ -269,15 +235,8 @@ class BrowserActivity : AppCompatActivity() {
                 return host != hostOf(currentUrl) && !request.hasGesture()
             }
         }
-        /* start screen: the last 20 domains we visited, newest first. Tapping
-           one opens its front page. With no history yet, load the old default
-           start page directly. */
         val asked = intent.getStringExtra(EXTRA_URL)?.takeIf { it.startsWith("http") }
-        when {
-            asked != null -> web.loadUrl(asked)
-            domainHistory().isEmpty() -> web.loadUrl(start)
-            else -> showRecentPanel()
-        }
+        if (asked != null) web.loadUrl(asked) else showRecentPanel()
 
         /* focusing the bar selects the whole URL, so typing replaces it
            outright the way a real address bar does */
@@ -306,9 +265,7 @@ class BrowserActivity : AppCompatActivity() {
            reading and gets a snackbar instead of being thrown to the home
            screen; its action is the way over to the novels list */
         downloadBtn.setOnClickListener {
-            val novel = novelUrl(currentUrl) ?: return@setOnClickListener
-            prefs.edit().putString("url", novel).apply()
-            startDownload(novel)
+            novelUrl(currentUrl)?.let { download.ask(it) }
         }
 
         /* translate-on-download, sharing the home screen's "translate" pref.
@@ -404,20 +361,7 @@ class BrowserActivity : AppCompatActivity() {
 
     /* ---- download button ---- */
 
-    /* The address of the novel the given page belongs to, null when it names
-       none. A site answers that way for a listing page, and truyenfullmoi for
-       a chapter url too, whose path carries no novel id and so cannot be
-       turned into one. Starting a download on that would fetch a redirect to
-       the site's home page and read it as a chapter list. */
-    private fun novelUrl(url: String): String? {
-        val site = Sites.forUrl(url) ?: return null
-        return try {
-            val (base, slug) = site.normalize(url)
-            base.takeIf { it.isNotEmpty() && slug.isNotEmpty() }
-        } catch (e: Exception) { null }
-    }
-
-    /* slug key of that novel, "" when the page names none */
+    /* slug key of the novel a page belongs to, "" when it names none */
     private fun slugKeyFor(url: String): String = novelUrl(url)?.let { Sites.slugKey(it) }.orEmpty()
 
     /* re-sync button and banner for the page that's open; on the start
@@ -445,10 +389,10 @@ class BrowserActivity : AppCompatActivity() {
     /* ---- translate toggle ---- */
 
     private val translateListener = CompoundButton.OnCheckedChangeListener { btn, checked ->
-        if (checked && apiKey().isEmpty()) {
+        if (checked && !download.hasKey()) {
             /* can't translate without a key — ask for one rather than
                silently failing at download time */
-            promptForApiKey(
+            download.askForKey(
                 onSaved = { prefs.edit().putBoolean("translate", true).apply() },
                 onCancel = { btn.isChecked = false },
             )
@@ -456,8 +400,6 @@ class BrowserActivity : AppCompatActivity() {
             prefs.edit().putBoolean("translate", checked).apply()
         }
     }
-
-    private fun apiKey() = (prefs.getString("apiKey", "") ?: "").trim()
 
     /* the box tracks the saved preference, except on English sites where
        there is nothing to translate — there it's off and untouchable */
@@ -477,74 +419,37 @@ class BrowserActivity : AppCompatActivity() {
         box.setOnCheckedChangeListener(translateListener)
     }
 
-    /* key prompt, same prefs["apiKey"] the Settings screen writes */
-    private fun promptForApiKey(onSaved: () -> Unit, onCancel: () -> Unit) {
-        val view = layoutInflater.inflate(R.layout.dialog_api_key, null)
-        val input = view.findViewById<EditText>(R.id.dialogApiKey)
-        input.setText(prefs.getString("apiKey", ""))
-        view.findViewById<TextView>(R.id.dialogApiKeyLink).setOnClickListener {
-            openLink(ANTHROPIC_KEYS_URL)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Anthropic API key")
-            .setMessage("Translation needs your Anthropic API key. It costs money, charged to your Anthropic account.")
-            .setView(view)
-            .setPositiveButton("Save") { _, _ ->
-                val k = input.text.toString().trim()
-                prefs.edit().putString("apiKey", k).apply()
-                if (k.isEmpty()) onCancel() else onSaved()
-            }
-            .setNegativeButton("Cancel") { _, _ -> onCancel() }
-            .setOnCancelListener { onCancel() }
-            .show()
-    }
-
     /* ---- download ---- */
 
-    /* mirrors the home screen's gates (folder, garbage mark, API key) but
-       keeps the user on the page; the engine itself skips translating a
-       source that's already English, so there's no language pre-check here */
+    /* keeps the user on the page, with everything asked for settled */
     private fun startDownload(url: String) {
         /* the button is disabled while this novel is in flight; re-check
            anyway so a stale tap (or the folder-picker resume) can't queue it
            a second time */
-        val slugKey = Sites.slugKey(url)
-        if (DownloadService.isBusy(slugKey)) {
-            refreshDownloadButton()
-            return
-        }
-        val tree = prefs.libraryFolder
-        if (tree == null) {
-            pendingDownload = url
-            pickFolder.launch(null)
-            return
-        }
-        if (Garbage.isMarked(prefs, slugKey)) {
-            /* re-enter, now past this gate */
-            Garbage.confirmRedownload(this, prefs, slugKey) { startDownload(url) }
-            return
-        }
-        val box = findViewById<CheckBox>(R.id.browseTranslate)
-        val translate = box.isEnabled && box.isChecked && !EnglishOnly.enabled(this)
-        val key = apiKey()
-        if (translate && key.isEmpty()) {
-            promptForApiKey(onSaved = { startDownload(url) }, onCancel = {})
-            return
-        }
+        if (DownloadService.isBusy(Sites.slugKey(url))) return refreshDownloadButton()
         val site = Sites.forUrl(url)
-        if (site != null && site.servesFiles) {
-            fetchBookFile(site, url, tree) { DownloadService.request(this, url, tree, translate, key) }
+        if (site != null && site.servesFiles) fetchBookFile(site, url) else request(url)
+    }
+
+    private fun request(url: String) {
+        if (!NovelCheck.startDownload(this, url)) {
+            showBanner("The download would not start — try again") {}
             return
         }
-        DownloadService.request(this, url, tree, translate, key)
-        afterRequest()
+        /* Say so in the banner straight away. The service publishes its own
+           state a moment later and the flow collectors correct this if it
+           landed differently; the button follows the same way, but disable it
+           here so a fast second tap has nothing to hit. */
+        showBusyBanner(active = !DownloadService.runningFlow.value)
+        setDownloadButton(enabled = false, busy = true)
     }
 
     /* A site that turns the app's own requests away still answers this
        browser, which is showing its page: fetch the book page and its file
        from here (PageFetch), leave them for the download (BookFiles), and
        only then start it. */
-    private fun fetchBookFile(site: Site, url: String, tree: String, request: () -> Unit) {
+    private fun fetchBookFile(site: Site, url: String) {
+        val tree = prefs.libraryFolder ?: return
         val (base, slug) = site.normalize(url)
         setDownloadButton(enabled = false, busy = true)
         val fetch = PageFetch(findViewById(R.id.webview))
@@ -558,8 +463,7 @@ class BrowserActivity : AppCompatActivity() {
             }
             if (saved) {
                 fetchingBook = false
-                request()
-                afterRequest()
+                request(url)
                 return@launch
             }
             showBanner("Getting the book…") {}
@@ -589,8 +493,7 @@ class BrowserActivity : AppCompatActivity() {
                     showBanner("Couldn't save this book on the phone — is it full?") {}
                     return@launch
                 }
-                request()
-                afterRequest()
+                request(url)
             } finally {
                 fetchingBook = false
                 /* the start screen has no page to download */
@@ -602,15 +505,6 @@ class BrowserActivity : AppCompatActivity() {
     /* While the browser fetches a book, the button stays dead even on a
        page the user moves to: a second tap would fetch it all again. */
     private var fetchingBook = false
-
-    private fun afterRequest() {
-        /* Say so in the banner straight away. The service publishes its own
-           state a moment later and the flow collectors correct this if it
-           landed differently; the button follows the same way, but disable it
-           here so a fast second tap has nothing to hit. */
-        showBusyBanner(active = !DownloadService.runningFlow.value)
-        setDownloadButton(enabled = false, busy = true)
-    }
 
     /* ---- library / download banner ---- */
 
