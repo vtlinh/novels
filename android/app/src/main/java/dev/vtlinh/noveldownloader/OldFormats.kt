@@ -5,9 +5,9 @@ import android.net.Uri
 
 /* Counts what older builds left behind, so the code that reads an old form can
    go once it is known to be zero. Changes nothing. Names today's build writes
-   are counted beside the old ones, as what those are measured against. One
-   line of totals goes into the update log, with no title, name or address in
-   it. Delete this with the code that reads the old forms. */
+   are counted beside the old ones, as what those are measured against. Lines
+   of totals go into the update log, with no title, name or address in them.
+   Delete this with the code that reads the old forms. */
 object OldFormats {
 
     private const val DONE_KEY = "oldFormatsCountedBy"
@@ -42,13 +42,45 @@ object OldFormats {
         UpdateLog.add(
             context,
             "Old formats: " + try {
-                count(context, folder).joinToString(" ") { (k, v) -> "$k=$v" }
+                inWords(count(context, folder))
             } catch (e: Exception) {
                 "failed (${e.javaClass.simpleName}: ${e.stackTrace.firstOrNull()?.methodName})"
             },
         )
         prefs.edit().putLong(DONE_KEY, version).apply()
     }
+
+    /* Runs a check of the library, then counts what it left without a page.
+       Nothing is said when there was nothing to match before it either, and a
+       count that fails never costs the check. */
+    suspend fun countingAfter(context: Context, store: DownloadStore, folder: String, check: suspend () -> Unit) {
+        fun left() = try { store.withoutPage(folder) } catch (e: Exception) { null }
+        val before = left()
+        check()
+        if (before?.all { it.second == 0 } == true) return
+        UpdateLog.add(context, "After a check: " + (left()?.let(::inWords) ?: "failed"))
+        UpdateLog.send(context)
+    }
+
+    /* One novel's chapters told apart by their headings, in totals. */
+    fun logMatching(
+        context: Context, files: Int, tried: Int, unread: Int, matched: Int, hasPage: Int, why: Map<String, Int>,
+    ) = logMatching(
+        context,
+        listOf("files" to files, "tried" to tried, "unread" to unread, "matched" to matched, "hasPage" to hasPage) +
+            why.toList(),
+    )
+
+    fun logHeldBack(context: Context, files: Int) = logMatching(context, listOf("heldBack" to files))
+
+    /* Every check comes to the same totals for a novel it cannot match, and
+       saying them each time would push the update steps out of the log. */
+    private fun logMatching(context: Context, totals: List<Pair<String, Int>>) {
+        val line = "Matching headings: " + inWords(totals)
+        if (UpdateLog.read(context).lineSequence().none { it.endsWith(line) }) UpdateLog.add(context, line)
+    }
+
+    private fun inWords(totals: List<Pair<String, Int>>) = totals.joinToString(" ") { (k, v) -> "$k=$v" }
 
     private fun count(context: Context, folder: String): List<Pair<String, Int>> {
         val cr = context.contentResolver

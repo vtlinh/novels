@@ -384,15 +384,10 @@ class DownloadStore private constructor(context: Context) :
        stands behind their chapters. */
     fun oldFormatRows(folder: String): List<Pair<String, Int>> {
         val (books, novels) = novels(folder).partition { ImportedBook.fromFile(it.url) }
-        val blankPage = novels.map { n ->
-            int("SELECT COUNT(*) FROM chapters WHERE $NOVEL AND COALESCE(url,'')=''", folder, n.slug)
-        }
         return listOf(
             "novels" to novels.size,
             "books" to books.size,
             "rows" to int("SELECT COUNT(*) FROM chapters WHERE folder=?", folder),
-            "noPage" to blankPage.sum(),
-            "noPageNovels" to blankPage.count { it > 0 },
             "noSite" to novels.count { it.url.isEmpty() },
             "noFolderName" to (novels + books).count { it.diskCount > 0 && dirNameFor(folder, it.slug) == null },
             "noOwner" to int(
@@ -411,6 +406,23 @@ class DownloadStore private constructor(context: Context) :
                 "SELECT COUNT(*) FROM pending_batches WHERE folder=? AND want_title IS NULL AND COALESCE(urls,'') IN ('','[]')",
                 folder,
             ),
+        ) + withoutPage(folder)
+    }
+
+    /* For OldFormats: chapters with no page on record. Those with no file
+       either are rows that only keep a picture or a request. A range is one
+       file an older build named after two chapters. */
+    fun withoutPage(folder: String): List<Pair<String, Int>> {
+        val blank = "COALESCE(url,'')=''"
+        val saved = "$blank AND COALESCE(uri,'')<>''"
+        val novels = novels(folder).filter { !ImportedBook.fromFile(it.url) }
+        fun each(where: String) = novels.map { int("SELECT COUNT(*) FROM chapters WHERE $NOVEL AND $where", folder, it.slug) }
+        val onDisk = each(saved)
+        return listOf(
+            "noPage" to each(blank).sum(),
+            "noPageSaved" to onDisk.sum(),
+            "noPageSavedNovels" to onDisk.count { it > 0 },
+            "rangeNames" to each("filename GLOB 'Chapter [0-9]*-[0-9]*.txt'").sum(),
         )
     }
 

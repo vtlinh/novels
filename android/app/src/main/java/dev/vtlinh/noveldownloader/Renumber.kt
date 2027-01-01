@@ -580,6 +580,22 @@ object Renumber {
         return out
     }
 
+    /* For OldFormats: why byHeading left files out, as totals. */
+    fun whyUnmatched(listed: List<Listed>, firstLines: Map<String, String>, matched: Collection<String>): Map<String, Int> {
+        val titles = listed.groupBy { it.title }
+        val held = firstLines.values.groupingBy(::titleKey).eachCount()
+        return (firstLines - matched.toSet()).values.groupingBy { line ->
+            val title = titleKey(line)
+            val same = titles[title].orEmpty()
+            when {
+                title.isEmpty() -> "untitled"
+                same.isEmpty() -> "titleNotListed"
+                same.size != held[title] -> "titleShared"
+                else -> "numberDiffers"
+            }
+        }.eachCount()
+    }
+
     private val PLACE = Regex("""Chapter (\d+)\.txt""")
 
     /* `found` (page -> filename) without the moves that would push out a file

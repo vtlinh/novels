@@ -951,7 +951,13 @@ class DownloadEngine(
                 if (stopRequested) return emptyMap()
                 Zips.firstLine(cr, treeUri, ref)?.let { firstLines[name] = it }
             }
-            return Renumber.byHeading(listed, firstLines).filterKeys { it !in byUrl }
+            val all = Renumber.byHeading(listed, firstLines)
+            val new = all.filterKeys { it !in byUrl }
+            OldFormats.logMatching(
+                context, files = files.size, tried = of.size, unread = of.size - firstLines.size, matched = new.size,
+                hasPage = all.size - new.size, why = Renumber.whyUnmatched(listed, firstLines, all.values),
+            )
+            return new
         }
         if (files.isEmpty()) return null
         if (files.size > 2 * HEADING_SAMPLE) {
@@ -965,6 +971,7 @@ class DownloadEngine(
             matched, inSiteOrder.associate { it.url to it.filename },
             files.mapTo(HashSet()) { it.first } - matched.values.toSet(),
         )
+        if (found.size < matched.size) OldFormats.logHeldBack(context, matched.size - found.size)
         if (found.isNotEmpty()) log("recognised ${found.size} of ${files.size} chapter file(s) by their headings")
         return found
     }
