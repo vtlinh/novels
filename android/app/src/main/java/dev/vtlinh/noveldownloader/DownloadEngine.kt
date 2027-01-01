@@ -1648,7 +1648,7 @@ class DownloadEngine(
                provider again for each file's name, size and type — about
                20,000 calls for a 7,000-file folder. */
             val kids = try {
-                Saf.childrenOrNull(context.contentResolver, treeUri, DocumentsContract.getDocumentId(dir.uri))
+                Saf.children(context.contentResolver, treeUri, DocumentsContract.getDocumentId(dir.uri))
             } catch (e: Exception) { log("! ${e.message}"); null }
             /* A folder that would not list is not an empty one: going on
                fetched every chapter of the novel again beside the files

@@ -99,7 +99,7 @@ class NovelSettingsPanel(
     private val recheckHelp =
         "Looks on the website to see if this novel has any new chapters."
     private val redownloadHelp =
-        "Replaces this novel on your phone with a fresh download from the website. Any translations are lost, and would cost money to make again."
+        "Replaces this novel on your phone with a fresh download from the website. Its chapter pictures are lost, and so are any translations, which would cost money to make again."
 
     init {
         find<TextView>(R.id.novelTitle).text = title
@@ -234,12 +234,11 @@ class NovelSettingsPanel(
         val autoCheck = find<CheckBox>(R.id.autoImageCheck)
         val everyInput = find<EditText>(R.id.autoImageEveryInput)
         val fromInput = find<EditText>(R.id.autoImageFromInput)
-        autoCheck.isChecked = ChapterImages.autoEnabled(host, slug)
         everyInput.setText(ChapterImages.autoEvery(host, slug).toString())
         fromInput.setText(ChapterImages.autoFrom(host, slug).toString())
         /* Every / from stay editable while the box is off so the cadence
            can be set before anything is posted. */
-        autoCheck.setOnCheckedChangeListener { _, checked ->
+        autoCheck.bind(ChapterImages.autoEnabled(host, slug)) { checked ->
             saveAutoImage()
             if (checked && ChapterImages.slackCredentials(host) == null) {
                 status("Set Slack in Settings, or no images will be generated.")
@@ -276,10 +275,7 @@ class NovelSettingsPanel(
     private fun bindMarkComplete(folder: String, state: State) {
         val box = find<CheckBox>(R.id.markCompleteCheck)
         val rec = state.rec ?: return
-        box.setOnCheckedChangeListener(null)
-        box.isChecked = rec.complete
-        box.isEnabled = !rec.siteComplete
-        box.alpha = if (box.isEnabled) 1f else 0.5f
+        box.offered(!rec.siteComplete)
         markCompleteHelp = when {
             ImportedBook.fromFile(rec.url) ->
                 "This book was saved from a book file, so the whole thing is already here."
@@ -287,7 +283,7 @@ class NovelSettingsPanel(
                 "The website says this novel is finished, so it is always complete."
             else -> MARK_COMPLETE_HELP
         }
-        box.setOnCheckedChangeListener { _, checked ->
+        box.bind(rec.complete) { checked ->
             host.lifecycleScope.launch {
                 withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                     try {
@@ -306,8 +302,6 @@ class NovelSettingsPanel(
        it is ever ongoing again the same tick still applies. */
     private fun bindAutoDownload(folder: String, state: State) {
         val box = find<CheckBox>(R.id.autoDownloadCheck)
-        box.setOnCheckedChangeListener(null)
-        box.isChecked = state.rec?.autoDownload == true
         val finished = state.rec?.complete == true
         box.alpha = if (finished) 0.5f else 1f
         autoDownloadHelp = if (finished) {
@@ -315,7 +309,7 @@ class NovelSettingsPanel(
         } else {
             AUTO_DOWNLOAD_HELP
         }
-        box.setOnCheckedChangeListener { _, checked ->
+        box.bind(state.rec?.autoDownload == true) { checked ->
             persist { store.setAutoDownload(folder, slug, checked) }
         }
     }
@@ -331,9 +325,6 @@ class NovelSettingsPanel(
     private fun bindTranslate(folder: String, state: State) {
         val box = find<CheckBox>(R.id.translateCheck)
         val rec = state.rec
-        box.setOnCheckedChangeListener(null)
-        val appWide = prefs.getBoolean("translate", false)
-        box.isChecked = rec?.translate ?: appWide
         val siteEnglish = rec?.url?.let { Sites.forUrl(it)?.english }
         /* The measurement first, the site's claim as the fallback — and
            "unknown" is not "English": a novel with no readable chapter yet on
@@ -350,8 +341,7 @@ class NovelSettingsPanel(
            site adds from here on, and a caught-up novel is exactly the
            moment a reader decides it costs too much. Greying the box out
            there locked them into unbounded spend with no way to say stop. */
-        box.isEnabled = !english
-        box.alpha = if (box.isEnabled) 1f else 0.5f
+        box.offered(!english)
         translateHelp = when {
             english -> "This novel is already in English, so there is nothing to translate."
             allTranslated ->
@@ -359,7 +349,7 @@ class NovelSettingsPanel(
                     "too while this is on. This costs money, charged to your Anthropic account."
             else -> TRANSLATE_HELP
         }
-        box.setOnCheckedChangeListener { _, checked ->
+        box.bind(rec?.translate ?: prefs.getBoolean("translate", false)) { checked ->
             /* the one translate toggle with no key gate: ticking it with no
                key saved makes translation silently do nothing — the exact
                failure the Settings screen's save-on-pause was written to
@@ -474,9 +464,9 @@ class NovelSettingsPanel(
             .setTitle("Re-download this novel?")
             .setMessage(
                 "Every chapter of \"$title\" will be deleted from your phone — " +
-                    "including translations, which cost money and would have to be " +
-                    "paid for again if translation is on. Then the whole novel is " +
-                    "downloaded again from the website.",
+                    "including its chapter pictures, and translations, which cost money " +
+                    "and would have to be paid for again if translation is on. Then the " +
+                    "whole novel is downloaded again from the website.",
             )
             .setPositiveButton("Delete and re-download") { _, _ -> redownload() }
             .setNegativeButton("Cancel", null)
