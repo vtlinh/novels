@@ -179,15 +179,15 @@ object ReadPictures {
        the novel's folder first: that one always holds chapters, so an empty
        answer means the storage is out of reach, and one without a pictures
        folder means the pictures are gone. */
-    private fun filesIn(ctx: Context, tree: Uri, picturesId: String): List<Saf.Entry>? = try {
+    private fun filesIn(ctx: Context, tree: Uri, picturesId: String): List<Saf.Entry>? {
         fun list(id: String) = Saf.childrenOrNull(ctx.contentResolver, tree, id, includeSize = false)
         val novel = list(picturesId.substringBeforeLast('/'))
-        when {
+        return when {
             novel.isNullOrEmpty() -> null
             novel.none { it.isDir && it.name == Scenes.DIR } -> emptyList()
             else -> list(picturesId)
         }
-    } catch (e: Exception) { null }   // a folder that is not there throws
+    }
 
     private fun askedFor(ctx: Context, slug: String): Set<String> =
         ctx.appPrefs.getStringSet(ASKED_PREFIX + slug, null) ?: emptySet()

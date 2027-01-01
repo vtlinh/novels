@@ -16,15 +16,9 @@ object Storage {
         operator fun plus(o: Total) = Total(bytes + o.bytes, files + o.files, unknown + o.unknown)
     }
 
-    fun isCounted(name: String): Boolean {
-        if (Zips.isPartName(name)) return true
-        return ChapterName.isStored(name)
-    }
+    fun isCounted(name: String) = Zips.isPartName(name) || ChapterName.isStored(name)
 
-    fun isSceneStored(name: String): Boolean {
-        if (Zips.isPartName(name)) return true
-        return Scenes.isSceneFile(name)
-    }
+    fun isSceneStored(name: String) = Zips.isPartName(name) || Scenes.isSceneFile(name)
 
     /* One directory listing — files only. Directory sizes are ignored even
        when the provider reports them: they are not a chapter, and some

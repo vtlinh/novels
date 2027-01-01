@@ -48,34 +48,26 @@ object Folder {
         translatedDir: List<Item>,
         siteOrder: Map<String, Int> = emptyMap(),
     ): Contents {
-        val source = HashMap<String, String>()
-        val gzSource = HashMap<String, String>()
+        /* Each chapter's ref by its plain name. A compressed one only fills in
+           behind a loose one: a chapter downloaded after a compress pass is
+           loose, and it is the newer of the two. */
+        fun chapters(items: List<Item>, onEmpty: (String) -> Unit): HashMap<String, String> {
+            val loose = HashMap<String, String>()
+            val gz = HashMap<String, String>()
+            for (e in items) {
+                val n = e.name.removeSuffix(".gz")
+                when {
+                    e.isDir || !RE.matches(n) -> {}
+                    empty(e) -> onEmpty(n)
+                    Zips.isGzName(e.name) -> gz[n] = Zips.gzRef(e.ref)
+                    else -> loose[n] = e.ref
+                }
+            }
+            return gz.apply { putAll(loose) }
+        }
         val truncated = HashSet<String>()
-        for (e in main) {
-            if (e.isDir) continue
-            if (Zips.isGzName(e.name)) {
-                val n = e.name.removeSuffix(".gz")
-                if (!RE.matches(n)) continue
-                if (empty(e)) truncated.add(n) else gzSource[n] = Zips.gzRef(e.ref)
-            } else if (RE.matches(e.name)) {
-                if (empty(e)) truncated.add(e.name) else source[e.name] = e.ref
-            }
-        }
-        val translated = HashMap<String, String>()
-        val gzTranslated = HashMap<String, String>()
-        for (e in translatedDir) {
-            if (e.isDir || empty(e)) continue
-            if (Zips.isGzName(e.name)) {
-                val n = e.name.removeSuffix(".gz")
-                if (RE.matches(n)) gzTranslated[n] = Zips.gzRef(e.ref)
-            } else if (RE.matches(e.name)) {
-                translated[e.name] = e.ref
-            }
-        }
-        /* compressed chapters fill in behind loose .txt files — a chapter
-           downloaded after a compress pass is loose, and it is the newer one */
-        for ((n, r) in gzSource) if (n !in source) source[n] = r
-        for ((n, r) in gzTranslated) if (n !in translated) translated[n] = r
+        val source = chapters(main) { truncated.add(it) }
+        val translated = chapters(translatedDir) {}
         /* a good copy under either name settles it — only a chapter with
            nothing readable left stays on the truncated list */
         truncated.removeAll(source.keys)
@@ -121,8 +113,8 @@ object Folder {
         }
         return names.sortedWith(
             compareBy(
-                { rank[it]?.first ?: Int.MAX_VALUE },
-                { rank[it]?.second ?: Int.MAX_VALUE },
+                { rank.getValue(it).first },
+                { rank.getValue(it).second },
                 { number(it) ?: Int.MAX_VALUE },
                 { it },
             ),
@@ -175,10 +167,8 @@ object Folder {
 
        A cache with NO stamp is stale by definition — it was written before
        anything recorded one, so nothing can be said about what has arrived
-       since. That includes every listing cached by a build that could not
-       notice a translation appearing at all, which is the point: one re-walk
-       repairs those libraries instead of leaving them wrong for good. */
-    fun folderUnchanged(cached: Stamp?, now: Stamp): Boolean = cached != null && cached == now
+       since. */
+    fun folderUnchanged(cached: Stamp?, now: Stamp): Boolean = cached == now
 
     /* The stamp as the two strings the cached listing has spare to hold it
        (see DownloadStore.saveChapterList). NUL-separated: a document id is
