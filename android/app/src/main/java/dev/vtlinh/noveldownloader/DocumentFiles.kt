@@ -94,6 +94,7 @@ object DocumentFiles {
         }
     }
 
+    /* Throws, as list does, when the folder cannot be read. */
     fun delete(ctx: Context, treeUri: Uri, plainName: String): Boolean {
         val cr = ctx.contentResolver
         val dirId = storeId(cr, treeUri) ?: return true

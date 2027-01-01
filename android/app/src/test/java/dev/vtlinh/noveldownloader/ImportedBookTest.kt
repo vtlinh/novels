@@ -225,11 +225,12 @@ class ImportedBookTest {
             line(2, "A window, banner-"), line(3, "hung, was open."),
             line(4, "Then he left."),
             line(5, "He waited for a time"), line(6, "It rained.", indent = 10),
+            line(7, "He read the Anglo-", indent = 10), line(8, "Saxon poem."),
         )
         assertEquals(
             listOf(
                 "The gate to the window was shut.", "A window, banner-hung, was open.", "Then he left.",
-                "He waited for a time", "It rained.",
+                "He waited for a time", "It rained.", "He read the Anglo-Saxon poem.",
             ),
             PdfLines(listOf(page)).text(page).lines(),
         )
@@ -256,14 +257,15 @@ class ImportedBookTest {
         assertTrue(String(picture, Charsets.ISO_8859_1).contains("IDAT$rows"))
     }
 
-    /* A font without a table names its joined letters, as LaTeX does. */
+    /* A font without a table names its joined and accented letters, as
+       LaTeX does. */
     @Test
-    fun `joined letters named by the font are read`() {
+    fun `letters named by the font are read`() {
         val pdf = "%PDF-1.4\n3 0 obj\n<< /Type /Page /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n" +
-            "5 0 obj\n<< /Type /Font /Subtype /Type1 /Encoding << /Differences [ 2 /fi /fl ] >> >>\nendobj\n"
-        val text = "BT /F1 10 Tf (\\002nd the o\\003oor) Tj 0 -14 Td ($PROSE) Tj ET"
+            "5 0 obj\n<< /Type /Font /Subtype /Type1 /Encoding << /Differences [ 2 /fi /fl /eacute /uni1EA0 ] >> >>\nendobj\n"
+        val text = "BT /F1 10 Tf (\\002nd the o\\003oor, caf\\004 \\005) Tj 0 -14 Td ($PROSE) Tj ET"
         assertEquals(
-            "find the ofloor",
+            "find the ofloor, café Ạ",
             onlyChapter(pdf + "4 0 obj\n<< /Length ${text.length} >>\nstream\n$text\nendstream\nendobj\n").lineSequence().first(),
         )
     }

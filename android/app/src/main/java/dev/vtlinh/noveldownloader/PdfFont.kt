@@ -1,5 +1,7 @@
 package dev.vtlinh.noveldownloader
 
+import java.text.Normalizer
+
 /* How one font's codes read and how wide they print. Most PDFs made today
    number the letters of each font as they please and say in a table
    ("ToUnicode") which letter each number is. */
@@ -76,10 +78,14 @@ internal class PdfFont private constructor(
             var code = 0
             for (v in file.list(file.dict(encoding)["Differences"])) {
                 if (v is Double) code = v.toInt()
-                if (v is PdfReader.Name) GLYPHS[v.text].let { if (it != null) out[code] = it; code++ }
+                if (v is PdfReader.Name) letterNamed(v.text).let { if (it != null) out[code] = it; code++ }
             }
             return out
         }
+
+        private fun letterNamed(name: String): String? = GLYPHS[name]
+            ?: UNICODE_NAME.matchEntire(name)?.let { it.groupValues[1].toInt(16).toChar().toString() }
+            ?: ACCENTS[name.drop(1)]?.let { Normalizer.normalize(name.take(1) + it, Normalizer.Form.NFC) }
 
         /* Fills `out` with the letter of each code. Returns how many bytes a
            code takes, or null for an empty table. */
@@ -107,7 +113,7 @@ internal class PdfFont private constructor(
                         for (code in first..minOf(last, 0xFFFF)) {
                             val k = code - first
                             out[code] = when (letter) {
-                                is ByteArray -> String(letter, Charsets.UTF_16BE).let { it.dropLast(1) + (it.last() + k) }
+                                is ByteArray -> String(letter, Charsets.UTF_16BE).let { it.dropLast(1) + it.takeLast(1).map { last -> last + k }.joinToString("") }
                                 is List<*> -> String(letter.getOrNull(k) as? ByteArray ?: break, Charsets.UTF_16BE)
                                 else -> break
                             }
@@ -124,6 +130,11 @@ internal class PdfFont private constructor(
             "ff" to "ff", "fi" to "fi", "fl" to "fl", "ffi" to "ffi", "ffl" to "ffl",
             "quoteleft" to "‘", "quoteright" to "’", "quotedblleft" to "“", "quotedblright" to "”",
             "endash" to "–", "emdash" to "—", "ellipsis" to "…", "hyphen" to "-", "space" to " ",
+        )
+        private val UNICODE_NAME = Regex("uni([0-9A-F]{4})")
+        private val ACCENTS = mapOf(
+            "grave" to "\u0300", "acute" to "\u0301", "circumflex" to "\u0302", "tilde" to "\u0303",
+            "dieresis" to "\u0308", "ring" to "\u030A", "caron" to "\u030C", "cedilla" to "\u0327",
         )
     }
 }

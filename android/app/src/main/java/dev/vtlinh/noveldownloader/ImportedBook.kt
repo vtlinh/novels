@@ -175,6 +175,9 @@ object ImportedBook {
             throw e
         } catch (e: OutOfMemoryError) {
             throw CannotRead(TOO_BIG)
+        } catch (e: StackOverflowError) {
+            /* a broken file can nest without end */
+            throw CannotRead(COULDNT)
         } catch (e: Exception) {
             throw CannotRead(COULDNT)
         }

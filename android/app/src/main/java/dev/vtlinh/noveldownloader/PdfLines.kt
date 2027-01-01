@@ -53,10 +53,10 @@ internal class PdfLines(private val pages: List<List<PdfLine>>) {
     private fun join(out: StringBuilder, next: String) {
         while (out.isNotEmpty() && out.last() == ' ') out.setLength(out.length - 1)
         val cut = CUT_WORD.find(out)
-        if (cut == null || !next[0].isLowerCase()) {
+        if (cut == null) {
             /* a long dash between two words has no space after it */
             if (!LONG_DASH.containsMatchIn(out)) out.append(' ')
-        } else {
+        } else if (next[0].isLowerCase()) {
             val whole = cut.groupValues[1] + next.takeWhile { it.isLetter() }
             if (cut.groupValues[2] == SOFT_HYPHEN || whole.lowercase() in words) out.setLength(out.length - 1)
         }

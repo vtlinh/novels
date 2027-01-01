@@ -47,7 +47,8 @@ internal class KindleFile private constructor(private val bytes: ByteArray, priv
         val thumbnail: Int,
         /* the record describing the newer copy of the book, or -1 */
         val kf8: Int,
-        /* in a newer copy, how many records on its list of parts is, or -1 */
+        /* in a newer copy, its list of parts, counted in records from this
+           one, or -1 */
         val parts: Int,
     )
 
@@ -75,6 +76,7 @@ internal class KindleFile private constructor(private val bytes: ByteArray, priv
             cover = number(201),
             thumbnail = number(202),
             kf8 = number(121),
+            /* only version 8 keeps the list there; older ones, other things */
             parts = if (length >= 184 && rec.size >= 196 && u32(rec, 36) == 8) u32(rec, 192) else -1,
         )
     }
