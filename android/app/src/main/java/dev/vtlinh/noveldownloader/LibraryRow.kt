@@ -73,6 +73,12 @@ object LibraryRow {
         else -> Tag.NONE
     }
 
+    /* The name a novel goes by: its English title once there is one. */
+    fun title(store: DownloadStore, folder: String, rec: NovelRec): String = Extractor.stripAuthor(
+        store.getTitle(folder, rec.slug) ?: rec.title.ifEmpty { rec.slug },
+        rec.author,
+    )
+
     /* "on-disk / site-total" — total is filled in by downloads and Check
        status. Hidden on a done novel. "up to date" is a tag on the right,
        not inline — same shape as COMPLETE, different colour. */
