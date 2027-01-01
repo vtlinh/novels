@@ -20,6 +20,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -50,6 +51,9 @@ class NovelListActivity : AppCompatActivity() {
         /* which Library tab is showing — kept so returning to this screen
            (and a rotate) lands on the same side */
         private const val PREF_READ_TAB = "libraryShowRead"
+
+        private const val COVERS_PER_REDRAW = 5
+        private const val COVER_GAP_MS = 300L
     }
 
     private val prefs by lazy { appPrefs }
@@ -571,7 +575,7 @@ class NovelListActivity : AppCompatActivity() {
                 say("No novels found. ($sourceInfo)")
                 return@launch
             }
-            fetchCovers(listing.all)
+            fetchCovers(folder, listing.all)
             if (listing.shownCount == 0) {
                 clearList(list)
                 say(if (showingRead) "No novels marked as read" else "No novels")
@@ -1233,25 +1237,32 @@ class NovelListActivity : AppCompatActivity() {
         }.invokeOnCompletion { btn.isEnabled = true }
     }
 
-    /* Books added from a file have no site to take a cover from. Look them
-       up once; when one arrives, draw the list again so the picture shows. */
-    private fun fetchCovers(rows: List<Row>) {
-        val want = rows.filter { row ->
-            BookCover.needsLookup(row.rec.url, row.rec.slug, row.rec.title) &&
-                !DownloadEngine.coverFile(this, row.rec.slug).let { it.exists() && it.length() > 0L }
-        }
-        if (want.isEmpty()) return
-        lifecycleScope.launch(Dispatchers.IO) {
-            var found = false
-            for (row in want) {
-                if (BookCoverFetch.forNovel(
-                        this@NovelListActivity, row.rec.slug, row.rec.title, row.rec.author,
-                    )
-                ) found = true
+    private var coverJob: Job? = null
+
+    /* Fill in missing covers, one novel at a time so a site is not hit with
+       the whole library at once: from the novel's own page, or by a search for
+       a book added from a file, which has no site. The list is drawn again as
+       covers arrive, so the pictures show. */
+    private fun fetchCovers(folder: String, rows: List<Row>) {
+        if (coverJob?.isActive == true) return
+        coverJob = lifecycleScope.launch(Dispatchers.IO) {
+            var unseen = 0
+            suspend fun show() {
+                if (unseen == 0) return
+                unseen = 0
+                withContext(Dispatchers.Main) { render() }
             }
-            if (found) withContext(Dispatchers.Main) {
-                if (!isDestroyed) render()
+            for (row in rows.filter { SiteCover.missing(this@NovelListActivity, it.rec.slug) }) {
+                val rec = row.rec
+                val found = if (BookCover.needsLookup(rec.url, rec.slug, rec.title)) {
+                    BookCoverFetch.forNovel(this@NovelListActivity, rec.slug, rec.title, rec.author)
+                } else {
+                    SiteCover.fill(this@NovelListActivity, store, folder, rec, row.display)
+                }
+                if (found && ++unseen == COVERS_PER_REDRAW) show()
+                delay(maxOf(COVER_GAP_MS, Sites.forUrl(rec.url)?.requestGapMs ?: 0L))
             }
+            show()
         }
     }
 
