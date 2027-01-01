@@ -129,7 +129,8 @@ object NovelCheck {
         val point = rec.resume
         /* a resumed read leaves the files alone, so it would never tell apart
            those without a page */
-        if (point != null && rec.url.isNotEmpty() && !headingsUntried(context, store, folder, rec.slug) &&
+        val headings = headingsUntried(context, store, folder, rec.slug, local)
+        if (point != null && rec.url.isNotEmpty() && !headings &&
             Resume.mayResume(point, recorded.size, rec.total, local, rec.complete)
         ) {
             val res = try {
@@ -148,6 +149,9 @@ object NovelCheck {
                 engine.checkStatus(
                     u, folder,
                     expectTitle = if (u == rec.url) null else rec.title.ifEmpty { display },
+                    /* a finished novel is visited for its order or its older
+                       files, never to lose a chapter */
+                    keepDelisted = rec.complete,
                 )
             } catch (e: DownloadEngine.CannotAct) {
                 /* The check refused to act, mostly for a hole in the listing.
@@ -159,7 +163,13 @@ object NovelCheck {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) { null } ?: continue
-            return save(store, folder, rec, display, u, res, local)
+            val saved = save(store, folder, rec, display, u, res, local)
+            if (headings && hasUntold(store, folder, rec.slug, localCount(store, folder, rec))) {
+                val key = HEADINGS_TRIED + rec.slug
+                val tries = if (res.filesTold) HEADING_TRIES else context.appPrefs.getInt(key, 0) + 1
+                context.appPrefs.edit().putInt(key, tries).apply()
+            }
+            return saved
         }
         return null
     }
@@ -244,13 +254,20 @@ object NovelCheck {
         !ImportedBook.fromFile(rec.url) &&
             !DownloadService.isBusy(Ownership.normKey(rec.slug)) &&
             (!LibraryRow.settled(rec.complete, rec.total, local) ||
-                store.chapterOrderCount(folder, rec.slug) == 0 || headingsUntried(context, store, folder, rec.slug))
+                store.chapterOrderCount(folder, rec.slug) == 0 || headingsUntried(context, store, folder, rec.slug, local))
 
     /* a new key after v1.53.40, which skipped some novels without saying so */
     const val HEADINGS_TRIED = "headingsRead:"
 
-    private fun headingsUntried(context: Context, store: DownloadStore, folder: String, slug: String): Boolean =
-        !context.appPrefs.getBoolean(HEADINGS_TRIED + slug, false) && store.hasUnlinked(folder, slug)
+    /* how often a novel whose files could not be opened is visited for them */
+    private const val HEADING_TRIES = 3
+
+    private fun headingsUntried(context: Context, store: DownloadStore, folder: String, slug: String, local: Int) =
+        context.appPrefs.getInt(HEADINGS_TRIED + slug, 0) < HEADING_TRIES && hasUntold(store, folder, slug, local)
+
+    /* files with no page on record, or that the index does not hold at all */
+    private fun hasUntold(store: DownloadStore, folder: String, slug: String, local: Int) =
+        store.hasUnlinked(folder, slug) || store.locatedCount(folder, slug) < local
 
     /* Visit every target, up to three at a time, and queue a download for
        each novel whose setting says to fetch what is missing — the moment

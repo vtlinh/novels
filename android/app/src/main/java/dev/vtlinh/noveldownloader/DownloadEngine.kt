@@ -274,7 +274,7 @@ class DownloadEngine(
        A chapter's page URL says which file is its own. Files with none on
        record are known by their headings, so a library from before pages were
        recorded, or one copied in, is renamed into order rather than
-       downloaded again. */
+       downloaded again. False when those could not be looked at this time. */
     private fun renameToListingOrder(
         treeUri: Uri,
         dir: DocumentFile,
@@ -282,11 +282,11 @@ class DownloadEngine(
         folderKey: String,
         slug: String,
         inSiteOrder: List<Chapter>,
-    ) {
+    ): Boolean {
         val cr = context.contentResolver
         val byUrl = store.urlMap(folderKey, slug)
         val onRecord = store.get(folderKey, slug)
-        if (byUrl.isEmpty() && onRecord.isEmpty()) return    // nothing downloaded yet
+        if (byUrl.isEmpty() && onRecord.isEmpty()) return true    // nothing downloaded yet
 
         /* Work out what has to move BEFORE listing anything: a library-wide
            status check runs this per novel, and most of them need no moves
@@ -305,13 +305,9 @@ class DownloadEngine(
         val claimedUrl = plan.claimedUrl
         /* files already in place whose page simply wasn't recorded yet */
         for ((name, url) in plan.linkNow) store.linkUrl(folderKey, slug, name, url)
-        fun headingsTried() {
-            /* only files still without a page need telling apart */
-            if (recognised != null && store.hasUnlinked(folderKey, slug)) context.appPrefs.edit().putBoolean(NovelCheck.HEADINGS_TRIED + slug, true).apply()
-        }
-        if (pending.isEmpty()) return headingsTried()
+        if (pending.isEmpty()) return recognised != null
 
-        val dirId = try { DocumentsContract.getDocumentId(dir.uri) } catch (e: Exception) { return }
+        val dirId = try { DocumentsContract.getDocumentId(dir.uri) } catch (e: Exception) { return false }
         val files = HashMap<String, String>()                // name -> docId
         var translatedId: String? = null
         for (e in Saf.children(cr, treeUri, dirId)) {
@@ -461,7 +457,6 @@ class DownloadEngine(
             claimedUrl[orig]?.let { store.linkUrl(folderKey, slug, finalName, it) }
         }
         remapSavedSpot(slug, applied)
-        if (!stopRequested) headingsTried()
         /* ...and a pass whose ONLY effect was moving translations still
            changed the listing, so the cache of it has to go. */
         if (applied.isEmpty() && movedTranslationOnly) {
@@ -469,6 +464,43 @@ class DownloadEngine(
         }
         if (renamed > 0) log("renamed $renamed chapter file(s) into the site's order")
         if (evicted > 0) log("$evicted file(s) the site no longer lists moved out of the numbering")
+        return recognised != null && !stopRequested
+    }
+
+    /* The chapters in a listed novel folder: name -> where it is.
+
+       Chapters only: a half-written file, a folder (which reports a size too)
+       or any other file counted as one more chapter, and pushed the count
+       past a missing one. An empty file is a chapter that never finished
+       writing; counted as present, it was never fetched again.
+
+       A compressed chapter IS that chapter: indexed under its plain name
+       against the .gz document, or the translator, which reaches chapters
+       through the index, finds nothing. */
+    private fun savedChapters(treeUri: Uri, kids: List<Saf.Entry>): List<Pair<String, String>> =
+        kids.filter { !it.isDir && it.size > 0 && ChapterName.isStored(it.name) }.map {
+            it.name.removeSuffix(".gz") to DocumentsContract.buildDocumentUriUsingTree(treeUri, it.docId).toString()
+        }
+
+    /* Put the chapters that are in the folder but not in the index into it.
+       The passes below go by the index, and a library found by the folder
+       scan has none until its first download.
+
+       Returns what takes those out again that nobody could match to a page:
+       in the index, such a file would pass for the chapter its name says, and
+       a download would no longer fetch that chapter. Not for a novel that had
+       no index: a download puts its whole folder in, and with only a part of
+       it there would fetch the rest again. */
+    private fun indexSaved(treeUri: Uri, dir: DocumentFile, store: DownloadStore, folderKey: String, slug: String): () -> Unit {
+        val before = store.get(folderKey, slug)
+        val known = Renumber.locatedNames(before)
+        val kids = Saf.children(context.contentResolver, treeUri, DocumentsContract.getDocumentId(dir.uri))
+        val missing = savedChapters(treeUri, kids).filter { it.first !in known }
+        if (missing.isEmpty()) return {}
+        store.addAll(folderKey, slug, missing)
+        if (known.isEmpty()) return {}
+        val (hadRow, new) = missing.map { it.first }.distinct().partition { it in before }
+        return { store.forgetUnmatched(folderKey, slug, new, hadRow) }
     }
 
     /* The novel's folder, as the download names it: the stored English
@@ -550,6 +582,7 @@ class DownloadEngine(
         assigned: Set<String>,
         listedUrls: Set<String>,
         rescueTitles: Boolean = false,
+        keepDelisted: Boolean = false,
     ): Int {
         val cr = context.contentResolver
         val dirId = try { DocumentsContract.getDocumentId(dir.uri) } catch (e: Exception) { return 0 }
@@ -768,7 +801,7 @@ class DownloadEngine(
                fall through to the content check rather than the identity one */
             val from = fileUrl[x.base]?.takeIf { comparable(it) }
             val delisted = from != null && from !in listedUrls
-            if (delisted && !trustDrops) { suspect++; continue }
+            if (delisted && (keepDelisted || !trustDrops)) { suspect++; continue }
             if (delisted && x.base !in translatedBases) {
                 /* We know exactly which chapter this is, and the site no
                    longer lists it. Not a mystery and not a duplicate — a
@@ -844,7 +877,9 @@ class DownloadEngine(
         }
         if (removed > 0) log("removed $removed duplicate chapter file(s) — same text as a chapter we kept")
         if (dropped > 0) log("removed $dropped chapter file(s) the site no longer lists")
-        if (suspect > 0) log("$suspect file(s) the list didn't mention were kept — the list looks wrong, not the files")
+        if (suspect > 0) {
+            log("$suspect file(s) the list didn't mention were kept" + if (trustDrops) "" else " — the list looks wrong, not the files")
+        }
         if (kept > 0) log("$kept file(s) left alone — see above for why")
         return kept + suspect
     }
@@ -950,10 +985,10 @@ class DownloadEngine(
         val files = Folder.resolve(onDisk.map { it.toItem() }, emptyList())
             .source.filterKeys { it in unknown }.toList()
         val listed = inSiteOrder.map { Renumber.Listed(it.url, it.filename, it.num, it.text) }
-        fun match(of: List<Pair<String, String>>): Map<String, String> {
+        fun match(of: List<Pair<String, String>>): Map<String, String>? {
             val firstLines = HashMap<String, String>()
             for ((name, ref) in of) {
-                if (stopRequested) return emptyMap()
+                if (stopRequested) return null
                 Zips.firstLine(cr, treeUri, ref)?.let { firstLines[name] = it }
             }
             val all = Renumber.byHeading(listed, firstLines)
@@ -962,17 +997,18 @@ class DownloadEngine(
                 context, files = files.size, tried = of.size, unread = of.size - firstLines.size, matched = new.size,
                 hasPage = all.size - new.size, why = Renumber.whyUnmatched(listed, firstLines, all.values),
             )
-            return new
+            /* not one file could be opened: the folder, not the headings */
+            return new.takeIf { firstLines.isNotEmpty() }
         }
         if (files.size < unknown.size) OldFormats.logNotRead(context, "noFile", unknown.size - files.size)
         if (files.isEmpty()) return emptyMap()
         if (files.size > 2 * HEADING_SAMPLE) {
             status("Matching saved chapters to the site's list…")
             val step = files.size / HEADING_SAMPLE
-            if (match(files.filterIndexed { i, _ -> i % step == 0 }).isEmpty()) return if (stopRequested) null else emptyMap()
+            val sample = match(files.filterIndexed { i, _ -> i % step == 0 }) ?: return null
+            if (sample.isEmpty()) return sample
         }
-        val matched = match(files)
-        if (stopRequested) return null
+        val matched = match(files) ?: return null
         val found = Renumber.withoutPushing(
             matched, inSiteOrder.associate { it.url to it.filename },
             files.mapTo(HashSet()) { it.first } - matched.values.toSet(),
@@ -1075,7 +1111,9 @@ class DownloadEngine(
         return fetch(url).body?.let { Jsoup.parse(it, url) }
     }
 
-    class SiteStatus(site: Site, doc: org.jsoup.nodes.Document, val total: Int) {
+    /* `filesTold`: the novel's files were looked at, and those without a page
+       matched to one where their heading allows it. */
+    class SiteStatus(site: Site, doc: org.jsoup.nodes.Document, val total: Int, val filesTold: Boolean = false) {
         val completed = site.isCompleted(doc)
         val info = NovelPageInfo.from(site, doc)
     }
@@ -1110,11 +1148,14 @@ class DownloadEngine(
        whenever the URL is a GUESS rather than the one on record. Everything
        below renames files by listing position, deletes what the listing does
        not name, and overwrites the novel's URL, chapter order and totals — so
-       a page that turns out to be a different book must not get that far. */
+       a page that turns out to be a different book must not get that far.
+
+       `keepDelisted` keeps the chapters the site has since taken down. */
     suspend fun checkStatus(
         novelUrl: String,
         folderKey: String,
         expectTitle: String? = null,
+        keepDelisted: Boolean = false,
     ): SiteStatus? = withContext(Dispatchers.IO) {
         /* A book saved from one file has no chapter list to check, and the
            renames and tidying a check leads to would be acting on nothing.
@@ -1199,12 +1240,19 @@ class DownloadEngine(
            recording this listing over files not yet renamed to it would put
            them in the wrong order. Thrown on as it was, the failure sent the
            caller to the novel's other host. */
+        var filesTold = false
         if (dir != null && !busy) try {
-            renameToListingOrder(treeUri, dir, store, folderKey, slug, siteOrdered)
+            val forgetUnmatched = indexSaved(treeUri, dir, store, folderKey, slug)
+            try {
+                filesTold = renameToListingOrder(treeUri, dir, store, folderKey, slug, siteOrdered)
+            } finally {
+                forgetUnmatched()
+            }
             dedupeExtras(
                 treeUri, dir, store, folderKey, slug,
                 siteOrdered.map { it.filename }.toSet(),
                 siteOrdered.map { it.url }.toSet(),
+                keepDelisted = keepDelisted,
             )
         } catch (e: Exception) {
             log("! $slug: could not bring its files into line — ${e.message}")
@@ -1215,7 +1263,7 @@ class DownloadEngine(
            page in the middle of the novel as its end, and the next check
            would splice the rest of the book away. */
         saveResumePoint(store, folderKey, site, base, slug, walk)
-        SiteStatus(site, doc, siteOrdered.size)
+        SiteStatus(site, doc, siteOrdered.size, filesTold)
     }
 
     private fun resumePageUrl(site: Site, base: String, slug: String, page: Int) =
@@ -1691,7 +1739,6 @@ class DownloadEngine(
         if (!usedCache) {
             /* fallback: one folder listing (verify non-empty — files may have
                been copied in from elsewhere), then rebuild the index */
-            val rows = ArrayList<Pair<String, String>>()
             /* One provider query for the whole folder. DocumentFile asks the
                provider again for each file's name, size and type — about
                20,000 calls for a 7,000-file folder. */
@@ -1706,20 +1753,8 @@ class DownloadEngine(
                 status("Error: could not read the novel's folder — try again")
                 return@withContext
             }
-            for (e in kids) {
-                /* Chapters only: a half-written file, a folder (which reports
-                   a size too) or any other file counted as one more
-                   chapter, and pushed the count past a missing one. An empty
-                   file is a chapter that never finished writing; counted as
-                   present, it was never fetched again. */
-                if (e.isDir || e.size <= 0 || !ChapterName.isStored(e.name)) continue
-                /* A compressed chapter IS that chapter: indexed under its
-                   plain name against the .gz document, or the translator,
-                   which reaches chapters through the index, finds nothing. */
-                val name = e.name.removeSuffix(".gz")
-                existing.add(name)
-                rows.add(name to DocumentsContract.buildDocumentUriUsingTree(treeUri, e.docId).toString())
-            }
+            val rows = savedChapters(treeUri, kids)
+            rows.mapTo(existing) { it.first }
             store.addAll(folderKey, slug, rows)
         }
 
