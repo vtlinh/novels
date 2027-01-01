@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.view.View
+import android.widget.CheckBox
 import android.widget.EditText
 import androidx.appcompat.app.AlertDialog
 
@@ -19,6 +20,20 @@ fun View.showsHelp(title: String, message: () -> String) = setOnClickListener {
         .setMessage(message())
         .setPositiveButton("OK", null)
         .show()
+}
+
+/* Shows `on`, and calls `changed` for the reader's own taps: showing it again
+   after a reload is not one. */
+fun CheckBox.bind(on: Boolean, changed: (Boolean) -> Unit) {
+    setOnCheckedChangeListener(null)
+    isChecked = on
+    setOnCheckedChangeListener { _, checked -> changed(checked) }
+}
+
+/* off and faded: there is nothing here to choose */
+fun CheckBox.offered(yes: Boolean) {
+    isEnabled = yes
+    alpha = if (yes) 1f else 0.5f
 }
 
 /* save as soon as the user moves on to something else */
