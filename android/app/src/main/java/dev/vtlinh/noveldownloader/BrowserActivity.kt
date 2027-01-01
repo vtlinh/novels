@@ -255,7 +255,7 @@ class BrowserActivity : AppCompatActivity() {
            reading and gets a snackbar instead of being thrown to the home
            screen; its action is the way over to the novels list */
         downloadBtn.setOnClickListener {
-            novelUrl(currentUrl)?.let { download.ask(it) }
+            Sites.novelUrl(currentUrl)?.let { download.ask(it) }
         }
 
         /* Only while this screen is visible: from the back stack, the status
@@ -348,7 +348,7 @@ class BrowserActivity : AppCompatActivity() {
     /* ---- download button ---- */
 
     /* slug key of the novel a page belongs to, "" when it names none */
-    private fun slugKeyFor(url: String): String = novelUrl(url)?.let { Sites.slugKey(it) }.orEmpty()
+    private fun slugKeyFor(url: String): String = Sites.novelUrl(url)?.let { Sites.slugKey(it) }.orEmpty()
 
     /* re-sync button and banner for the page that's open; on the start
        screen there's no page, and showRecentPanel already parked both */

@@ -183,15 +183,8 @@ class NovelListActivity : AppCompatActivity() {
                 return true
             }
             val slug = o.getString("slug")
-            val startCh = ReaderActivity.resumeChapter(this, slug) ?: return false
-            ReaderActivity.open(
-                this,
-                Intent(this, ReaderActivity::class.java)
-                    .putExtra("dir", o.getString("dir"))
-                    .putExtra("title", o.getString("title"))
-                    .putExtra("slug", slug)
-                    .putExtra("start", startCh),
-            )
+            val startCh = ReadingSpot.latest(prefs, slug) ?: return false
+            ReaderActivity.openNovel(this, o.getString("dir"), o.getString("title"), slug, startCh)
             true
         } catch (e: Exception) {
             false
@@ -239,7 +232,7 @@ class NovelListActivity : AppCompatActivity() {
             )
             return
         }
-        val novel = novelUrl(shared)
+        val novel = Sites.novelUrl(shared)
             ?: return render("That link doesn't name a novel — open the novel's own page and share that.")
         download.ask(novel)
     }
@@ -337,7 +330,7 @@ class NovelListActivity : AppCompatActivity() {
                 /* ...and the reading/read-aloud positions, which live in
                    prefs under the losing SLUG. They are the same novel, and
                    deleting the row without carrying these lost the user's
-                   place: resumeChapter(winSlug) found nothing, the chapter
+                   place: ReadingSpot.latest(winSlug) found nothing, the chapter
                    list highlighted nothing, and the spot was gone with no
                    message. Only onto a winner with no spot of its own — a
                    position the user made under the winning slug is newer
@@ -759,26 +752,9 @@ class NovelListActivity : AppCompatActivity() {
                 val ttsChapter = ReadingSpot.parse(prefs.getString(ReadingSpot.TTS_POS + row.rec.slug, null))
                     ?.first?.takeIf { it.isNotEmpty() }
                 if (ttsChapter != null) {
-                    ReaderActivity.open(
-                        ctx,
-                        Intent(ctx, ReaderActivity::class.java)
-                            .putExtra("dir", dirNameOf(row, folder)).putExtra("title", row.display)
-                            .putExtra("slug", row.rec.slug)
-                            /* Whichever spot is MORE RECENT — the shortcut is
-                               "a novel you are listening to opens in the
-                               reader", not "the read-aloud spot always wins".
-                               The other two ways into the reader ask
-                               resumeChapter; this one, the main way in, took
-                               the TTS chapter whatever its age, and then
-                               openAt wrote it back as lastCh with a fresh
-                               timestamp — so an evening of scroll-reading was
-                               not just skipped past but erased, with nothing
-                               else holding a copy of it. */
-                            .putExtra(
-                                "start",
-                                ReaderActivity.resumeChapter(ctx, row.rec.slug) ?: ttsChapter,
-                            ),
-                    )
+                    /* whichever spot is more recent, listened to or read */
+                    val start = ReadingSpot.latest(prefs, row.rec.slug) ?: ttsChapter
+                    ReaderActivity.openNovel(ctx, dirNameOf(row, folder), row.display, row.rec.slug, start)
                     return@setOnClickListener
                 }
                 startActivity(chapterListIntent(row, folder))
@@ -1086,12 +1062,7 @@ class NovelListActivity : AppCompatActivity() {
             prefs.edit().apply {
                 for (k in NovelErase.prefKeys(slug, prefs.all.keys)) remove(k)
             }.apply()
-            try { store.removeNovel(folder, slug) } catch (e: Exception) {}
-            try { store.clear(folder, slug) } catch (e: Exception) {}
-            try { store.setChapterOrder(folder, slug, emptyList()) } catch (e: Exception) {}
-            /* let go of the folder name too, or it stays reserved for a novel
-               that no longer exists and pushes the next one into a suffix */
-            try { store.releaseFolderName(folder, slug) } catch (e: Exception) {}
+            store.forget(folder, slug)
             try { DownloadEngine.coverFile(this@NovelListActivity, slug).delete() } catch (e: Exception) {}
             CoverPicks.delete(this@NovelListActivity, slug)
             withContext(Dispatchers.Main) { render() }

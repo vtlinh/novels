@@ -28,28 +28,6 @@ object ChapterImagePreview {
     const val AUTO_MS = 15_000L
     const val FADE_MS = 400L
 
-    /* The reader toolbar shows the picture button on every chapter.
-       A tap opens this chapter's picture, or the closest later
-       chapter that has one. */
-    fun shouldShowReaderButton(): Boolean = true
-
-    /* Chapter list and the in-reader drawer: only a chapter that
-       actually has a picture. The reader button is the one that
-       is always there. */
-    fun shouldShowListButton(hasImage: Boolean): Boolean = hasImage
-
-    /* THE DEFECT. ListView drops OnItemClick when a child is
-       focusable, so a pictured row could only be opened from
-       the picture button. The button stays clickable; it must
-       not take focus. */
-    fun listButtonTakesFocus(): Boolean = false
-
-    fun shouldAutoOpen(
-        hasImage: Boolean,
-        navigating: Boolean,
-        alreadyAutoShown: Boolean,
-    ): Boolean = hasImage && navigating && !alreadyAutoShown
-
     private var shown: Dialog? = null
 
     private fun close() {
@@ -61,11 +39,10 @@ object ChapterImagePreview {
     fun show(
         activity: AppCompatActivity,
         item: ChapterImages.Saved,
-        preview: Bitmap?,
         auto: Boolean,
     ) {
         activity.lifecycleScope.launch {
-            val bmp = preview ?: withContext(Dispatchers.IO) {
+            val bmp = withContext(Dispatchers.IO) {
                 ChapterImages.fullScreen(activity, item.uri)
             } ?: return@launch
             if (activity.isFinishing || activity.isDestroyed) return@launch

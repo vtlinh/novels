@@ -313,7 +313,7 @@ object Ownership {
        two must not drift apart. */
     fun normKey(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
 
-    private fun sameSlug(a: String?, b: String) = a != null && normKey(a) == normKey(b)
+    fun sameSlug(a: String?, b: String) = a != null && normKey(a) == normKey(b)
 
     fun ours(
         slug: String,

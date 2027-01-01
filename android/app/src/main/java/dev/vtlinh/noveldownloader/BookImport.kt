@@ -68,10 +68,7 @@ object BookImport {
             writeChapters(ctx, tree, dirId, folder, slug, dirName, book, onProgress)
         } catch (e: Exception) {
             Saf.delete(cr, made)
-            try { store.setChapterOrder(folder, slug, emptyList()) } catch (ex: Exception) {}
-            try { store.clear(folder, slug) } catch (ex: Exception) {}
-            try { store.removeNovel(folder, slug) } catch (ex: Exception) {}
-            try { store.releaseFolderName(folder, slug) } catch (ex: Exception) {}
+            store.forget(folder, slug)
             if (e is ImportedBook.CannotRead) throw e
             throw ImportedBook.CannotRead(ImportedBook.SAVE)
         }

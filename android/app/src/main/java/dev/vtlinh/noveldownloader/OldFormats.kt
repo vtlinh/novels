@@ -47,7 +47,7 @@ object OldFormats {
         return guess.filter { (slug, name) ->
             val owner = ownerOf(name)
             name in onDisk && name !in recorded && wanted[name] == 1 && !Documents.isReservedDir(name) &&
-                (owner == null || Ownership.normKey(owner) == Ownership.normKey(slug))
+                (owner == null || Ownership.sameSlug(owner, slug))
         }
     }
 

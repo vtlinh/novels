@@ -73,16 +73,3 @@ class DownloadAsk(private val activity: AppCompatActivity, private val start: (u
         const val WAITING_KEY = "pendingDownloadUrl"
     }
 }
-
-/* The address of the novel a page belongs to, null when it names none. A
-   site answers that way for a listing page, and truyenfullmoi for a chapter
-   url too, whose path carries no novel id and so cannot be turned into one.
-   Starting a download on that would fetch a redirect to the site's home page
-   and read it as a chapter list. */
-internal fun novelUrl(url: String): String? {
-    val site = Sites.forUrl(url) ?: return null
-    return try {
-        val (base, slug) = site.normalize(url)
-        base.takeIf { it.isNotEmpty() && slug.isNotEmpty() }
-    } catch (e: Exception) { null }
-}

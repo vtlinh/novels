@@ -579,12 +579,6 @@ class ChapterImagesTest {
     }
 
     @Test
-    fun `Back from the picture list stays on the reading page`() {
-        assertTrue(ChapterImages.backFromPictures(true))
-        assertFalse(ChapterImages.backFromPictures(false))
-    }
-
-    @Test
     fun `the picture slot and its placeholder keep the list from jumping`() {
         assertEquals(1100, ChapterImages.galleryImageSlot(2000, 120))
         assertEquals(800, ChapterImages.galleryImageSlot(2000, 120, 800))
@@ -738,16 +732,6 @@ class ChapterImagesTest {
             ChapterImages.picturedChapters(rows),
         )
         assertEquals(emptySet<String>(), ChapterImages.picturedChapters(emptyList()))
-        assertTrue(
-            ChapterImagePreview.shouldShowListButton(
-                ChapterImages.picturedChapters(rows).contains("Chapter 1.txt"),
-            ),
-        )
-        assertFalse(
-            ChapterImagePreview.shouldShowListButton(
-                ChapterImages.picturedChapters(rows).contains("Chapter 2.txt"),
-            ),
-        )
     }
 
 

@@ -98,9 +98,14 @@ class ReaderActivity : AppCompatActivity() {
             }
         }
 
-        /* Which chapter to reopen for this novel. */
-        fun resumeChapter(ctx: android.content.Context, slug: String): String? =
-            ReadingSpot.latest(ctx.appPrefs, slug)
+        fun openNovel(
+            ctx: android.content.Context, dir: String, title: String, slug: String?, chapter: String, play: Boolean = false,
+        ) = open(
+            ctx,
+            android.content.Intent(ctx, ReaderActivity::class.java)
+                .putExtra("dir", dir).putExtra("title", title).putExtra("slug", slug)
+                .putExtra("start", chapter).putExtra(EXTRA_PLAY, play),
+        )
     }
 
     private val prefs by lazy { appPrefs }
@@ -635,12 +640,11 @@ class ReaderActivity : AppCompatActivity() {
                     v.findViewById<android.view.View>(R.id.chapterAsleep).isVisible = drawerSleepRows?.contains(position) == true
                     val name = chapters?.ordered?.getOrNull(position)
                     val pic = v.findViewById<ImageView>(R.id.chapterPictureBtn)
-                    val hasPic = ChapterImagePreview.shouldShowListButton(
-                        name != null && pictured.contains(name),
-                    )
+                    val hasPic = name != null && name in pictured
                     pic.isVisible = hasPic
-                    pic.isFocusable = ChapterImagePreview.listButtonTakesFocus()
-                    pic.isFocusableInTouchMode = ChapterImagePreview.listButtonTakesFocus()
+                    /* the row stops opening its chapter once this takes focus */
+                    pic.isFocusable = false
+                    pic.isFocusableInTouchMode = false
                     pic.setOnClickListener {
                         drawer.closeDrawer(GravityCompat.END)
                         openPictures(name)
@@ -727,7 +731,7 @@ class ReaderActivity : AppCompatActivity() {
         sound.watch()
 
         findViewById<android.widget.ImageView>(R.id.backBtn).setOnClickListener {
-            if (ChapterImages.backFromPictures(PictureGallery.closeIfOpen())) return@setOnClickListener
+            if (PictureGallery.closeIfOpen()) return@setOnClickListener
             leaveReader()
         }
         findViewById<android.widget.ImageView>(R.id.chaptersBtn).setOnClickListener { openChapterList() }
@@ -2121,7 +2125,7 @@ class ReaderActivity : AppCompatActivity() {
     override fun onBackPressed() {
         /* Picture list first so Back returns to the chapter, not
            the library. */
-        if (ChapterImages.backFromPictures(PictureGallery.closeIfOpen())) return
+        if (PictureGallery.closeIfOpen()) return
         val drawer = findViewById<DrawerLayout>(R.id.readerDrawer)
         if (drawer.isDrawerOpen(GravityCompat.END)) {
             drawer.closeDrawer(GravityCompat.END)
@@ -2188,10 +2192,9 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun bindImageAction(gen: TextView, card: android.view.View) {
-        val dir = dir.orEmpty()
         val slug = slug.orEmpty()
         val chapter = currentChapterFile() ?: ""
-        val action = ChapterImages.imageAction(this, folder, dir, slug, chapter)
+        val action = ChapterImages.imageAction(this, folder, slug, chapter)
         if (action == ChapterImages.ImageAction.HIDE) {
             card.isVisible = false
             return
@@ -2534,7 +2537,7 @@ class ReaderActivity : AppCompatActivity() {
         val refs = listOfNotNull(ch.source[name], ch.translated[name])
         if (refs.isEmpty()) return emptyList()
         return withContext(Dispatchers.IO) {
-            refs.mapNotNull { Zips.readRef(contentResolver, treeUri, it)?.let(::headingOf)?.ifEmpty { null } }
+            refs.mapNotNull { Zips.firstLine(contentResolver, treeUri, it) }
         }
     }
 
@@ -2591,7 +2594,7 @@ class ReaderActivity : AppCompatActivity() {
         val slug = slug ?: return
         val chapter = currentChapterFile() ?: return
         val hasImage = currentLoadedChapter()?.hasImage == true
-        if (!ChapterImagePreview.shouldAutoOpen(hasImage, true, lastAutoPictureChapter == chapter)) return
+        if (!hasImage || lastAutoPictureChapter == chapter) return
         lastAutoPictureChapter = chapter
         lifecycleScope.launch {
             val uri = withContext(Dispatchers.IO) {
@@ -2600,7 +2603,7 @@ class ReaderActivity : AppCompatActivity() {
             if (isFinishing || isDestroyed) return@launch
             val alt = ChapterImages.linkedAlt(this@ReaderActivity, folder, slug, chapter)
             val one = ChapterImages.savedOf(chapter, uri, alt)
-            ChapterImagePreview.show(this@ReaderActivity, one, null, auto = true)
+            ChapterImagePreview.show(this@ReaderActivity, one, auto = true)
         }
     }
 

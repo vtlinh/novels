@@ -765,7 +765,7 @@ object ChapterImages {
         val slug = novel.slug
         val (every, from) = cadenceFor(app, slug)
         val chapter = nextDueName(chapters, from, every, lastCount(rec.complete)) { ch ->
-            when (imageAction(app, novel.folder, novel.dirName, slug, ch)) {
+            when (imageAction(app, novel.folder, slug, ch)) {
                 ImageAction.HIDE -> true
                 ImageAction.POLL -> {
                     markAutoTried(app, slug, ch)
@@ -818,7 +818,6 @@ object ChapterImages {
     fun imageAction(
         ctx: Context,
         folder: String,
-        dirName: String,
         slug: String,
         chapter: String,
     ): ImageAction {
@@ -1049,14 +1048,7 @@ object ChapterImages {
            file, not the whole chapter. */
         fun title(chapter: String): String {
             val ref = ref(chapter) ?: return ""
-            val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, Zips.gzDocId(ref))
-            val line = try {
-                ctx.contentResolver.openInputStream(uri)?.use { ins ->
-                    val text = if (Zips.isGzRef(ref)) java.util.zip.GZIPInputStream(ins) else ins
-                    text.bufferedReader().use { it.readLine() }
-                }
-            } catch (e: Exception) { null }
-            return headingTitle(line.orEmpty())
+            return headingTitle(Zips.firstLine(ctx.contentResolver, treeUri, ref).orEmpty())
         }
     }
 
@@ -1277,10 +1269,6 @@ object ChapterImages {
         if (boxW <= 0) return fromH
         return minOf(fromH, boxW).coerceAtLeast(minH.coerceAtLeast(1))
     }
-
-    /* Back from the picture list closes it and stays in the book.
-       The library is only for Back when the list is not open. */
-    fun backFromPictures(galleryOpen: Boolean): Boolean = galleryOpen
 
     fun startSavedIndex(
         items: List<Saved>,
