@@ -50,7 +50,6 @@ class NovelListActivity : AppCompatActivity() {
         /* which Library tab is showing — kept so returning to this screen
            (and a rotate) lands on the same side */
         private const val PREF_READ_TAB = "libraryShowRead"
-        private const val STATE_READ_TAB = "libraryShowRead"
     }
 
     private val prefs by lazy { appPrefs }
@@ -62,17 +61,8 @@ class NovelListActivity : AppCompatActivity() {
 
     @Volatile private var importing = false
 
-    private val pickBook =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            if (result.resultCode != RESULT_OK) return@registerForActivityResult
-            val data = result.data ?: return@registerForActivityResult
-            val uris = ArrayList<Uri>()
-            val clip = data.clipData
-            if (clip != null) {
-                for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri)
-            } else {
-                data.data?.let { uris.add(it) }
-            }
+    private val pickBooks =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) importBooks(uris)
         }
 
@@ -91,8 +81,7 @@ class NovelListActivity : AppCompatActivity() {
         setContentView(R.layout.activity_novels)
         findViewById<Button>(R.id.addBtn).setOnClickListener { addBook() }
         findViewById<Button>(R.id.checkBtn).setOnClickListener { checkStatuses() }
-        showingRead = savedInstanceState?.getBoolean(STATE_READ_TAB)
-            ?: prefs.getBoolean(PREF_READ_TAB, false)
+        showingRead = prefs.getBoolean(PREF_READ_TAB, false)
         findViewById<View>(R.id.tabNovels).setOnClickListener {
             showLibraryTab(false)
         }
@@ -152,11 +141,6 @@ class NovelListActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingShare(intent)
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        outState.putBoolean(STATE_READ_TAB, showingRead)
     }
 
     private fun showLibraryTab(read: Boolean) {
@@ -765,7 +749,6 @@ class NovelListActivity : AppCompatActivity() {
             isFocusable = true
             setOnClickListener {
                 val folder = folderKey ?: return@setOnClickListener
-                val dirName = store.dirNameOrGuess(folder, row.rec.slug, row.rec.title)
                 /* already listening to this novel? go straight back to where
                    TTS stopped — the reader restores that chapter's scroll
                    position too — instead of via the chapter list */
@@ -775,7 +758,7 @@ class NovelListActivity : AppCompatActivity() {
                     ReaderActivity.open(
                         ctx,
                         Intent(ctx, ReaderActivity::class.java)
-                            .putExtra("dir", dirName).putExtra("title", row.display)
+                            .putExtra("dir", dirNameOf(row, folder)).putExtra("title", row.display)
                             .putExtra("slug", row.rec.slug)
                             /* Whichever spot is MORE RECENT — the shortcut is
                                "a novel you are listening to opens in the
@@ -794,7 +777,7 @@ class NovelListActivity : AppCompatActivity() {
                     )
                     return@setOnClickListener
                 }
-                startActivity(chapterListIntent(row, dirName))
+                startActivity(chapterListIntent(row, folder))
             }
             /* long-press: read / complete / garbage / delete */
             setOnLongClickListener { showMarkSheet(row); true }
@@ -904,8 +887,11 @@ class NovelListActivity : AppCompatActivity() {
             }
         }
 
-    private fun chapterListIntent(row: Row, dirName: String): Intent =
-        ChapterListActivity.intent(this, dirName, row.display, row.rec.slug)
+    private fun dirNameOf(row: Row, folder: String) =
+        store.dirNameOrGuess(folder, row.rec.slug, row.rec.title)
+
+    private fun chapterListIntent(row: Row, folder: String): Intent =
+        ChapterListActivity.intent(this, dirNameOf(row, folder), row.display, row.rec.slug)
 
     /* long-press menu: read / complete / garbage / delete */
     private fun showMarkSheet(row: Row) {
@@ -926,9 +912,8 @@ class NovelListActivity : AppCompatActivity() {
                 setOnClickListener {
                     sheet.dismiss()
                     val folder = folderKey ?: return@setOnClickListener
-                    val dirName = store.dirNameOrGuess(folder, slug, row.rec.title)
                     startActivity(
-                        chapterListIntent(row, dirName)
+                        chapterListIntent(row, folder)
                             .putExtra(ChapterListActivity.EXTRA_SHOW_INFO, true),
                     )
                 }
@@ -955,8 +940,8 @@ class NovelListActivity : AppCompatActivity() {
                 setMarkedComplete(rec, row.display, on)
             }
         }
-        item("Mark as garbage…") { confirmGarbage(row) }
-        item("Delete…", getColor(R.color.err)) { confirmDelete(row) }
+        item("Mark as garbage…") { confirmErase(row, asGarbage = true) }
+        item("Delete…", getColor(R.color.err)) { confirmErase(row, asGarbage = false) }
         sheet.setContentView(root)
         sheet.show()
     }
@@ -973,51 +958,33 @@ class NovelListActivity : AppCompatActivity() {
         }
     }
 
-    /* garbage: confirm, then remember the slug, delete the novel's folder and
-       every trace of it — re-downloading later warns first */
-    private fun confirmGarbage(row: Row) {
-        androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Mark as garbage")
-            .setMessage(
-                "\"${row.display}\" will be removed from this list and its downloaded " +
-                    "chapters deleted from your device. Downloading it again will warn you first.",
-            )
-            .setPositiveButton("Mark as garbage") { _, _ -> eraseNovel(row, rememberGarbage = true) }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    /* delete: same wipe as garbage, but the slug is not remembered — the
-       novel can be downloaded again later with no warning */
-    private fun confirmDelete(row: Row) {
+    /* Both take the novel's folder and every trace of it. Garbage also
+       remembers the slug, so downloading it again later warns first. */
+    private fun confirmErase(row: Row, asGarbage: Boolean) {
         val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Delete novel")
+            .setTitle(if (asGarbage) "Mark as garbage" else "Delete novel")
             .setMessage(
                 "\"${row.display}\" will be removed from this list and its downloaded " +
-                    "chapters deleted from your device.",
+                    "chapters deleted from your device." +
+                    if (asGarbage) " Downloading it again will warn you first." else "",
             )
-            .setPositiveButton("Delete") { _, _ -> eraseNovel(row, rememberGarbage = false) }
+            .setPositiveButton(if (asGarbage) "Mark as garbage" else "Delete") { _, _ -> eraseNovel(row, asGarbage) }
             .setNegativeButton("Cancel", null)
             .show()
-        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)
-            .setTextColor(getColor(R.color.err))
+        if (!asGarbage) {
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)
+                .setTextColor(getColor(R.color.err))
+        }
     }
 
     /* Do this novel's recorded chapters still open? A sample is enough — the
        question is whether the folder is somewhere on disk under a name we
        failed to match, not how much of it survives. */
-    private fun filesStillThere(treeUri: Uri, folder: String, slug: String): Boolean {
+    private fun filesStillThere(folder: String, slug: String): Boolean {
         val uris = try { store.get(folder, slug).values } catch (e: Exception) { return false }
-        var checked = 0
-        for (u in uris) {
-            if (u.isEmpty() || Zips.isGzRef(u)) continue
-            val there = try {
-                DocumentFile.fromSingleUri(this, Uri.parse(u))?.exists() == true
-            } catch (e: Exception) { false }
-            if (there) return true
-            if (++checked >= 5) break
+        return uris.filter { it.isNotEmpty() }.take(5).any {
+            try { DocumentFile.fromSingleUri(this, Uri.parse(it))?.exists() == true } catch (e: Exception) { false }
         }
-        return false
     }
 
     private fun eraseNovel(row: Row, rememberGarbage: Boolean) {
@@ -1077,7 +1044,7 @@ class NovelListActivity : AppCompatActivity() {
                     ?: kids.firstOrNull { it.isDir && slugify(it.name) == slug }
                 if (dir != null) {
                     deleted = Saf.delete(contentResolver, treeUri, dir.docId)
-                } else if (row.local > 0 && filesStillThere(treeUri, folder, slug)) {
+                } else if (row.local > 0 && filesStillThere(folder, slug)) {
                     /* Not found by name, but its chapters still open — so the
                        folder is out there under a name we don't know (renamed
                        in a file manager, recreated by a restore). Wiping the
@@ -1113,7 +1080,7 @@ class NovelListActivity : AppCompatActivity() {
                 return@launch
             }
             prefs.edit().apply {
-                for (k in NovelErase.prefKeysIfDeleted(folderDeleted = true, slug)) remove(k)
+                for (k in NovelErase.prefKeys(slug)) remove(k)
             }.apply()
             try { store.removeNovel(folder, slug) } catch (e: Exception) {}
             try { store.clear(folder, slug) } catch (e: Exception) {}
@@ -1152,13 +1119,7 @@ class NovelListActivity : AppCompatActivity() {
             startActivity(Intent(this, SettingsActivity::class.java))
             return
         }
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-            putExtra(Intent.EXTRA_MIME_TYPES, ImportedBook.MIME_TYPES)
-        }
-        pickBook.launch(intent)
+        pickBooks.launch(ImportedBook.MIME_TYPES)
     }
 
     private fun importBooks(uris: List<Uri>) {
@@ -1212,11 +1173,7 @@ class NovelListActivity : AppCompatActivity() {
                 uris.size == 1 -> failed ?: "Couldn't add that file."
                 else -> "Couldn't read those files."
             }
-            if (ok > 0 && showingRead) {
-                showingRead = false
-                prefs.edit().putBoolean(PREF_READ_TAB, false).apply()
-                paintLibraryTabs()
-            }
+            if (ok > 0) showLibraryTab(false)
             render(finalStatus)
         }
     }
@@ -1243,24 +1200,18 @@ class NovelListActivity : AppCompatActivity() {
         val status = findViewById<TextView>(R.id.statusText)
         btn.isEnabled = false
         lifecycleScope.launch {
-            /* Guarded, and released in a finally. rows() and
-               chapterOrderCount both hit the database, and this is a bare
-               launch with no handler — a locked or full database took the
-               whole app down before the sweep had visited a single novel. The
-               writes further down were wrapped for exactly this reason; the
-               reads that decide WHAT to visit were left exposed, as was the
-               button, which stayed dead until the screen was recreated. */
+            /* rows() and chapterOrderCount both hit the database, and this is a
+               bare launch with no handler: a locked or full database took the
+               whole app down before the sweep had visited a single novel. */
             val targets = try { withContext(Dispatchers.IO) {
                 rows().filter { NovelCheck.due(store, folder, it.rec, it.local) }
                     .map { NovelCheck.Target(it.rec, it.display, it.local) }
             } } catch (e: Exception) {
                 status.text = "Couldn't read the library — ${e.message}"
-                btn.isEnabled = true
                 return@launch
             }
             if (targets.isEmpty()) {
                 status.text = "Nothing to check — all novels are complete and indexed."
-                btn.isEnabled = true
                 return@launch
             }
             status.text = "Checking…"
@@ -1274,13 +1225,12 @@ class NovelListActivity : AppCompatActivity() {
                interval — otherwise opening the app tomorrow would re-hit every
                site the user just asked. */
             StatusAutoCheck.markChecked(this@NovelListActivity)
-            btn.isEnabled = true
             /* through render, not before it — render overwrites the status
                twice in the same turn, so a message set here was never seen */
             val summary = "Status checked (${result.asked} novel(s))." + result.downloads()
             DownloadService.appendLog(summary)
             render(summary)
-        }
+        }.invokeOnCompletion { btn.isEnabled = true }
     }
 
     /* Books added from a file have no site to take a cover from. Look them
