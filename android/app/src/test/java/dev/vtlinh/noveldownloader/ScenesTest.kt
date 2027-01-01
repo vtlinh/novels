@@ -10,8 +10,8 @@ class ScenesTest {
 
     @Test
     fun `chapter files drop the txt suffix`() {
-        assertEquals("Chapter 12", Scenes.chapterBase("Chapter 12.txt"))
-        assertEquals("Chapter 12", Scenes.chapterBase("Chapter 12.txt.gz"))
+        assertEquals("Chapter 12", Scenes.chapterStem("Chapter 12.txt"))
+        assertEquals("Chapter 12", Scenes.chapterStem("Chapter 12.txt.gz"))
     }
 
     @Test

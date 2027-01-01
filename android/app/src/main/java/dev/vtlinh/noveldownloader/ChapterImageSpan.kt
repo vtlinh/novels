@@ -30,8 +30,8 @@ class ChapterImageSpan(
     private val border: Int,
     private val spacingMult: Float,
     private val spacingAdd: Float,
-    private val alt: String = "",
-    private val captionPx: Float = 0f,
+    alt: String,
+    private val captionPx: Float,
 ) : ReplacementSpan() {
 
     private val innerW = (maxW - pad * 2).coerceAtLeast(1)
@@ -47,7 +47,7 @@ class ChapterImageSpan(
         end: Int,
         fm: Paint.FontMetricsInt?,
     ): Int {
-        val reportedH = lineHeightFor(visualH(paint), spacingMult, spacingAdd)
+        val reportedH = lineHeightFor(cardH(captionLayout(paint)) + gap * 2, spacingMult, spacingAdd)
         if (fm != null) {
             fm.ascent = -reportedH
             fm.top = -reportedH
@@ -69,7 +69,7 @@ class ChapterImageSpan(
         paint: Paint,
     ) {
         val cap = captionLayout(paint)
-        val vis = visualH(paint)
+        val vis = cardH(cap) + gap * 2
         val box = (bottom - top).coerceAtLeast(vis)
         val originY = top + (box - vis) / 2f
         val card = RectF(
@@ -116,8 +116,6 @@ class ChapterImageSpan(
     private fun cardH(cap: StaticLayout?): Int =
         imgH + pad * 2 + extraForCaption(cap?.height ?: 0, captionGap)
 
-    private fun visualH(paint: Paint) = cardH(captionLayout(paint)) + gap * 2
-
     private fun captionLayout(paint: Paint): StaticLayout? {
         if (caption.isEmpty()) return null
         val tp = captionPaint(paint, captionPx)
@@ -134,16 +132,11 @@ class ChapterImageSpan(
            as the chapter text. */
         const val CAPTION_SP = 13f
 
-        /* A positive captionPx wins; 0 keeps the body size. Extracted
-           so the unit test can check this without constructing Paint. */
-        fun captionSizePx(bodyPx: Float, captionPx: Float): Float =
-            if (captionPx > 0f) captionPx else bodyPx
-
-        fun captionPaint(body: Paint, captionPx: Float): TextPaint =
+        private fun captionPaint(body: Paint, captionPx: Float): TextPaint =
             TextPaint(body).apply {
                 typeface = Typeface.create(typeface, Typeface.ITALIC)
                 isAntiAlias = true
-                textSize = captionSizePx(textSize, captionPx)
+                textSize = captionPx
             }
 
         fun lineHeightFor(visualPx: Int, spacingMult: Float, spacingAdd: Float): Int {
