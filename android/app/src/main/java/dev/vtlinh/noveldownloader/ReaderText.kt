@@ -45,6 +45,10 @@ object ReaderText {
     private fun isBlanked(body: CharSequence, start: Int, end: Int): Boolean =
         start < end && (start until end).all { body[it] == ' ' }
 
+    /* The voice engine refuses a text over 4,000 characters, and a speech
+       edit can make one longer. A page pasted without full stops is cut. */
+    private const val LONGEST = 2_000
+
     /* Next sentence at/after `from`: bounded by paragraph breaks, split
        on terminator punctuation followed by a space (so "3.5" stays
        intact). A period that is an abbreviation does not split — "Mt. Tai"
@@ -78,6 +82,11 @@ object ReaderText {
                 }
             }
             j++
+            if (j - i >= LONGEST) {
+                val space = body.lastIndexOf(' ', j - 1)
+                if (space > i) j = space
+                break
+            }
         }
         return Pair(i, j.coerceAtMost(body.length))
     }

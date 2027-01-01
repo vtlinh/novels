@@ -314,4 +314,18 @@ class ReaderTextTest {
         val body = "Go. Wait . . . then go."
         assertEquals(4, ReaderText.sentStartOf(body, body.lastIndexOf(". then")))
     }
+
+    @Test
+    fun `a page without full stops is read in pieces the voice accepts`() {
+        val body = "word ".repeat(2_000).trim()
+        var at = 0
+        var said = ""
+        while (true) {
+            val (from, to) = ReaderText.nextSentence(body, at) ?: break
+            assertTrue(to - from in 1..2_000)
+            said += body.substring(at, to)
+            at = to
+        }
+        assertEquals(body, said)
+    }
 }

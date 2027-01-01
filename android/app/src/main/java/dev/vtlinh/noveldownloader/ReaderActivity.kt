@@ -1173,6 +1173,7 @@ class ReaderActivity : AppCompatActivity() {
                         ttsHandler.postDelayed(retry, 1000L * (attempt + 1))
                     } else {
                         ttsConnecting = false   // gave up retrying
+                        if (speaking) pauseTts()
                     }
                 }
             }
@@ -1389,6 +1390,8 @@ class ReaderActivity : AppCompatActivity() {
                 rebindTts()
             } else if (step != TtsPlay.Poll.GIVE_UP) {
                 scheduleVoicePoll(TtsPlay.LOAD_POLL_MS)
+            } else if (revivingEngine) {
+                pauseTts()
             }
             updatePlayBtn()
             return
@@ -1396,6 +1399,11 @@ class ReaderActivity : AppCompatActivity() {
         voiceWait.loaded()
         updatePlayBtn()
         honorPendingPlay()
+        if (revivingEngine) {
+            revivingEngine = false
+            speakAt = cursor   // tapped elsewhere meanwhile: from there
+            speakNext()
+        }
         /* The engine connects while the chapter is still loading, and this
            runs the moment it does. Deciding the language from an empty buffer
            got "English" and applyTtsConfig then LATCHED it — the voice sheet
@@ -1606,6 +1614,7 @@ class ReaderActivity : AppCompatActivity() {
         }
         pendingPlayUntil = 0L
         awaitingSilence = false
+        engineRevived = false
         /* retire any in-flight sentence or silence so its report cannot
            advance us after this new start (a skip mid-pause, a replay) */
         speechGen++
@@ -1744,6 +1753,7 @@ class ReaderActivity : AppCompatActivity() {
        stays true and the session stays live; the voice just says nothing.
        A Handler delay would drop the engine out of the speaking session. */
     private fun afterUtterance() {
+        engineRevived = false
         val wasSilence = awaitingSilence
         awaitingSilence = false
         if (wasSilence || !pauseAtBoundary()) speakNext()
@@ -1770,6 +1780,7 @@ class ReaderActivity : AppCompatActivity() {
        voice profile when it changes), highlight it, and remember the spot */
     private fun speakNext() {
         val t = tts ?: return
+        if (revivingEngine) return   // goes on once there is a voice again
         val sent = ReaderText.nextSpoken(spokenBodies(), speakAt)
         if (sent == null) {
             clearHighlight()
@@ -1850,7 +1861,43 @@ class ReaderActivity : AppCompatActivity() {
         /* A fresh tag per sentence: QUEUE_FLUSH discards whatever was
            mid-utterance, and that discarded one still reports — see
            Utterance. */
-        t.speak(toSpeak, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, Utterance.id(++speechGen))
+        val said = t.speak(
+            toSpeak, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, Utterance.id(++speechGen),
+        )
+        if (said == android.speech.tts.TextToSpeech.SUCCESS) watchEngine() else reviveEngine()
+    }
+
+    private val engineWatch = EngineWatch()
+    private val engineLook = Runnable {
+        if (!speaking || revivingEngine) return@Runnable
+        val busy = try { tts?.isSpeaking == true } catch (e: Exception) { false }
+        /* between sentences while the next chapters load, it is idle rightly */
+        if (!pendingSpeakContinue && !relisting && engineWatch.died(speechGen, busy)) reviveEngine()
+        else watchEngine()
+    }
+
+    private fun watchEngine() {
+        ttsHandler.removeCallbacks(engineLook)
+        ttsHandler.postDelayed(engineLook, EngineWatch.LOOK_MS)
+    }
+
+    /* waiting for a new engine to say the sentence the last one died on */
+    private var revivingEngine = false
+    /* one was bound, and has not finished a sentence yet */
+    private var engineRevived = false
+
+    /* The engine is gone while we are reading: bind another and say the same
+       sentence again. Still `speaking`, so that the phone stays awake for it.
+       One that cannot finish a single sentence either is given up on. */
+    private fun reviveEngine() {
+        if (engineRevived) {
+            pauseTts()
+            return
+        }
+        engineRevived = true
+        revivingEngine = true
+        voiceWait.restart()
+        rebindTts()
     }
 
     /* Speech edits (managed on the Speech-edits screen) applied before a
@@ -2008,6 +2055,8 @@ class ReaderActivity : AppCompatActivity() {
         /* a play still waiting for the engine must not start speaking later */
         pendingPlayUntil = 0L
         awaitingSilence = false
+        revivingEngine = false
+        ttsHandler.removeCallbacks(engineLook)
         /* stop() discards the utterance, and the discarded one still reports:
            retire its tag with it */
         speechGen++
