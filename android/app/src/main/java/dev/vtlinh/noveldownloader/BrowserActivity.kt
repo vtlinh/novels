@@ -54,8 +54,7 @@ class BrowserActivity : AppCompatActivity() {
             "admicro", "adtima", "eclick", "ants.vn", "ambientplatform",
             "blueseed", "yomedia", "adsota", "novanet", "adsplay", "netlink.vn",
         )
-        private fun isAdHost(host: String) =
-            AD_HOSTS.any { host == it || host.endsWith(".$it") || host.contains(it) }
+        private fun isAdHost(host: String) = AD_HOSTS.any { it in host }
 
         /* legitimate third-party CDNs sites need; every OTHER third-party
            script or iframe is treated as an ad delivery vehicle */
@@ -110,25 +109,17 @@ class BrowserActivity : AppCompatActivity() {
     private fun startScreenDomains(): List<String> {
         val seen = domainHistory()
         /* www.x.com and x.com are the same site to the user, and at least one
-           supported host redirects between them. Both the ranking and the
-           leftovers below have to agree on that, or a site sorts as unvisited
-           in one and as visited in the other, and it appears twice. */
-        fun sameSite(a: String, b: String) = a == b || a == "www.$b" || b == "www.$a"
+           supported host redirects between them */
+        fun bare(host: String) = host.removePrefix("www.")
+        val visited = HashMap<String, Long>()
+        for ((host, at) in seen) visited.merge(bare(host), at, ::maxOf)
 
-        fun lastVisit(host: String) =
-            seen[host] ?: seen.entries.firstOrNull { (k, _) -> sameSite(k, host) }?.value ?: 0L
-
-        val supported = Sites.offered(EnglishOnly.enabled(this)).flatMap { it.hosts }.distinct()
-        val ranked = supported.sortedWith(
-            compareByDescending<String> { lastVisit(it) }
-                .thenBy { supported.indexOf(it) },
-        )
+        val ranked = Sites.offered(EnglishOnly.enabled(this)).flatMap { it.hosts }.distinct()
+            .sortedByDescending { visited[bare(it)] ?: 0L }
         /* against every site, not just those listed: a hidden one must not
            come back as a visited domain */
-        val known = Sites.all.flatMap { it.hosts }
-        val others = seen.entries.sortedByDescending { it.value }.map { it.key }
-            .filter { h -> known.none { sameSite(it, h) } }
-        return ranked + others
+        val known = Sites.all.flatMap { it.hosts }.map(::bare).toSet()
+        return ranked + seen.entries.sortedByDescending { it.value }.map { it.key }.filter { bare(it) !in known }
     }
 
     private fun recordDomainVisit(host: String) {
@@ -515,9 +506,6 @@ class BrowserActivity : AppCompatActivity() {
         banner.setOnClickListener { onTap() }
     }
 
-    private fun openChapters(dir: String, title: String, slug: String) =
-        startActivity(ChapterListActivity.intent(this, dir, title, slug))
-
     private fun busyText(active: Boolean, chapters: Int): String {
         val what = if (active) "Downloading this novel" else "Queued for download"
         return if (chapters > 0) "$what — $chapters chapter(s) ready, tap to open"
@@ -536,32 +524,19 @@ class BrowserActivity : AppCompatActivity() {
        useful: this novel's chapter list once ANY chapter is on disk (it
        fills in as more arrive), the novels list while it's still starting.
 
-       Not hidden up front. This runs on every download tick, and the banner
+       Not touched up front. This runs on every download tick, and the banner
        is a row above the WebView: hiding it and showing it again after the
-       lookup made the page jump up and down every few seconds on a novel
-       you already own while another one downloaded. Every exit that ends
-       with no banner hides it itself; a banner left from ANOTHER page is
+       lookup made the page jump up and down every few seconds. A banner left from ANOTHER page is
        hidden at once, so it can never point at the novel you just left
        while this page's lookup runs. */
     private fun syncLibraryBanner(url: String) {
         val banner = findViewById<TextView>(R.id.libraryBanner)
         if (url != bannerUrl) banner.isVisible = false
+        else if (fetchingBook) return   // it says how that is going
         bannerUrl = url
         val slugKey = slugKeyFor(url)
-        if (slugKey.isEmpty()) { banner.isVisible = false; return }   // names no novel
-        /* downloading right now takes precedence over "you already have it":
-           it's the newer truth, and re-downloading for new chapters is both */
-        val busy = DownloadService.isBusy(slugKey)
-        val active = DownloadService.isActive(slugKey)
-        if (busy) showBusyBanner(active)
-        /* every way out below that shows nothing new: a busy novel keeps the
-           banner just put up, anything else has none */
-        fun noBanner() { if (!busy) banner.isVisible = false }
-
-        val folder = prefs.libraryFolder ?: return noBanner()
-        /* garbage-marked novels aren't in the list, so don't advertise them —
-           though one being downloaded right now still earns its banner */
-        if (!busy && Garbage.isMarked(prefs, slugKey)) return noBanner()
+        val folder = prefs.libraryFolder
+        if (slugKey.isEmpty() || folder == null) { banner.isVisible = false; return }
 
         lifecycleScope.launch {
             val found = withContext(Dispatchers.IO) {
@@ -575,18 +550,22 @@ class BrowserActivity : AppCompatActivity() {
             }
             /* the page may have moved on while the lookup ran — the call for
                the new page owns the banner now */
-            if (currentUrl != url) return@launch
-            if (found == null) return@launch noBanner()
-            val (rec, dir, chapters) = found
-            val title = rec.title.ifEmpty { rec.slug }
+            if (currentUrl != url || onStartScreen || fetchingBook) return@launch
+            /* downloading right now takes precedence over "you already have it":
+               it's the newer truth, and re-downloading for new chapters is both */
+            val busy = DownloadService.isBusy(slugKey)
+            val active = DownloadService.isActive(slugKey)
+            val chapters = found?.third ?: 0
+            fun open() = found?.let { (rec, dir, _) ->
+                startActivity(ChapterListActivity.intent(this@BrowserActivity, dir, rec.title.ifEmpty { rec.slug }, rec.slug))
+            }
             when {
-                /* something's on disk already → send them to it */
-                busy && chapters > 0 ->
-                    showBanner(busyText(active, chapters)) { openChapters(dir, title, rec.slug) }
-                busy -> {}   // banner's already up, still pointing at the list
-                else -> showBanner("Already in your novels — tap to open it") {
-                    openChapters(dir, title, rec.slug)
-                }
+                busy && chapters > 0 -> showBanner(busyText(active, chapters)) { open() }
+                busy -> showBusyBanner(active)
+                /* garbage-marked novels aren't in the list, so don't advertise them */
+                found != null && !Garbage.isMarked(prefs, slugKey) ->
+                    showBanner("Already in your novels — tap to open it") { open() }
+                else -> banner.isVisible = false
             }
         }
     }
