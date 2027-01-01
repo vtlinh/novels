@@ -88,14 +88,8 @@ object Zips {
 
     /* returns the new document's Uri, so a caller writing a chapter straight
        to disk can index it without listing the folder again */
-    fun writeGzDoc(cr: ContentResolver, parentDocUri: Uri, name: String, text: String): Uri? {
-        /* The document has to exist before it can be written, so every failure
-           after this line leaves one behind. Left there, an empty or truncated
-           .gz is worse than no file at all: the index counts it as the chapter
-           (it has a length, and no page is recorded against it), so the chapter
-           is never fetched again and reads blank for good. Clear it up. */
-        return writeGzUnder(cr, parentDocUri, name) { it.write(text.toByteArray(Charsets.UTF_8)) }
-    }
+    fun writeGzDoc(cr: ContentResolver, parentDocUri: Uri, name: String, text: String): Uri? =
+        writeGzUnder(cr, parentDocUri, name) { it.write(text.toByteArray(Charsets.UTF_8)) }
 
     /* Saves `text` as `name`, or as "`name`.gz" when `compress` is on and the
        compressed file can be written. Half a file never carries the name;
@@ -354,7 +348,8 @@ object Zips {
     ): Boolean {
         var changed = false
         fun folder(docId: String): List<Saf.Entry> {
-            val (parts, kids) = Saf.children(cr, treeUri, docId)
+            /* a folder that would not list is not one with nothing to do */
+            val (parts, kids) = (Saf.childrenOrNull(cr, treeUri, docId) ?: throw java.io.IOException("could not list"))
                 .partition { !it.isDir && isPartName(it.name, ours) }
             for (p in parts) if (Saf.delete(cr, treeUri, p.docId)) changed = true
             if (convert(kids, docUri(treeUri, docId))) changed = true
