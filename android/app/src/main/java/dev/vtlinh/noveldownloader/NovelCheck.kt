@@ -142,8 +142,8 @@ object NovelCheck {
                     u, folder,
                     expectTitle = if (u == rec.url) null else rec.title.ifEmpty { display },
                 )
-            } catch (e: DownloadEngine.PartialListing) {
-                /* The check refused because the listing had a hole in it.
+            } catch (e: DownloadEngine.CannotAct) {
+                /* The check refused to act, mostly for a hole in the listing.
                    Asking the site's OTHER host next is the one thing that must
                    not happen: its chapter URLs are different, so every recorded
                    page reads as unlisted against it and the deletion this

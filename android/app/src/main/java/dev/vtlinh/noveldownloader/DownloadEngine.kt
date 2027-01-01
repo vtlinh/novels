@@ -670,11 +670,6 @@ class DownloadEngine(
             return ok
         }
 
-        /* duplicate -> the chapter that has its text now, for the saved
-           reading spot: a reader partway through a copy the rename moved
-           aside would otherwise lose their place when the copy goes. */
-        val replacedBy = HashMap<String, String>()
-
         /* `keeper` is the chapter whose text this file duplicates, when there
            is one. Without it there is nothing to hand a translation to and it
            goes with its source — right for a chapter the site has dropped. */
@@ -689,11 +684,13 @@ class DownloadEngine(
                Anything handOver moved is already gone from this name, so
                this only reaches what it left behind. Listed before the
                chapter goes: a folder that fails to list stops this here, with
-               the two still together. */
+               the chapter still there for the next pass. */
             val leftBehind = translatedId?.let { Saf.children(cr, treeUri, it) }.orEmpty()
                 .filter { !it.isDir && it.name.removeSuffix(".gz") == x.base }
             if (!delete(x.docId)) return false
-            if (keeper != null) replacedBy[x.base] = keeper
+            /* a reader partway through the copy carries on in the chapter that
+               has its text now */
+            if (keeper != null) remapSavedSpot(slug, mapOf(x.base to keeper))
             for (t in leftBehind) delete(t.docId)
             store.removeChapter(folderKey, slug, x.base)
             return true
@@ -843,7 +840,6 @@ class DownloadEngine(
                 log("  translation of ${x.name} handed to $keeper (same chapter title)")
             }
         }
-        remapSavedSpot(slug, replacedBy)
         if (removed > 0) log("removed $removed duplicate chapter file(s) — same text as a chapter we kept")
         if (dropped > 0) log("removed $dropped chapter file(s) the site no longer lists")
         if (suspect > 0) log("$suspect file(s) the list didn't mention were kept — the list looks wrong, not the files")
@@ -1009,13 +1005,13 @@ class DownloadEngine(
         SiteCover.save(context, slug, SiteCover.link(doc)) { log("· $slug: $it") }
     }
 
-    /* The listing had a hole in it, so the check refused to act. Distinct
-       from "this URL isn't this novel" — which the caller answers by asking
-       the site's other host — because the right answer here is to stop
-       asking. Another host's listing names its chapters with its own URLs, so
+    /* The listing had a hole in it, or the novel's folder would not list, so
+       the check refused to act. Distinct from "this URL isn't this novel" —
+       which the caller answers by asking the site's other host — because the
+       right answer here is to stop asking. Another host's listing names its chapters with its own URLs, so
        every recorded page reads as unlisted against it, and the very deletion
        this refusal exists to prevent is what happens instead. */
-    class PartialListing : Exception()
+    class CannotAct : Exception()
 
     /* Page 1 of the chapter list: the novel page itself, or the page the
        site keeps its list on instead (Site.listingUrl). Null when that page
@@ -1095,7 +1091,7 @@ class DownloadEngine(
         saveCover(slug, doc)
         val listDoc = listingDoc(site, base, slug, doc) ?: run {
             log("! $slug: the chapter list would not load — skipping this novel rather than acting on no list")
-            throw PartialListing()
+            throw CannotAct()
         }
         val walk = ListingWalk(site, base, slug, listDoc) {
             fetchListPages(site, base, slug, it, CHECK_WIDTH, honorStop = false)
@@ -1127,11 +1123,11 @@ class DownloadEngine(
            happen with pages missing. */
         if (!walk.complete) {
             log("! $slug: listing page ${walk.missing.first()} would not load — skipping this novel rather than acting on a partial list")
-            throw PartialListing()
+            throw CannotAct()
         }
         if (walk.fellBack) {
             log("! $slug: the site's chapter list wasn't there — not acting on what's left of the page")
-            throw PartialListing()
+            throw CannotAct()
         }
         val siteOrdered = chaptersOf(site, walk.links)
         if (siteOrdered.isEmpty()) return@withContext null
@@ -1151,9 +1147,10 @@ class DownloadEngine(
         val busy = try {
             DownloadService.isBusy(Ownership.normKey(slug))
         } catch (e: Exception) { false }
-        /* A folder that fails to list leaves the files for the next check. It
-           says nothing about the site, which has answered: thrown on, it sent
-           the caller to the novel's other host. */
+        /* A folder that fails to list leaves the novel for the next check:
+           recording this listing over files not yet renamed to it would put
+           them in the wrong order. Thrown on as it was, the failure sent the
+           caller to the novel's other host. */
         if (dir != null && !busy) try {
             renameToListingOrder(treeUri, dir, store, folderKey, slug, siteOrdered)
             dedupeExtras(
@@ -1162,7 +1159,8 @@ class DownloadEngine(
                 siteOrdered.map { it.url }.toSet(),
             )
         } catch (e: Exception) {
-            log("! $slug: could not tidy its files — ${e.message}")
+            log("! $slug: could not bring its files into line — ${e.message}")
+            throw CannotAct()
         }
         /* Only from a listing read in full, which everything above has just
            established: a resume point taken from a partial read would name a
