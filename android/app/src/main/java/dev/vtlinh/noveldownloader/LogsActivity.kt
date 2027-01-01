@@ -43,6 +43,18 @@ class LogsActivity : AppCompatActivity() {
             )
         }
 
+        /* New lines pull the page down only while it is at the end. Scrolled up
+           to read something, it stays there until it is brought back down.
+           Nothing but the reader ever moves it up. */
+        var following = true
+        scroll.setOnScrollChangeListener { _, _, y, _, oldY ->
+            if (!scroll.canScrollVertically(1)) following = true
+            else if (y < oldY) following = false
+        }
+        fun toEnd() {
+            if (following) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        }
+
         /* A busy download logs several lines a second, and rebuilding the
            whole 400-line text for each one re-laid-out all of it. Only the
            new lines are appended; the view is rebuilt when the feed was
@@ -64,7 +76,7 @@ class LogsActivity : AppCompatActivity() {
                 shownLines += k
             }
             rendered = lines
-            scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+            toEnd()
         }
 
         val updates = findViewById<TextView>(R.id.logsUpdates)
@@ -72,8 +84,8 @@ class LogsActivity : AppCompatActivity() {
             val lines = withContext(Dispatchers.IO) { UpdateLog.read(applicationContext) }
             if (lines.isNotEmpty()) {
                 updates.text = "App updates\n$lines\n"
-                updates.visibility = View.VISIBLE
-                scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+                updates.isVisible = true
+                toEnd()
             }
         }
 

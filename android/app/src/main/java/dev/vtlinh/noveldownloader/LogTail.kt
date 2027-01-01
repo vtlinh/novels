@@ -15,19 +15,9 @@ object LogTail {
        "a, b, b, b") must read as one new "b", not three. */
     fun added(old: List<String>, new: List<String>): Int {
         if (old.isEmpty()) return new.size
-        for (k in 0 until new.size) {
+        return new.indices.firstOrNull { k ->
             val kept = new.size - k
-            if (kept > old.size) continue
-            val from = old.size - kept
-            var same = true
-            for (i in 0 until kept) {
-                if (new[i] != old[from + i]) {
-                    same = false
-                    break
-                }
-            }
-            if (same) return k
-        }
-        return -1
+            kept <= old.size && new.subList(0, kept) == old.subList(old.size - kept, old.size)
+        } ?: -1
     }
 }
