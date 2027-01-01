@@ -3,13 +3,13 @@ package dev.vtlinh.noveldownloader.sites
 import dev.vtlinh.noveldownloader.Listing
 import dev.vtlinh.noveldownloader.Site
 import dev.vtlinh.noveldownloader.SiteHelp
+import dev.vtlinh.noveldownloader.WebAddress
 import org.jsoup.nodes.Comment
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
 import java.lang.ref.SoftReference
-import java.net.URI
 
 /* gutenberg.org — Project Gutenberg, the oldest library of public-domain
    ebooks: some 78,000 books, four in five of them English, every one
@@ -62,17 +62,13 @@ object Gutenberg : Site {
 
     override val chaptersShareAPage = true
 
-    private val urlRe = Regex("^https?://(www\\.)?gutenberg\\.org(/|$)", RegexOption.IGNORE_CASE)
-
-    override fun matches(url: String) = urlRe.containsMatchIn(url.trim())
-
     /* The book's number, from any of its own urls: the book page and its
        formats, the read-online file and the file directory. A category,
        an author or a search names no book. */
     private val bookPath = Regex("^/(?:ebooks/(\\d+)(?:\\.[a-z0-9.-]+)?|cache/epub/(\\d+)/.*|files/(\\d+)(?:/.*)?)/?$")
 
     override fun normalize(url: String): Pair<String, String> {
-        val path = try { URI(url.trim()).path.orEmpty() } catch (e: Exception) { "" }
+        val path = WebAddress.path(url)
         val m = bookPath.matchEntire(path) ?: return Pair("", "")
         val id = m.groupValues.drop(1).first { it.isNotEmpty() }
         return Pair("https://www.gutenberg.org/ebooks/$id", id)

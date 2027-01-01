@@ -2,9 +2,9 @@ package dev.vtlinh.noveldownloader.sites
 
 import dev.vtlinh.noveldownloader.Site
 import dev.vtlinh.noveldownloader.SiteHelp
+import dev.vtlinh.noveldownloader.WebAddress
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.net.URI
 
 /* americanliterature.com/books — English, a library of public-domain books.
 
@@ -54,10 +54,6 @@ object Americanliterature : Site {
     /* The front page is short stories and poems; the books are here. */
     override val startPath = "/books/"
 
-    private val urlRe = Regex("^https://(www\\.)?americanliterature\\.com(/|$)", RegexOption.IGNORE_CASE)
-
-    override fun matches(url: String) = urlRe.containsMatchIn(url.trim())
-
     /* "book", and "novella" for the few the site files as one: The Scarlet
        Plague is listed on /books/ at ".../book/the-scarlet-plague", and its
        page then links every chapter as ".../novella/the-scarlet-plague/…". */
@@ -66,7 +62,7 @@ object Americanliterature : Site {
     /* A short story, an author page or the home page names no book: the
        empty answer is what tells the browser and the share sheet so. */
     override fun normalize(url: String): Pair<String, String> {
-        val path = URI(url.trim()).path.orEmpty()
+        val path = WebAddress.path(url)
         val m = bookRe.find(path) ?: return Pair("", "")
         val (author, kind, book) = m.destructured
         return Pair("https://americanliterature.com/author/$author/$kind/$book", book)
@@ -120,11 +116,8 @@ object Americanliterature : Site {
        roman numeral in the url ("chapter-vi") is not read: "vi" and "mix"
        are words as well as numbers, and the caller's fallback — the
        chapter's position in the listing — is right anyway. */
-    override fun chapterNumFromUrl(url: String): Int? {
-        val path = try { URI(url.trim()).path.orEmpty() } catch (e: Exception) { url }
-        val seg = path.trimEnd('/').substringAfterLast('/')
-        return chapterSeg.find(seg)?.groupValues?.get(2)?.toIntOrNull()
-    }
+    override fun chapterNumFromUrl(url: String): Int? =
+        chapterSeg.find(WebAddress.lastSegment(url))?.groupValues?.get(2)?.toIntOrNull()
 
     override fun maxPage(doc: Document, slug: String) = 1
 

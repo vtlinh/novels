@@ -2,9 +2,9 @@ package dev.vtlinh.noveldownloader.sites
 
 import dev.vtlinh.noveldownloader.Site
 import dev.vtlinh.noveldownloader.SiteHelp
+import dev.vtlinh.noveldownloader.WebAddress
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.net.URI
 
 /* vivutruyen2.net — Vietnamese, a short-story catalogue on WordPress.
 
@@ -50,18 +50,13 @@ object Vivutruyen2 : Site {
     /* "Chương 5" first, "Chương 1" last, on every captured page */
     override val listDescending = true
 
-    private val urlRe = Regex("^https://(www\\.)?vivutruyen2\\.net(/|$)", RegexOption.IGNORE_CASE)
-
-    override fun matches(url: String) = urlRe.containsMatchIn(url.trim())
-
     /* "/<slug>/" — the first path segment names the novel, the same shape as
        truyenfull. A chapter url resolves to its novel by dropping its own
        segment. */
     override fun normalize(url: String): Pair<String, String> {
-        val u = URI(url.trim())
-        val slug = u.path.orEmpty().trimStart('/').substringBefore('/')
+        val slug = WebAddress.path(url).trimStart('/').substringBefore('/')
         if (slug.isEmpty()) return Pair("", "")
-        return Pair("https://${u.host}/$slug/", slug)
+        return Pair("https://${WebAddress.host(url)}/$slug/", slug)
     }
 
     /* WordPress's paged shape. Never fetched — maxPage is always 1 — but the
@@ -108,11 +103,8 @@ object Vivutruyen2 : Site {
        on a novel whose slug carries the word ("/tieng-chuong-thu-11/").
        "/<slug>/full/" answers null, and the caller falls back to the link
        text ("Chương 1") and the chapter's position, both of which are right. */
-    override fun chapterNumFromUrl(url: String): Int? {
-        val path = try { URI(url.trim()).path.orEmpty() } catch (e: Exception) { url }
-        val seg = path.trimEnd('/').substringAfterLast('/')
-        return chuongNumRe.find(seg)?.groupValues?.get(2)?.toIntOrNull()
-    }
+    override fun chapterNumFromUrl(url: String): Int? =
+        chuongNumRe.find(WebAddress.lastSegment(url))?.groupValues?.get(2)?.toIntOrNull()
 
     override fun maxPage(doc: Document, slug: String) = 1
 

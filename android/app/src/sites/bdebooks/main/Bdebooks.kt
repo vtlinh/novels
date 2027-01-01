@@ -3,9 +3,9 @@ package dev.vtlinh.noveldownloader.sites
 import dev.vtlinh.noveldownloader.FileRequest
 import dev.vtlinh.noveldownloader.Site
 import dev.vtlinh.noveldownloader.SiteHelp
+import dev.vtlinh.noveldownloader.WebAddress
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.net.URI
 
 /* bdebooks.com — a free library of whole ebooks, public-domain classics
    and newer books side by side. Only its English shelf (/en/) is served.
@@ -48,15 +48,11 @@ object Bdebooks : Site {
 
     override val startPath = "/en/ebooks/"
 
-    private val urlRe = Regex("^https://(www\\.)?bdebooks\\.com(/|$)", RegexOption.IGNORE_CASE)
-
-    override fun matches(url: String) = urlRe.containsMatchIn(url.trim())
-
     /* "/en/books/<word>/" pages that are lists of books */
     private val lists = setOf("popular", "recently-added", "featured")
 
     override fun normalize(url: String): Pair<String, String> {
-        val path = try { URI(url.trim()).path.orEmpty() } catch (e: Exception) { "" }
+        val path = WebAddress.path(url)
         val segs = path.split('/').filter { it.isNotEmpty() }
         if (segs.size < 3 || segs[0] != "en" || segs[1] != "books") return Pair("", "")
         val slug = segs[2].lowercase()

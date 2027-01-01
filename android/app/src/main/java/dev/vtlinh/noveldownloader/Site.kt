@@ -28,17 +28,16 @@ interface Site {
     /* the site publishes in English, so there is nothing to translate to */
     val english: Boolean get() = false
 
-    fun matches(url: String): Boolean
-
     /* The hosts this site serves, most canonical first.
 
-       `matches` is a predicate and cannot be enumerated, so the browser's
-       start screen had no way to name a site the user had not already
-       visited — it listed browsing history and nothing else, which means a
-       newly supported site stayed invisible until you knew to type it in.
-       This is that list, and it lives here because which hosts a site
+       The browser's start screen lists them, so a newly supported site is
+       there before it was ever visited. The list lives here because which hosts a site
        answers to is the site's own business. */
     val hosts: List<String>
+
+    /* any address on those hosts, with or without the www */
+    fun matches(url: String): Boolean =
+        webRe.containsMatchIn(url) && WebAddress.site(url).let { h -> hosts.any { it.removePrefix("www.") == h } }
 
     /* One short line under the site's name on the browser's start screen,
        saying in the reader's words what they will find there. Required, and
@@ -203,6 +202,8 @@ interface Site {
 
 /* A POST of `form` to `url`, answered with the book file. */
 data class FileRequest(val url: String, val form: Map<String, String>)
+
+private val webRe = Regex("^\\s*https?://", RegexOption.IGNORE_CASE)
 
 /* Shared helpers for the implementations. Not on the interface: a site is free
    to answer any of these differently, and several will. */

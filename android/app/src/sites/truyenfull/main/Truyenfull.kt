@@ -2,9 +2,9 @@ package dev.vtlinh.noveldownloader.sites
 
 import dev.vtlinh.noveldownloader.Site
 import dev.vtlinh.noveldownloader.SiteHelp
+import dev.vtlinh.noveldownloader.WebAddress
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.net.URI
 
 /* truyenfull — Vietnamese, paginated as /<slug>/trang-N/. */
 object Truyenfull : Site {
@@ -18,14 +18,9 @@ object Truyenfull : Site {
 
     override val blurb = "Vietnamese web novels, a large catalogue"
 
-    private val urlRe = Regex("^https://truyenfull\\.(today|live)(/|$)", RegexOption.IGNORE_CASE)
-
-    override fun matches(url: String) = urlRe.containsMatchIn(url.trim())
-
     override fun normalize(url: String): Pair<String, String> {
-        val u = URI(url.trim())
-        val slug = u.path.trimStart('/').substringBefore('/')
-        return Pair("https://${u.host}/$slug/", slug)
+        val slug = WebAddress.path(url).trimStart('/').substringBefore('/')
+        return Pair("https://${WebAddress.site(url)}/$slug/", slug)
     }
 
     override fun listPageUrl(base: String, slug: String, page: Int) = "${base}trang-$page/"

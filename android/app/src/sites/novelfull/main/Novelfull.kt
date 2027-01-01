@@ -2,9 +2,9 @@ package dev.vtlinh.noveldownloader.sites
 
 import dev.vtlinh.noveldownloader.Site
 import dev.vtlinh.noveldownloader.SiteHelp
+import dev.vtlinh.noveldownloader.WebAddress
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.net.URI
 
 /* novelfull — English, paginated as ?page=N. */
 object Novelfull : Site {
@@ -24,15 +24,10 @@ object Novelfull : Site {
        /slug/chapter-name.html links, same ?page=N pagination — and .net
        carries novels .com's catalogue does not. normalize keeps whichever
        host the url came from, so a novel stays where it was found. */
-    private val urlRe = Regex("^https://novelfull\\.(com|net)/", RegexOption.IGNORE_CASE)
-
-    override fun matches(url: String) = urlRe.containsMatchIn(url.trim())
-
     override fun normalize(url: String): Pair<String, String> {
-        val u = URI(url.trim())
-        val first = u.path.trimStart('/').substringBefore('/')
+        val first = WebAddress.path(url).trimStart('/').substringBefore('/')
         val slug = first.removeSuffix(".html").removeSuffix(".htm")
-        return Pair("https://${u.host}/$slug.html", slug)
+        return Pair("https://${WebAddress.site(url)}/$slug.html", slug)
     }
 
     override fun listPageUrl(base: String, slug: String, page: Int) = "$base?page=$page"
@@ -74,8 +69,7 @@ object Novelfull : Site {
        here is written into the saved file's heading and is the sole input to
        legacyNames, which is what turns it into a rename. */
     override fun chapterNumFromUrl(url: String): Int? {
-        val seg = url.substringBefore('?').trimEnd('/')
-            .substringAfterLast('/').removeSuffix(".html")
+        val seg = WebAddress.lastSegment(url).removeSuffix(".html")
         return chapterNumRe
             .findAll(url).firstOrNull()?.groupValues?.get(1)?.toIntOrNull()
             ?: leadNumRe.find(seg)?.groupValues?.get(1)?.toIntOrNull()

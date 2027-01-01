@@ -708,8 +708,8 @@ class DownloadEngine(
            chapters the count guard below waves it through: the whole novel
            deleted because one host was briefly down. A page we can't compare
            is unidentified, not removed. */
-        val listedHosts = listedUrls.mapNotNullTo(HashSet()) { hostOf(it) }
-        fun comparable(url: String) = hostOf(url).let { it != null && it in listedHosts }
+        val listedHosts = listedUrls.mapNotNullTo(HashSet()) { WebAddress.host(it) }
+        fun comparable(url: String) = WebAddress.host(url) in listedHosts
         val unlisted = extras.count {
             val u = fileUrl[it.base]; u != null && comparable(u) && u !in listedUrls
         }
@@ -906,15 +906,6 @@ class DownloadEngine(
             }
         } catch (e: Exception) {}
     }
-
-    /* the host a recorded page came from, for telling "this listing doesn't
-       have that chapter" apart from "this listing is a different site" */
-    private fun hostOf(url: String): String? =
-        try { java.net.URI(url).host?.lowercase() } catch (e: Exception) { null }
-
-    /* the part that says WHICH chapter, independent of which host served it */
-    private fun pathOf(url: String): String? =
-        try { java.net.URI(url).path?.trimEnd('/')?.lowercase()?.ifEmpty { null } } catch (e: Exception) { null }
 
     /* How chapters were named before the URL map existed: the site's own
        number, plus a suffix for a repeat. Only used to recognise files
@@ -1727,13 +1718,9 @@ class DownloadEngine(
                files holding their neighbours' text with nothing in the app
                able to notice; calling every mismatch stale re-downloaded whole
                novels on a host blip. */
-            if (hostOf(owner) != hostOf(ch.url)) {
-                if (pathOf(owner) != null && pathOf(owner) == pathOf(ch.url)) {
-                    try { store.linkUrl(folderKey, slug, name, ch.url) } catch (e: Exception) {}
-                    return true
-                }
-                stale.add(name)
-                return false
+            if (WebAddress.sameElsewhere(owner, ch.url)) {
+                try { store.linkUrl(folderKey, slug, name, ch.url) } catch (e: Exception) {}
+                return true
             }
             stale.add(name)
             return false
