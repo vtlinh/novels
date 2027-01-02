@@ -291,6 +291,35 @@ class SlackPosterTest {
     }
 
     @Test
+    fun `a later reading is added to the one before, and wins where both have a thing`() {
+        fun msg(ts: String) = SlackPoster.HistoryMsg(ts, files = emptyList())
+        fun file(id: String, name: String) = SlackPoster.CatFile(name, "", "", org.json.JSONObject().put("id", id))
+        val before = SlackPoster.Catalog(listOf(msg("2.1"), msg("1.1")), listOf(file("F2", ""), file("F1", "a.txt")))
+        val later = SlackPoster.Catalog(listOf(msg("3.1"), msg("2.1")), listOf(file("F3", "c.txt"), file("F2", "b.txt")), complete = false)
+        val both = before.grownBy(later)
+        assertEquals(listOf("3.1", "2.1", "1.1"), both.hist.map { it.ts })
+        assertEquals(listOf("c.txt", "b.txt", "a.txt"), both.files.map { it.name })
+        assertFalse(both.complete)
+    }
+
+    @Test
+    fun `a reading is used again only while it is new, also when the clock was set back`() {
+        val hour = 60L * 60_000L
+        val whole = SlackPoster.Catalog(emptyList(), emptyList())
+        fun reading(catalog: SlackPoster.Catalog = whole) = SlackPoster.Reading("C", catalog, at = 100 * hour, wholeAt = 95 * hour)
+        assertTrue(reading().isFresh(100 * hour + 5, 10))
+        assertFalse(reading().isFresh(100 * hour + 10, 10))
+        assertFalse(reading().isFresh(99 * hour, 10))
+        /* the look right before sharing */
+        assertFalse(reading().isFresh(100 * hour, 0))
+        assertTrue(reading().canGrow(106 * hour))
+        assertFalse(reading().canGrow(107 * hour))
+        assertFalse(reading().canGrow(94 * hour))
+        assertFalse(reading(SlackPoster.Catalog(emptyList(), emptyList(), complete = false)).canGrow(100 * hour))
+        assertFalse(reading(SlackPoster.Catalog(emptyList(), emptyList(), readError = "missing_scope")).canGrow(100 * hour))
+    }
+
+    @Test
     fun `the catalog finds a hash's files by name or title in catalog order`() {
         val hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         fun file(name: String, title: String = "", ts: String = "") =
