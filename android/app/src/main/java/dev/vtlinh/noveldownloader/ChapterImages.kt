@@ -1154,7 +1154,7 @@ object ChapterImages {
         val name = t.ifEmpty { if (l == number.toString()) "" else l }
         return when (name) {
             "" -> number.toString()
-            "Page $number" -> name
+            ImportedBook.pageName(number) -> name
             else -> "$number: $name"
         }
     }

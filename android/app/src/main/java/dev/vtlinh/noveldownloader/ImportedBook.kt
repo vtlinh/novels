@@ -142,6 +142,9 @@ object ImportedBook {
         return "Chapter $n - $suffix.txt"
     }
 
+    /* What a page of a book without chapters is called. */
+    fun pageName(number: Int) = "Page $number"
+
     /* The name this app gave a piece whose text names none ("Page 12"), or
        null. The first line of such a piece is an ordinary sentence, not a
        heading. Read from the chapter's file name, so it holds for books
@@ -491,7 +494,7 @@ object ImportedBook {
     private fun firstHeading(body: Element) = body.selectFirst("h1, h2, h3")?.text()?.trim().orEmpty()
 
     private fun pagesApart(pages: List<Passage>) = Split(
-        pages.mapIndexed { i, p -> chapter(headingOf(p.text) ?: "$PAGE ${i + 1}", p) },
+        pages.mapIndexed { i, p -> chapter(headingOf(p.text) ?: pageName(i + 1), p) },
         true,
     )
 
@@ -843,9 +846,8 @@ object ImportedBook {
     )
     private val CJK_CHAPTER = Regex("^第\\s*[0-9０-９]+\\s*[章回].{0,40}$")
 
-    private const val PAGE = "Page"
     private const val OPENING = "Opening"
-    private val GIVEN_NAME = Regex("^Chapter \\d+ - ($PAGE \\d+|$OPENING)\\.txt$")
+    private val GIVEN_NAME = Regex("^Chapter \\d+ - (Page \\d+|$OPENING)\\.txt$")
 
     private val HSPACE_RUN = Regex("[\\u0000\\t\\u000B\\f\\r \\u00A0]+")
     private val SPACED_NEWLINE = Regex(" *\\n *")

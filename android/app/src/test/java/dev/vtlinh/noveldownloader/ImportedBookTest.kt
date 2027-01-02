@@ -285,7 +285,9 @@ class ImportedBookTest {
     @Test
     fun `only a name the app gave a chapter stands in for its first line`() {
         assertEquals("Page 110", ImportedBook.givenName("Chapter 110 - Page 110.txt"))
-        assertEquals("Opening", ImportedBook.givenName("Chapter 1 - Opening.txt"))
+        for (name in listOf("Opening", ImportedBook.pageName(110))) {
+            assertEquals(name, ImportedBook.givenName(ImportedBook.chapterFileName(0, name)))
+        }
         assertNull(ImportedBook.givenName("Chapter 110.txt"))
         assertNull(ImportedBook.givenName("Chapter 3 - Prologue.txt"))
         assertNull(ImportedBook.givenName("Chapter 3 - Page 12 of the diary.txt"))
