@@ -1001,17 +1001,18 @@ object ChapterImages {
                     report("${ask.where} — Slack is already making this picture")
                     return@withLock hash
                 }
+                report("${ask.where} — asking Slack to make a picture")
+                val chapter = slack.upload(text)
                 /* Another phone may have posted it: that is not on record here,
-                   and only a new reading of the channel shows it. */
-                val posting = Scenes.contentHash(text)
-                val inChannel = ask.settle(posting, slack.findBeforePosting(posting))
+                   and only a new reading of the channel shows it. The last
+                   thing before the post, or both phones pay for a picture. */
+                val inChannel = ask.settle(chapter.hash, slack.findBeforeSharing(chapter.hash))
                 if (inChannel == Look.SAVED) return ask.answer(inChannel)
                 if (inChannel.mayPost) {
-                    report("${ask.where} — asking Slack to make a picture")
-                    ask.posted(slack.postChapter(text))
+                    ask.posted(slack.share(chapter))
                     report("${ask.where} — asked Slack to make a picture")
                 }
-                posting
+                chapter.hash
             }
             if (!wait) return Result.success(true)
             report("${ask.where} — waiting for Slack")
