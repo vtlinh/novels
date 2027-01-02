@@ -11,6 +11,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 
 /* One chapter image: post {hash}.txt, record that Slack thread on
@@ -297,7 +298,7 @@ object ChapterImages {
     fun lastPosted(askedAt: Long?, threads: Collection<String>): Long? =
         (threads.mapNotNull(::threadTime) + listOfNotNull(askedAt)).maxOrNull()
 
-    private fun threadTime(ts: String): Long? = SlackPoster.secondsOf(ts)?.times(1000L)
+    private fun threadTime(ts: String): Long? = SlackPosts.secondsOf(ts)?.times(1000L)
 
     /* What one look in Slack means for a chapter. */
     enum class Look(val mayPost: Boolean = false) {
@@ -542,12 +543,14 @@ object ChapterImages {
     private fun slackReady(ctx: Context): Boolean = slackCredentials(ctx) != null
 
     private fun slackPoster(ctx: Context): SlackPoster? =
-        slackCredentials(ctx)?.let { (token, channel) -> SlackPoster(token, channel) }
+        slackCredentials(ctx)?.let { (token, channel) ->
+            SlackPoster(token, channel, File(ctx.noBackupFilesDir, "slack-posts"))
+        }
 
     /* Files what Slack already has for these chapters. One chapter at a
        time, each picture saved before the next is fetched: a long novel's
        pictures do not fit in memory together. Chapters with no thread on
-       record share one reading of the channel (SlackPoster.catalog). */
+       record share one reading of the channel (SlackPoster.readPosts). */
     private fun adoptFromSlack(slack: SlackPoster, novel: Novel, chapters: List<String>) {
         val ctx = novel.ctx
         val slug = novel.slug
@@ -1227,9 +1230,8 @@ object ChapterImages {
        every automatic pass walked its threads and downloaded the png
        again to find that out. Not spent when the png it had could not be saved, or the answer is
        not complete (a files.info call failed in a way that leaves a gap,
-       SlackPoster.fileInfoLeavesGap, while it, or the catalog it was
-       read from, was built) — the answer may be missing its
-       description, and only a tap would have looked again. */
+       SlackPoster.fileInfoLeavesGap, while it was built) — the answer
+       may be missing its description, and only a tap would have looked again. */
     fun captionLookSpent(answer: SlackPoster.Existing, saveFailed: Boolean): Boolean =
         answer.complete && !saveFailed
 

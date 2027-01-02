@@ -8,6 +8,7 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -17,6 +18,7 @@ import java.util.concurrent.TimeUnit
 class SlackPoster(
     private val token: String,
     private val channelId: String,
+    private val postsFile: File,
 ) {
 
     class ApiException(val code: String) : IOException(describe(code))
@@ -30,28 +32,16 @@ class SlackPoster(
            the chapter post itself is gone. */
         val threadsGone: Boolean = false,
         /* False when a files.info call failed, leaving a gap
-           (fileInfoLeavesGap), while this answer was built, here or
-           while loading the catalog it was read from.
+           (fileInfoLeavesGap), while this answer was built.
            The answer then reads as an ordinary one with no picture or
            no description, and nothing says which file was cut short;
            a caller that records "Slack has answered" checks this. It
-           belongs to the answer, not the poster: the catalog outlives
-           the poster that loaded it, and one poster serves every novel
-           of a pass. */
+           belongs to the answer, not the poster: one poster serves
+           every novel of a pass. */
         val complete: Boolean = true,
     )
     /* Downloaded {hash}.png plus the Slack file's own description. */
     data class FoundPng(val bytes: ByteArray, val alt: String = "")
-    data class NamedFile(
-        val name: String,
-        val title: String = "",
-        val threadTs: String = "",
-    )
-    data class HistoryMsg(
-        val ts: String,
-        val threadTs: String = "",
-        val files: List<NamedFile>,
-    )
 
     companion object {
         private const val API = "https://slack.com/api"
@@ -73,43 +63,10 @@ class SlackPoster(
 
         /* ChatGPT always saves as {hash}.png. A thread reply often
            returns a stub with only an id — hydrate, then match this. */
-        fun fileMatchesHash(hash: String, name: String, title: String) =
-            fileMatchesExt(hash, "png", name, title)
-
-        /* The chapter upload is {hash}.txt. After a failed wait we
-           find every copy of that file and walk each thread. */
-        fun fileMatchesTxt(hash: String, name: String, title: String) =
-            fileMatchesExt(hash, "txt", name, title)
-
-        /* The thread of every {hash}.txt in the channel. History is the
-           source of truth for "did we already post this hash":
-           files.list missed Chapter 374's first {hash}.txt and the app
-           posted the same bytes again. The message ts is the thread — do
-           not wait on shares. */
-        fun txtThreads(hist: Iterable<HistoryMsg>, files: Iterable<NamedFile>, hash: String): List<String> =
-            (
-                historyTxtThreads(hist, hash) +
-                    files.filter { fileMatchesTxt(hash, it.name, it.title) }.map { it.threadTs }
-                ).filter { it.isNotEmpty() }.distinct()
-
-        fun historyTxtThreads(messages: Iterable<HistoryMsg>, hash: String): List<String> {
-            val seen = linkedSetOf<String>()
-            for (m in messages) {
-                if (m.files.none { fileMatchesTxt(hash, it.name, it.title) }) continue
-                val ts = m.threadTs.ifEmpty { m.ts }
-                if (ts.isNotEmpty()) seen.add(ts)
-            }
-            return seen.toList()
-        }
-
-        fun historyMsgOf(m: JSONObject): HistoryMsg {
-            val files = mutableListOf<JSONObject>()
-            collectMessageFiles(m, files)
-            return HistoryMsg(
-                ts = m.optString("ts"),
-                threadTs = m.optString("thread_ts"),
-                files = files.map { NamedFile(it.optString("name"), it.optString("title")) },
-            )
+        fun fileMatchesHash(hash: String, name: String, title: String): Boolean {
+            if (hash.isEmpty()) return false
+            val want = "${hash.lowercase()}.png"
+            return name.lowercase() == want || title.lowercase() == want
         }
 
         fun collectMessageFiles(m: JSONObject, out: MutableList<JSONObject>) {
@@ -166,18 +123,6 @@ class SlackPoster(
             for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { out.add(it) }
         }
 
-        fun fileMatchesExt(
-            hash: String,
-            ext: String,
-            name: String,
-            title: String,
-        ): Boolean {
-            val h = hash.lowercase()
-            if (h.isEmpty() || ext.isEmpty()) return false
-            val want = "$h.${ext.lowercase()}"
-            return name.lowercase() == want || title.lowercase() == want
-        }
-
         /* Slack's description of the picture: alt_txt first, then
            alt_text (Block Kit / upload spelling), then title. Skip a
            value that is only the filename — Slack copies that into
@@ -226,8 +171,8 @@ class SlackPoster(
             file.optString("name"),
         )
 
-        /* files.list (and some message stubs) include name + url but
-           omit alt_txt. Image description is on files.info. Skip a
+        /* Message stubs can include name + url but omit
+           alt_txt. Image description is on files.info. Skip a
            second look when the object already carried alt_txt /
            alt_text — even a filename placeholder. */
         fun needsFileInfo(id: String, alt: String, hasAltField: Boolean): Boolean {
@@ -272,7 +217,7 @@ class SlackPoster(
             return "slack $path $code"
         }
 
-        /* files.list carries shares when Slack has them. A miss is
+        /* A file carries shares when Slack has them. A miss is
            not a reason to ask files.info — history already names
            each {hash}.txt thread. */
         fun shareTsOnChannel(f: JSONObject, channelId: String): String? {
@@ -313,9 +258,9 @@ class SlackPoster(
         /* Whether a failed files.info leaves a gap in the answer being
            built. `code` is the ApiException code, null for any other
            failure. Slack saying the file is gone is an answer: such a
-           file never comes back, and counting it as a gap made every
-           answer read from a catalog that listed it incomplete on
-           every pass, so no caption look was ever spent. Anything
+           file never comes back, and counting it as a gap would make
+           every answer from its thread incomplete, so no caption look
+           would ever be spent. Anything
            else (a transport error, ratelimited, a denied read, any
            other code) says nothing about the file. */
         fun fileInfoLeavesGap(code: String?): Boolean = when (code) {
@@ -323,114 +268,22 @@ class SlackPoster(
             else -> true
         }
 
-        /* Slack lists files newest first and a thread's replies oldest first.
-           A chapter can have more than one picture there, when two runs of
-           the task that makes them overlap. The app uses the oldest wherever
-           it looks, so a later look finds the same picture, and its own
-           description. Of files made in the same second, the one lower in
-           Slack's list counts as older. */
-        fun oldestFirst(listed: List<JSONObject>): List<JSONObject> =
-            listed.asReversed().sortedBy { it.optLong("created") }
-
         fun threadGone(code: String): Boolean =
             code == "thread_not_found" || code == "message_not_found"
 
-        /* One history + files.list is reused for every missing hash
-           in a burst. A post makes it out of date so the wait sees new files. */
-        private const val CATALOG_TTL_MS = 2L * 60_000L
+        /* Chapters looked up in a burst share one reading of the channel. */
+        private const val READING_TTL_MS = 2L * 60_000L
 
-        /* A reading out of date is added to: only what came since is asked
-           for, as the whole channel is a lot of data to read before every picture.
-           It is read whole again at times, for what was deleted since. */
-        private const val WHOLE_MS = 12L * 60L * 60_000L
+        /* How far back from the newest message known to read again, for a post
+           Slack was slow to show. */
+        private const val OVERLAP_S = 60L
 
-        /* How far back from the newest thing known to read again, for what
-           Slack was slow to show, or a phone to share after uploading it. */
-        private const val OVERLAP_S = 60L * 60L
-
-        /* A message's name on Slack is the time it was posted. */
-        fun secondsOf(ts: String): Long? = ts.substringBefore('.').toLongOrNull()
-
-        private val catalogLock = Any()
-        private var cached: Reading? = null
-
-        /* Counts the posts. A reading begun before one and finished after
-           it does not know that post, so it is not kept for others. */
-        private var posts = 0
-
-        private fun outdateCatalog() = synchronized(catalogLock) {
-            cached = cached?.copy(at = 0L)
-            posts++
-        }
+        /* Held while the channel is read, so two callers never read it at
+           once. Guards everything below, and the file. */
+        private val postsLock = Any()
+        private var posts: SlackPosts? = null
+        private var readAt = 0L
     }
-
-    /* A reading of a channel, added to at `at` and read whole at `wholeAt`.
-       The phone's clock can be set back, so a time still to come counts as
-       long ago. */
-    data class Reading(val channelId: String, val catalog: Catalog, val at: Long, val wholeAt: Long) {
-        fun isFresh(now: Long, maxAgeMs: Long) = now - at in 0 until maxAgeMs
-
-        /* Whether it is enough to ask for what came since. */
-        fun canGrow(now: Long) =
-            catalog.complete && catalog.readError == null && now - wholeAt in 0 until WHOLE_MS
-    }
-
-    class Catalog(
-        val hist: List<HistoryMsg>,
-        val files: List<CatFile>,
-        val readError: String? = null,
-        /* False when a files.info call failed, leaving a gap, while
-           the catalog was loaded, so some file may be missing its
-           name or link. Kept with the cached catalog: every answer
-           read from it is incomplete. */
-        val complete: Boolean = true,
-    ) {
-        /* Each file's lowercase name and title to its places in
-           `files`, built once per catalog. A burst matches every
-           missing chapter against the same catalog, and lowercasing
-           every file's name for each of them made that a scan per
-           chapter. */
-        private val byName: Map<String, List<Int>> by lazy {
-            val out = HashMap<String, MutableList<Int>>()
-            files.forEachIndexed { i, f ->
-                val name = f.name.lowercase()
-                val title = f.title.lowercase()
-                out.getOrPut(name) { mutableListOf() }.add(i)
-                if (title != name) out.getOrPut(title) { mutableListOf() }.add(i)
-            }
-            out
-        }
-
-        /* In seconds by Slack's clock, as the phone's own can be wrong. null
-           when there is none. */
-        val newestPost: Long? get() = hist.mapNotNull { secondsOf(it.ts) }.maxOrNull()
-        val newestFile: Long? get() = files.maxOfOrNull { it.file.optLong("created") }?.takeIf { it > 0L }
-
-        /* A complete reading, with one of only what came later. */
-        fun grownBy(later: Catalog) = Catalog(
-            (later.hist + hist).distinctBy { it.ts },
-            (later.files + files).distinctBy { f -> f.file.optString("id").ifEmpty { f } },
-            later.readError,
-            later.complete,
-        )
-
-        /* The files named or titled {hash}.png or {hash}.txt, in
-           catalog order. */
-        fun filesFor(hash: String): List<CatFile> {
-            val h = hash.lowercase()
-            val at = sortedSetOf<Int>()
-            byName["$h.png"]?.let { at.addAll(it) }
-            byName["$h.txt"]?.let { at.addAll(it) }
-            return at.map { files[it] }
-        }
-    }
-
-    class CatFile(
-        val name: String,
-        val title: String,
-        val threadTs: String,
-        val file: JSONObject,
-    )
 
     private fun log(msg: String) {
         DownloadService.appendLog("image: $msg")
@@ -471,8 +324,9 @@ class SlackPoster(
     /* Puts the chapter in the channel. From here on it costs a picture. */
     fun share(chapter: Upload): Post {
         val files = JSONArray().put(JSONObject().put("id", chapter.fileId).put("title", chapter.name))
-        val done = try {
-            api(
+        var ts: String? = null
+        try {
+            val done = api(
                 "files.completeUploadExternal",
                 sentOnce(
                     JSONObject()
@@ -481,47 +335,46 @@ class SlackPoster(
                         .toString().toRequestBody(JSON),
                 ),
             )
+            /* completeUpload often omits shares — the thread ChatGPT replies
+               in is then unknown. files.info is the second look for that
+               share timestamp. */
+            ts = shareTs(done) ?: fileInfo(chapter.fileId)?.let { shareTs(it) }
+            return Post(chapter.hash, ts)
         } finally {
-            /* On a failure too: when only the reply was lost, Slack has the
-               chapter and the last reading of the channel does not say so.
-               A second try within two minutes then posted it again, a
-               picture paid for twice. */
-            outdateCatalog()
+            /* When only the reply was lost, Slack has the chapter and the
+               last reading of the channel does not say so. A second try
+               within two minutes then posted it again, a picture paid for
+               twice. */
+            synchronized(postsLock) {
+                val posted = ts
+                if (posted == null) readAt = 0L else knownPosts()?.let { keep(it.with(chapter.hash, posted)) }
+            }
         }
-        /* completeUpload often omits shares — the thread ChatGPT replies
-           in is then unknown. files.info is the second look for that
-           share timestamp. */
-        val ts = shareTs(done) ?: fileInfo(chapter.fileId)?.let { shareTs(it) }
-        return Post(chapter.hash, ts)
     }
 
     /* Looks for {hash}.png until it is there, its thread is gone or the
        time is up, and returns the last look. ChatGPT replies in the
-       .txt thread. The newest files in the channel stand in when Slack
-       never said which thread that is. */
+       .txt thread. The channel is asked for it when Slack never said
+       which thread that is. */
     fun waitForImage(hash: String, threads: Collection<String>, timeoutMs: Long): Existing {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (true) {
-            val found = if (threads.isEmpty()) findNewest(hash) else findInThreads(hash, threads)
+            val found = if (threads.isEmpty()) findBeforeSharing(hash) else findInThreads(hash, threads)
             if (found.png != null || found.threadsGone || System.currentTimeMillis() >= deadline) return found
             Thread.sleep(POLL_MS)
         }
     }
 
-    private fun findNewest(hash: String): Existing {
-        val got = pickImage(hash, oldestFirst(listedFiles(maxPages = 1)))
-        return Existing(got?.bytes, emptyList(), alt = got?.alt.orEmpty())
-    }
-
-    /* A stored thread is enough: the channel is listed only for a chapter
-       with none. Throws when Slack would not let the app read and no png
-       turned up anyway. */
+    /* A stored thread is enough: the channel is read only for a chapter
+       with none. Threads are returned even when there is no png, so a miss
+       does not post a second {hash}.txt. Throws when Slack would not let
+       the app read. */
     fun findExisting(hash: String, threads: Collection<String>): Existing =
-        if (threads.isNotEmpty()) findInThreads(hash, threads) else findInCatalog(hash, catalog())
+        findInThreads(hash, threads.ifEmpty { readPosts().threadsOf(hash) })
 
     /* Whether the channel has this chapter by now: a reading kept from before
        does not show what another phone posted since. */
-    fun findBeforeSharing(hash: String): Existing = findInCatalog(hash, catalog(maxAgeMs = 0L))
+    fun findBeforeSharing(hash: String): Existing = findInThreads(hash, readPosts(maxAgeMs = 0L).threadsOf(hash))
 
     /* Walk these threads only, oldest first, as far as the one holding the png. */
     private fun findInThreads(hash: String, threads: Collection<String>): Existing {
@@ -535,7 +388,11 @@ class SlackPoster(
             } catch (e: ApiException) {
                 log("Slack thread: ${describe(e.code)}")
                 when {
-                    threadGone(e.code) -> gone++
+                    threadGone(e.code) -> {
+                        gone++
+                        /* or it would hide a later post of the same chapter */
+                        synchronized(postsLock) { knownPosts()?.let { keep(it.without(ts)) } }
+                    }
                     e.code == "missing_scope" -> refused = e
                     else -> throw e
                 }
@@ -548,70 +405,70 @@ class SlackPoster(
         )
     }
 
-    /* The png if files.list names it, else the thread of every {hash}.txt
-       in channel history and files.list. History first — files.list missed
-       Chapter 374's first upload of the same hash. Threads are returned
-       even when there is no png, so a miss does not post a second
-       {hash}.txt. */
-    fun findInCatalog(hash: String, catalog: Catalog): Existing {
-        val candidates = catalog.filesFor(hash)
-        val threads = txtThreads(catalog.hist, candidates.map { NamedFile(it.name, it.title, it.threadTs) }, hash)
-        var complete = catalog.complete
-        val pictures = candidates.filter { fileMatchesHash(hash, it.name, it.title) }.map { it.file }
-        for (listed in oldestFirst(pictures)) {
-            val full = withDescription(listed) { complete = false }
-            download(full)?.let {
-                return Existing(it, threads, fileAlt(full), complete = complete)
-            }
-        }
-        val found = findInThreads(hash, threads)
-        if (found.png == null) catalog.readError?.let { throw ApiException(it) }
-        return found.copy(complete = complete && found.complete)
-    }
-
-    private fun catalog(maxAgeMs: Long = CATALOG_TTL_MS): Catalog {
+    /* The chapters posted to the channel, from a reading at most `maxAgeMs`
+       old. Slack is asked only for messages after the newest one known, also
+       after the app was closed. */
+    private fun readPosts(maxAgeMs: Long = READING_TTL_MS): SlackPosts = synchronized(postsLock) {
+        val known = knownPosts()
         val now = System.currentTimeMillis()
-        val (before, last) = synchronized(catalogLock) { posts to cached?.takeIf { it.channelId == channelId } }
-        if (last != null && last.isFresh(now, maxAgeMs)) return last.catalog
-        val known = last?.takeIf { it.canGrow(now) }
-        val fresh = known?.catalog?.let { it.grownBy(loadCatalog(it)) } ?: loadCatalog()
-        synchronized(catalogLock) {
-            /* as old as its first page */
-            if (posts == before) cached = Reading(channelId, fresh, at = now, wholeAt = known?.wholeAt ?: now)
-        }
-        return fresh
+        /* the phone's clock can be set back, so a time still to come is long ago */
+        if (known != null && now - readAt in 0 until maxAgeMs) return known
+        val read = readChannel(known ?: SlackPosts(channelId))
+        keep(read)
+        readAt = now
+        return read
     }
 
-    /* Only what came after `known`, when there is one. The channel's posts
-       come last: they say whether another phone was first. */
-    private fun loadCatalog(known: Catalog? = null): Catalog {
-        var readError: String? = null
-        fun remember(code: String) {
-            if (readError == null && readDenied(code)) {
-                readError = code
-            }
-        }
-        val files = mutableListOf<CatFile>()
-        var complete = true
+    /* Under postsLock. null before this channel was first read. */
+    private fun knownPosts(): SlackPosts? {
+        posts?.takeIf { it.channelId == channelId }?.let { return it }
+        readAt = 0L
+        posts = try {
+            SlackPosts.decode(postsFile.readText())?.takeIf { it.channelId == channelId }
+        } catch (e: IOException) { null }
+        return posts
+    }
+
+    /* Under postsLock. A file that cannot be written only means reading
+       more of the channel the next time the app starts. */
+    private fun keep(next: SlackPosts) {
+        if (next == posts) return
+        posts = next
         try {
-            val listed = listedFiles(maxPages = 20, known?.newestFile?.minus(OVERLAP_S))
-            for (stub in listed) {
-                val file = hydrate(stub) { complete = false }
-                val name = file.optString("name")
-                val title = file.optString("title")
-                val ts = shareTsOf(file).orEmpty()
-                files.add(CatFile(name, title, ts, file))
-            }
-        } catch (e: ApiException) {
-            log("Could not list Slack files: ${describe(e.code)}")
-            remember(e.code)
-            if (e.code != "missing_scope") throw e
+            val part = File(postsFile.path + ".part")
+            part.writeText(next.encode())
+            if (!part.renameTo(postsFile)) throw IOException("could not rename it")
+        } catch (e: IOException) {
+            log("Could not keep the list of Slack posts: ${e.message}")
         }
-        val hist = channelHistory(known?.newestPost?.minus(OVERLAP_S))
-        hist.error?.let { remember(it) }
-        val msgs = hist.msgs.map { historyMsgOf(it) }
-        if (known == null) log("Read the Slack channel — ${msgs.size} messages and ${files.size} files")
-        return Catalog(msgs, files, readError, complete)
+    }
+
+    /* `known` with every top-level message after it, newest first. All of it or
+       an exception: a post left out would be taken for none, and the chapter
+       posted again. */
+    private fun readChannel(known: SlackPosts): SlackPosts {
+        var read = known
+        var count = 0
+        var cursor = ""
+        while (true) {
+            val body = FormBody.Builder()
+                .add("channel", channelId)
+                .add("limit", "200")
+            if (cursor.isNotEmpty()) body.add("cursor", cursor)
+            known.newest?.let { body.add("oldest", (it - OVERLAP_S).toString()) }
+            val json = api("conversations.history", body.build())
+            val messages = mutableListOf<JSONObject>()
+            addObjects(json.optJSONArray("messages"), messages)
+            read = read.with(messages)
+            count += messages.size
+            val next = json.optJSONObject("response_metadata")
+                ?.optString("next_cursor").orEmpty()
+            val pastKept = messages.lastOrNull()?.let { read.isOld(it.optString("ts")) } == true
+            if (next.isEmpty() || next == cursor || pastKept) break
+            cursor = next
+        }
+        if (known.newest == null) log("Read the Slack channel — $count messages")
+        return read
     }
 
     /* `failed` hears of each files.info call that failed on the way
@@ -640,13 +497,13 @@ class SlackPoster(
 
     /* Fill name / url_private when the list or reply only had an id.
        Title alone is not enough to skip — Slack often invents a caption
-       while leaving name blank. Does not fetch alt_txt: files.list
-       already has name+url, and catalog hydrate runs on every file. */
+       while leaving name blank. Does not fetch alt_txt: this runs on
+       every file of the thread. */
     private fun hydrate(file: JSONObject, failed: () -> Unit): JSONObject =
         if (file.optString("name").isNotEmpty() && fileUrl(file).isNotEmpty()) file
         else lookedUp(file, failed)
 
-    /* files.list omits Image description (alt_txt). After we have
+    /* Slack can omit Image description (alt_txt). After we have
        matched {hash}.png, ask files.info for that one file. */
     private fun withDescription(file: JSONObject, failed: () -> Unit): JSONObject =
         if (needsFileInfo(file)) lookedUp(file, failed) else file
@@ -676,60 +533,6 @@ class SlackPoster(
         return mutableListOf<JSONObject>().also { out -> messages.forEach { collectMessageFiles(it, out) } }
     }
 
-    /* The channel's files, newest first, 100 to a page. A look after the
-       wait has to see older {hash}.txt posts, not only the last page.
-       Do not filter types=images — Slack then misses some thread uploads.
-       Each file carries its shares when Slack has them: asking files.info
-       for every one is what rate-limited a 344-file channel. */
-    private fun listedFiles(maxPages: Int, since: Long? = null): List<JSONObject> {
-        val out = mutableListOf<JSONObject>()
-        var page = 1
-        do {
-            val json = api(
-                "files.list",
-                FormBody.Builder()
-                    .add("channel", channelId)
-                    .add("count", "100")
-                    .add("page", page.toString())
-                    .apply { if (since != null) add("ts_from", since.toString()) }
-                    .build(),
-            )
-            addObjects(json.optJSONArray("files"), out)
-            val pages = json.optJSONObject("paging")?.optInt("pages", 1) ?: 1
-        } while (page++ < minOf(pages, maxPages))
-        return out
-    }
-
-    /* Top-level channel messages, every one asked for: a post left out would
-       be taken for none, and the chapter posted again. The png lives in the
-       txt thread, so history is only used to find {hash}.txt and its ts. */
-    private data class ChannelHist(val msgs: List<JSONObject>, val error: String? = null)
-
-    private fun channelHistory(since: Long?): ChannelHist {
-        val out = mutableListOf<JSONObject>()
-        try {
-            var cursor = ""
-            while (true) {
-                val body = FormBody.Builder()
-                    .add("channel", channelId)
-                    .add("limit", "200")
-                if (cursor.isNotEmpty()) body.add("cursor", cursor)
-                if (since != null) body.add("oldest", since.toString())
-                val json = api("conversations.history", body.build())
-                addObjects(json.optJSONArray("messages"), out)
-                val next = json.optJSONObject("response_metadata")
-                    ?.optString("next_cursor").orEmpty()
-                if (next.isEmpty() || next == cursor) break
-                cursor = next
-            }
-        } catch (e: ApiException) {
-            log("Could not read Slack history after ${out.size} messages: ${describe(e.code)}")
-            if (!readDenied(e.code) && e.code != "method_not_supported_for_channel_type") throw e
-            return ChannelHist(out, e.code)
-        }
-        return ChannelHist(out)
-    }
-
     private fun download(file: JSONObject): ByteArray? {
         val url = fileUrl(file)
         if (url.isEmpty()) {
@@ -739,7 +542,7 @@ class SlackPoster(
         client.newCall(authorized(url).build()).execute().use { r ->
             if (!r.isSuccessful) {
                 log("download ${file.optString("name")} http ${r.code}")
-                /* deleted since the channel was read */
+                /* deleted since its thread was read */
                 if (r.code == 404 || r.code == 410) return null
                 throw IOException("Could not download the Slack image (${r.code}).")
             }
