@@ -316,7 +316,8 @@ object ChapterImages {
             found.png != null || onDisk -> Look.SAVED
             found.threadsGone -> Look.GONE
             posted == null -> Look.NOT_POSTED
-            overdue(posted, now) -> Look.OVERDUE
+            /* Slack did not tell all: its picture may be there unseen */
+            overdue(posted, now) && found.complete -> Look.OVERDUE
             else -> Look.WAITING
         }
     }
@@ -795,9 +796,9 @@ object ChapterImages {
                     markAutoTried(app, autoTriedKey(slug, ch))
                     true
                 }
-                /* a post on record here is an overdue one */
+                /* never posted, or its post is overdue */
                 ImageAction.GENERATE ->
-                    app.appPrefs.getBoolean(autoTriedKey(slug, ch, Ask(novel, ch).postedAt), false)
+                    app.appPrefs.getBoolean(autoTriedKey(slug, ch, postedAt(app, novel.folder, slug, ch)), false)
             }
         } ?: return false
         /* Listing can name a chapter whose file is not here yet.
@@ -808,7 +809,7 @@ object ChapterImages {
             return false
         }
         markAutoLast(app)
-        val tried = autoTriedKey(slug, chapter, ask.postedAt)
+        val tried = autoTriedKey(slug, chapter, postedAt(app, novel.folder, slug, chapter))
         val failure = askSlack(ask, wait = false).exceptionOrNull()
         if (!slackOutOfReach(failure)) markAutoTried(app, tried)
         return true
@@ -878,7 +879,6 @@ object ChapterImages {
         val where = describe(dirName, chapter)
         val image get() = linkedImage(ctx, folder, slug, chapter)
         val reqs get() = store.imageReqs(folder, slug, chapter)
-        val postedAt get() = postedAt(ctx, folder, slug, chapter)
 
         fun threads(reqs: List<ChapterImageReq>) =
             storedThreads(store.chapterSlack(folder, slug, chapter), reqs.map { it.threadTs })
@@ -953,7 +953,7 @@ object ChapterImages {
         fun answer(look: Look): Result<Boolean> = when (look) {
             Look.SAVED -> Result.success(true)
             Look.GONE -> fail("Slack no longer has this chapter posted")
-            Look.OVERDUE -> fail("Slack made no picture for it in 30 days")
+            Look.OVERDUE -> fail("no picture came within a month")
             Look.NOT_POSTED, Look.WAITING -> fail("Slack has no picture yet")
         }
     }
@@ -998,8 +998,8 @@ object ChapterImages {
                     report("${ask.where} — Slack is already making this picture")
                     return@withLock hash
                 }
-                /* What is on record here does not tell of a post from another
-                   phone, nor does a reading of the channel from before it. */
+                /* Another phone may have posted it: that is not on record here,
+                   and only a new reading of the channel shows it. */
                 val posting = Scenes.contentHash(text)
                 val inChannel = ask.settle(posting, slack.findBeforePosting(posting))
                 if (inChannel == Look.SAVED) return ask.answer(inChannel)

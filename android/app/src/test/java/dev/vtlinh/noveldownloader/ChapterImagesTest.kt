@@ -38,8 +38,9 @@ class ChapterImagesTest {
         onDisk: Boolean = false,
         askedAt: Long? = 1_000_000L,
         after: Long = 60_000L,
+        complete: Boolean = true,
     ) = ChapterImages.lookOf(
-        SlackPoster.Existing(png, threads, threadsGone = gone), onDisk, askedAt, 1_000_000L + after,
+        SlackPoster.Existing(png, threads, threadsGone = gone, complete = complete), onDisk, askedAt, 1_000_000L + after,
     )
 
     /* One miss used to end the wait: a picture Slack finished later was
@@ -65,6 +66,8 @@ class ChapterImagesTest {
             ChapterImages.Look.OVERDUE,
             look(threads = listOf("1000.1"), askedAt = null, after = ChapterImages.ASK_AGAIN_MS),
         )
+        /* the thread was only half read */
+        assertEquals(ChapterImages.Look.WAITING, look(after = ChapterImages.ASK_AGAIN_MS, complete = false))
         /* posted again since, by another phone */
         assertEquals(
             ChapterImages.Look.WAITING,
