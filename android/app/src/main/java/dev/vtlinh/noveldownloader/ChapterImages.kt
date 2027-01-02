@@ -1008,7 +1008,7 @@ object ChapterImages {
                 /* Another phone may have posted it: that is not on record here,
                    and only a new reading of the channel shows it. The last
                    thing before sharing it, or both phones pay for a picture. */
-                val inChannel = ask.settle(chapter.hash, slack.findBeforeSharing(chapter.hash))
+                val inChannel = ask.settle(chapter.hash, slack.findNow(chapter.hash))
                 if (inChannel == Look.SAVED) return ask.answer(inChannel)
                 if (inChannel.mayPost) {
                     report("${ask.where} — asking Slack to make a picture")

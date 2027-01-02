@@ -778,7 +778,7 @@ class ChapterImagesTest {
     }
 
     @Test
-    fun `picture logs report Slack catalog results in words`() {
+    fun `picture logs report Slack results in words`() {
         assertEquals(
             "Checking Slack for pictures already made for Library of Heaven's Path — 24 chapters",
             ChapterImages.slackLookLine("Library of Heaven's Path", 24),

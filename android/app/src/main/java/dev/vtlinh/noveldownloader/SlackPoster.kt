@@ -356,12 +356,12 @@ class SlackPoster(
        time is up, and returns the last look. ChatGPT replies in the
        .txt thread. The channel is asked for it when Slack never said
        which thread that is. An older post of the chapter may be all it
-       shows at first, so that one being gone ends nothing. */
+       shows at first, so there a gone thread does not end the wait. */
     fun waitForImage(hash: String, threads: Collection<String>, timeoutMs: Long): Existing {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (true) {
             val found = if (threads.isNotEmpty()) findInThreads(hash, threads)
-            else findInThreads(hash, readPosts(maxAgeMs = 0L).threadsOf(hash)).copy(threadsGone = false)
+            else findNow(hash).copy(threadsGone = false)
             if (found.png != null || found.threadsGone || System.currentTimeMillis() >= deadline) return found
             Thread.sleep(POLL_MS)
         }
@@ -374,9 +374,9 @@ class SlackPoster(
     fun findExisting(hash: String, threads: Collection<String>): Existing =
         findInThreads(hash, threads.ifEmpty { readPosts().threadsOf(hash) })
 
-    /* Whether the channel has this chapter by now: a reading kept from before
+    /* What the channel has of this chapter by now: a reading kept from before
        does not show what another phone posted since. */
-    fun findBeforeSharing(hash: String): Existing = findInThreads(hash, readPosts(maxAgeMs = 0L).threadsOf(hash))
+    fun findNow(hash: String): Existing = findInThreads(hash, readPosts(maxAgeMs = 0L).threadsOf(hash))
 
     /* Walk these threads only, oldest first, as far as the one holding the png. */
     private fun findInThreads(hash: String, threads: Collection<String>): Existing {
