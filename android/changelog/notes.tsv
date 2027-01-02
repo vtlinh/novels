@@ -3,7 +3,8 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
-	The app remembers which chapters are already on Slack, also after it is closed, so checking for pictures uses much less data
+	A page of a book without chapters is called "Page 12" above the text and under its picture, not by the first sentence on it
+1.53.51	The app remembers which chapters are already on Slack, also after it is closed, so checking for pictures uses much less data
 1.53.50	If your other phone has just asked for a chapter's picture, this one waits for it instead of asking too. Checking for pictures also uses less data
 1.53.49	Fewer wasted pictures: a chapter still waiting for its picture is not asked for again for a month, and chapters you have already listened past are skipped
 1.53.48	When two pictures were made for the same chapter, the app always uses the first one, with its own description

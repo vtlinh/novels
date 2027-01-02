@@ -5,6 +5,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -282,6 +283,17 @@ class ImportedBookTest {
     }
 
     @Test
+    fun `only a name the app gave a chapter stands in for its first line`() {
+        assertEquals("Page 110", ImportedBook.givenName("Chapter 110 - Page 110.txt"))
+        for (name in listOf("Opening", ImportedBook.pageName(110))) {
+            assertEquals(name, ImportedBook.givenName(ImportedBook.chapterFileName(0, name)))
+        }
+        assertNull(ImportedBook.givenName("Chapter 110.txt"))
+        assertNull(ImportedBook.givenName("Chapter 3 - Prologue.txt"))
+        assertNull(ImportedBook.givenName("Chapter 3 - Page 12 of the diary.txt"))
+    }
+
+    @Test
     fun `a pdf page keeps every picture on that page`() {
         val a = jpeg(48)
         val b = jpeg(64)
@@ -289,6 +301,9 @@ class ImportedBookTest {
         val book = ImportedBook.read("notes.pdf", pdfPage(text, listOf(a, b)))
         assertEquals(1, book.chapters.size)
         assertTrue(book.byPage)
+        val file = ImportedBook.chapterFileName(0, book.chapters[0].title)
+        assertEquals("Chapter 1 - Page 1.txt", file)
+        assertEquals("Page 1", ImportedBook.givenName(file))
         assertEquals(listOf(a.size, b.size), book.chapters[0].images.map { it.bytes.size })
     }
 

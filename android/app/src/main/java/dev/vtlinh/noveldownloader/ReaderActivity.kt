@@ -141,6 +141,7 @@ class ReaderActivity : AppCompatActivity() {
         var idx: Int,
         val body: android.text.SpannableStringBuilder,
         val heading: String,
+        private val givenName: String?,
         val hasImage: Boolean = false,
     ) {
         /* The language this chapter is written in, by Voices.detect over the
@@ -173,18 +174,19 @@ class ReaderActivity : AppCompatActivity() {
 
         /* the heading for the title bar and the notification */
         val title: String by lazy {
-            LeftOut.closeGaps(spoken.subSequence(0, ReaderText.paraEndOf(spoken, 0)).toString())
+            givenName ?: LeftOut.closeGaps(spoken.subSequence(0, ReaderText.paraEndOf(spoken, 0)).toString())
                 .ifEmpty { heading }
         }
     }
     private val loadedChapters = ArrayList<LoadedChapter>()
 
-    private fun loadedOf(idx: Int, body: CharSequence) =
+    private fun loadedOf(idx: Int, name: String, body: CharSequence) =
         LoadedChapter(
             idx,
             if (body is android.text.SpannableStringBuilder) body
             else android.text.SpannableStringBuilder(body),
             headingOf(body),
+            ImportedBook.givenName(name),
             ChapterImages.hasEmbeddedPicture(body),
         )
 
@@ -2598,7 +2600,7 @@ class ReaderActivity : AppCompatActivity() {
             DownloadService.appendLog("could not read $name — skipped in the reader")
             return null
         }
-        return loadedOf(i, body)
+        return loadedOf(i, name, body)
     }
 
     private fun textOffsetAt(tv: TextView, e: android.view.MotionEvent): Int? {

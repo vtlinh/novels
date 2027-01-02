@@ -634,6 +634,7 @@ class ChapterImagesTest {
         assertEquals("21", ChapterImages.galleryChapterLine(21, "  "))
         assertEquals("21: Chapter 21", ChapterImages.galleryChapterLine(21, "", "Chapter 21"))
         assertEquals("21", ChapterImages.galleryChapterLine(21, "", "21"))
+        assertEquals("Page 21", ChapterImages.galleryChapterLine(21, "Page 21"))
         assertEquals("The oath", ChapterImages.galleryChapterLine(Int.MAX_VALUE, "The oath", "notes"))
         assertEquals("notes", ChapterImages.galleryChapterLine(Int.MAX_VALUE, "", "notes"))
         assertEquals(

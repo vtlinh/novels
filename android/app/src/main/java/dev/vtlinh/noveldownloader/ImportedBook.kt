@@ -142,6 +142,15 @@ object ImportedBook {
         return "Chapter $n - $suffix.txt"
     }
 
+    /* What a page of a book without chapters is called. */
+    fun pageName(number: Int) = "Page $number"
+
+    /* The name this app gave a piece whose text names none ("Page 12"), or
+       null. The first line of such a piece is an ordinary sentence, not a
+       heading. Read from the chapter's file name, so it holds for books
+       added long ago too. */
+    fun givenName(chapter: String): String? = GIVEN_NAME.find(chapter)?.groupValues?.get(1)
+
     /* A book downloaded whole from a site: the site's title, author and
        blurb are the ones its page shows, so they win wherever it has them,
        and the file's own fill the gaps. The chapters are always the file's. */
@@ -485,7 +494,7 @@ object ImportedBook {
     private fun firstHeading(body: Element) = body.selectFirst("h1, h2, h3")?.text()?.trim().orEmpty()
 
     private fun pagesApart(pages: List<Passage>) = Split(
-        pages.mapIndexed { i, p -> chapter(headingOf(p.text) ?: "Page ${i + 1}", p) },
+        pages.mapIndexed { i, p -> chapter(headingOf(p.text) ?: pageName(i + 1), p) },
         true,
     )
 
@@ -600,7 +609,7 @@ object ImportedBook {
         if (heads.count { it != null } < 2) return pagesApart(pages)
         val chapters = ArrayList<Pair<String, MutableList<Passage>>>()
         for ((page, head) in pages.zip(heads)) {
-            if (head != null || chapters.isEmpty()) chapters.add((head ?: "Opening") to ArrayList())
+            if (head != null || chapters.isEmpty()) chapters.add((head ?: OPENING) to ArrayList())
             chapters.last().second.add(page)
         }
         return Split(chapters.map { (title, parts) -> chapter(title, joined(parts, "\n\n")) }, false)
@@ -836,6 +845,9 @@ object ImportedBook {
             "(\\s*[:.\\-—–]\\s+\\S.{0,60})?$",
     )
     private val CJK_CHAPTER = Regex("^第\\s*[0-9０-９]+\\s*[章回].{0,40}$")
+
+    private const val OPENING = "Opening"
+    private val GIVEN_NAME = Regex("^Chapter \\d+ - (Page \\d+|$OPENING)\\.txt$")
 
     private val HSPACE_RUN = Regex("[\\u0000\\t\\u000B\\f\\r \\u00A0]+")
     private val SPACED_NEWLINE = Regex(" *\\n *")
