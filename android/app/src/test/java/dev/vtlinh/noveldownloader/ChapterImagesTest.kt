@@ -66,13 +66,18 @@ class ChapterImagesTest {
             ChapterImages.Look.OVERDUE,
             look(threads = listOf("1000.1"), askedAt = null, after = ChapterImages.ASK_AGAIN_MS),
         )
-        /* the thread was only half read */
-        assertEquals(ChapterImages.Look.WAITING, look(after = ChapterImages.ASK_AGAIN_MS, complete = false))
         /* posted again since, by another phone */
         assertEquals(
             ChapterImages.Look.WAITING,
             look(threads = listOf("1000.1", "1002.1"), after = ChapterImages.ASK_AGAIN_MS),
         )
+    }
+
+    @Test
+    fun `a post whose thread was only half read waits a week longer`() {
+        val end = ChapterImages.ASK_AGAIN_MS + ChapterImages.HALF_READ_MS
+        assertEquals(ChapterImages.Look.WAITING, look(after = end - 1, complete = false))
+        assertEquals(ChapterImages.Look.OVERDUE, look(after = end, complete = false))
     }
 
     @Test

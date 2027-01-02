@@ -51,6 +51,10 @@ object ChapterImages {
        30 days old. The day on top keeps the app from asking again while
        that task may still be at work on the post. */
     const val ASK_AGAIN_MS = 31L * 24L * 60L * 60L * 1000L
+    /* How much longer a post waits when Slack did not tell all about its
+       files: the picture may be one of them. Not for ever, as Slack may
+       never tell. */
+    const val HALF_READ_MS = 7L * 24L * 60L * 60L * 1000L
     const val AUTO_EVERY_DEFAULT = 20
     const val AUTO_FROM_DEFAULT = 0
     const val AUTO_MIN_STARS_DEFAULT = 7
@@ -316,8 +320,7 @@ object ChapterImages {
             found.png != null || onDisk -> Look.SAVED
             found.threadsGone -> Look.GONE
             posted == null -> Look.NOT_POSTED
-            /* Slack did not tell all: its picture may be there unseen */
-            overdue(posted, now) && found.complete -> Look.OVERDUE
+            overdue(posted, if (found.complete) now else now - HALF_READ_MS) -> Look.OVERDUE
             else -> Look.WAITING
         }
     }
