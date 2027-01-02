@@ -18,15 +18,20 @@ data class SlackPosts(
     /* With these channel messages added, and posts too old to keep dropped. */
     fun with(messages: List<JSONObject>): SlackPosts {
         val latest = (messages.mapNotNull { secondsOf(it.optString("ts")) } + listOfNotNull(newest)).maxOrNull()
-        val all = messages.fold(threads) { found, message ->
-            hashesIn(message).fold(found) { kept, hash -> kept.adding(hash, threadOf(message)) }
+        val all = HashMap(threads)
+        for (message in messages) {
+            val ts = threadOf(message)
+            if (ts.isEmpty()) continue
+            for (hash in hashesIn(message)) all[hash] = all[hash].orEmpty() + ts
         }
         return SlackPosts(channelId, latest, all).withoutOld()
     }
 
-    fun with(hash: String, threadTs: String) = copy(threads = threads.adding(hash.lowercase(), threadTs))
+    fun with(hash: String, threadTs: String) =
+        copy(threads = threads + (hash.lowercase() to threadsOf(hash) + threadTs))
 
-    fun without(threadTs: String) = keeping { it != threadTs }
+    /* From when to ask for messages, to add to these. null for all of them. */
+    val readFrom: Long? get() = newest?.minus(OVERLAP_S)
 
     /* Posted so long before the newest message that it is not kept. */
     fun isOld(ts: String): Boolean {
@@ -34,10 +39,8 @@ data class SlackPosts(
         return newest != null && newest - at > KEEP_S
     }
 
-    private fun withoutOld() = keeping { !isOld(it) }
-
-    private fun keeping(wanted: (String) -> Boolean) =
-        copy(threads = threads.mapValues { (_, all) -> all.filterTo(linkedSetOf(), wanted) }.filterValues { it.isNotEmpty() })
+    private fun withoutOld() =
+        copy(threads = threads.mapValues { (_, all) -> all.filterNotTo(linkedSetOf(), ::isOld) }.filterValues { it.isNotEmpty() })
 
     fun encode(): String = buildString {
         append(channelId).append('\n').append(newest ?: "").append('\n')
@@ -51,6 +54,11 @@ data class SlackPosts(
            (ChapterImages.ASK_AGAIN_MS). With a picture every half hour, the
            most posts there usually are, half a year is under 1 MB. */
         const val KEEP_S = 180L * 24L * 60L * 60L
+
+        /* How far back from the newest message to read again, for a post Slack
+           was slow to show. Nothing ever reads further back, so a post missed
+           here would be paid for twice. An hour holds only a few posts. */
+        const val OVERLAP_S = 60L * 60L
 
         /* A chapter is posted as {sha256}.txt. Its picture is {sha256}.png,
            a reply to that post unless someone put it in the channel itself. */
@@ -80,8 +88,5 @@ data class SlackPosts(
             return files.flatMap { listOf(it.optString("name"), it.optString("title")) }
                 .mapNotNullTo(linkedSetOf()) { CHAPTER_FILE.matchEntire(it.lowercase())?.groupValues?.get(1) }
         }
-
-        private fun Map<String, Set<String>>.adding(hash: String, threadTs: String): Map<String, Set<String>> =
-            if (threadTs.isEmpty()) this else this + (hash to this[hash].orEmpty() + threadTs)
     }
 }

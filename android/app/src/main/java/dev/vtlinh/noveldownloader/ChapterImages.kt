@@ -265,12 +265,12 @@ object ChapterImages {
         return if (min == 1L) "about 1 minute" else "about $min minutes"
     }
 
-    fun catalogLookLine(novel: String, count: Int): String {
+    fun slackLookLine(novel: String, count: Int): String {
         val book = novel.trim().ifEmpty { "this novel" }
         return "Checking Slack for pictures already made for $book — ${countLabel(count)}"
     }
 
-    fun catalogResultLine(novel: String, saved: Int, missing: Int): String {
+    fun slackResultLine(novel: String, saved: Int, missing: Int): String {
         val book = novel.trim().ifEmpty { "This novel" }
         return when {
             saved <= 0 && missing <= 0 -> "$book: nothing to check on Slack"
@@ -308,7 +308,7 @@ object ChapterImages {
     /* `onDisk` is a chapter that has its picture already, so at most its
        description is missing. `askedAt` is when the picture was last asked
        for, null when there is no record of it. "No png" is not "nothing
-       posted" — Chapter 374 posted the same hash twice after files.list
+       posted" — Chapter 374 was posted twice after a look at Slack's file list
        missed the first upload. */
     fun lookOf(
         found: SlackPoster.Existing,
@@ -562,7 +562,7 @@ object ChapterImages {
             image == null || captionLookDue(chapter, image, linkedAlt(ctx, novel.folder, slug, chapter), looked)
         }
         if (due.isEmpty()) return
-        report(catalogLookLine(novel.dirName, due.size))
+        report(slackLookLine(novel.dirName, due.size))
         var saved = 0
         var missing = 0
         for (chapter in due) {
@@ -591,7 +591,7 @@ object ChapterImages {
                 markCaptionLooked(ctx, slug, chapter, image, savesBefore)
             }
         }
-        report(catalogResultLine(novel.dirName, saved, missing))
+        report(slackResultLine(novel.dirName, saved, missing))
     }
 
     private fun captionLookedKey(slug: String) = CAPTION_LOOKED_PREFIX + slug

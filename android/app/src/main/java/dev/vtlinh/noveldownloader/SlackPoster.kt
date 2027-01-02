@@ -1,5 +1,6 @@
 package dev.vtlinh.noveldownloader
 
+import android.util.AtomicFile
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -274,9 +275,8 @@ class SlackPoster(
         /* Chapters looked up in a burst share one reading of the channel. */
         private const val READING_TTL_MS = 2L * 60_000L
 
-        /* How far back from the newest message known to read again, for a post
-           Slack was slow to show. */
-        private const val OVERLAP_S = 60L
+        /* The phone's clock can be set back, so a time still to come is long ago. */
+        fun isFresh(readAt: Long, now: Long, maxAgeMs: Long) = now - readAt in 0 until maxAgeMs
 
         /* Held while the channel is read, so two callers never read it at
            once. Guards everything below, and the file. */
@@ -355,11 +355,13 @@ class SlackPoster(
     /* Looks for {hash}.png until it is there, its thread is gone or the
        time is up, and returns the last look. ChatGPT replies in the
        .txt thread. The channel is asked for it when Slack never said
-       which thread that is. */
+       which thread that is. An older post of the chapter may be all it
+       shows at first, so that one being gone ends nothing. */
     fun waitForImage(hash: String, threads: Collection<String>, timeoutMs: Long): Existing {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (true) {
-            val found = if (threads.isEmpty()) findBeforeSharing(hash) else findInThreads(hash, threads)
+            val found = if (threads.isNotEmpty()) findInThreads(hash, threads)
+            else findInThreads(hash, readPosts(maxAgeMs = 0L).threadsOf(hash)).copy(threadsGone = false)
             if (found.png != null || found.threadsGone || System.currentTimeMillis() >= deadline) return found
             Thread.sleep(POLL_MS)
         }
@@ -380,7 +382,7 @@ class SlackPoster(
     private fun findInThreads(hash: String, threads: Collection<String>): Existing {
         var refused: ApiException? = null
         var complete = true
-        var gone = 0
+        val gone = mutableSetOf<String>()
         for (ts in threads.sorted()) {
             try {
                 val got = pickImage(hash, replies(ts)) { complete = false } ?: continue
@@ -388,11 +390,7 @@ class SlackPoster(
             } catch (e: ApiException) {
                 log("Slack thread: ${describe(e.code)}")
                 when {
-                    threadGone(e.code) -> {
-                        gone++
-                        /* or it would hide a later post of the same chapter */
-                        synchronized(postsLock) { knownPosts()?.let { keep(it.without(ts)) } }
-                    }
+                    threadGone(e.code) -> gone += ts
                     e.code == "missing_scope" -> refused = e
                     else -> throw e
                 }
@@ -400,8 +398,8 @@ class SlackPoster(
         }
         refused?.let { throw it }
         return Existing(
-            null, threads.toList(),
-            threadsGone = threads.isNotEmpty() && gone == threads.size, complete = complete,
+            null, threads - gone,
+            threadsGone = threads.isNotEmpty() && gone.containsAll(threads), complete = complete,
         )
     }
 
@@ -411,8 +409,7 @@ class SlackPoster(
     private fun readPosts(maxAgeMs: Long = READING_TTL_MS): SlackPosts = synchronized(postsLock) {
         val known = knownPosts()
         val now = System.currentTimeMillis()
-        /* the phone's clock can be set back, so a time still to come is long ago */
-        if (known != null && now - readAt in 0 until maxAgeMs) return known
+        if (known != null && isFresh(readAt, now, maxAgeMs)) return known
         val read = readChannel(known ?: SlackPosts(channelId))
         keep(read)
         readAt = now
@@ -424,7 +421,7 @@ class SlackPoster(
         posts?.takeIf { it.channelId == channelId }?.let { return it }
         readAt = 0L
         posts = try {
-            SlackPosts.decode(postsFile.readText())?.takeIf { it.channelId == channelId }
+            SlackPosts.decode(AtomicFile(postsFile).readFully().toString(Charsets.UTF_8))?.takeIf { it.channelId == channelId }
         } catch (e: IOException) { null }
         return posts
     }
@@ -435,9 +432,16 @@ class SlackPoster(
         if (next == posts) return
         posts = next
         try {
-            val part = File(postsFile.path + ".part")
-            part.writeText(next.encode())
-            if (!part.renameTo(postsFile)) throw IOException("could not rename it")
+            AtomicFile(postsFile).run {
+                val out = startWrite()
+                try {
+                    out.write(next.encode().toByteArray())
+                    finishWrite(out)
+                } catch (e: IOException) {
+                    failWrite(out)
+                    throw e
+                }
+            }
         } catch (e: IOException) {
             log("Could not keep the list of Slack posts: ${e.message}")
         }
@@ -455,7 +459,7 @@ class SlackPoster(
                 .add("channel", channelId)
                 .add("limit", "200")
             if (cursor.isNotEmpty()) body.add("cursor", cursor)
-            known.newest?.let { body.add("oldest", (it - OVERLAP_S).toString()) }
+            known.readFrom?.let { body.add("oldest", it.toString()) }
             val json = api("conversations.history", body.build())
             val messages = mutableListOf<JSONObject>()
             addObjects(json.optJSONArray("messages"), messages)

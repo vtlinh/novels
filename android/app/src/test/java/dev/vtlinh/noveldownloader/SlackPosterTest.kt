@@ -117,10 +117,10 @@ class SlackPosterTest {
         assertFalse(SlackPoster.needsFileInfo("F0S43PZDF", "", hasAltField = true))
     }
 
-    /* files.list example omits alt_txt entirely, even when the Slack
-       UI shows Image description. Catalog hydrate used to stop here. */
+    /* Slack can leave alt_txt out of a file entirely, even when its
+       UI shows an Image description. */
     @Test
-    fun `files list without alt_txt needs files info`() {
+    fun `a file without alt_txt needs files info`() {
         val hash = "d5061ff1cf483c6cab285c9489dd3d8253ef05d6cd6733b4f49918560905f67b"
         assertEquals("", SlackPoster.fileAlt("", "$hash.png", "$hash.png"))
         assertTrue(SlackPoster.needsFileInfo("F0C11BMN49G", "", hasAltField = false))

@@ -55,7 +55,21 @@ class SlackPostsTest {
         val posts = empty.with(listOf(message("2.1", "$two.txt"))).with(one, "9.1")
         assertEquals(setOf("9.1"), posts.threadsOf(one))
         assertEquals(2L, posts.newest)
-        assertEquals(emptySet<String>(), posts.without("9.1").threadsOf(one))
+    }
+
+    @Test
+    fun `the first reading asks for everything, and a later one from an hour before the newest`() {
+        assertNull(empty.readFrom)
+        assertEquals(10_000L - 3600L, empty.with(listOf(message("10000.9"), message("9000.1"))).readFrom)
+    }
+
+    @Test
+    fun `a reading is used again only while it is new, also when the clock was set back`() {
+        assertTrue(SlackPoster.isFresh(readAt = 1000, now = 1009, maxAgeMs = 10))
+        assertFalse(SlackPoster.isFresh(readAt = 1000, now = 1010, maxAgeMs = 10))
+        assertFalse(SlackPoster.isFresh(readAt = 1000, now = 900, maxAgeMs = 10))
+        /* the look right before sharing */
+        assertFalse(SlackPoster.isFresh(readAt = 1000, now = 1000, maxAgeMs = 0))
     }
 
     @Test
