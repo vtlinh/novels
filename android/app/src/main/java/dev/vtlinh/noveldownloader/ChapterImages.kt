@@ -297,7 +297,7 @@ object ChapterImages {
     fun lastPosted(askedAt: Long?, threads: Collection<String>): Long? =
         (threads.mapNotNull(::threadTime) + listOfNotNull(askedAt)).maxOrNull()
 
-    private fun threadTime(ts: String): Long? = ts.substringBefore('.').toLongOrNull()?.times(1000L)
+    private fun threadTime(ts: String): Long? = SlackPoster.secondsOf(ts)?.times(1000L)
 
     /* What one look in Slack means for a chapter. */
     enum class Look(val mayPost: Boolean = false) {
@@ -1001,16 +1001,18 @@ object ChapterImages {
                     report("${ask.where} — Slack is already making this picture")
                     return@withLock hash
                 }
-                report("${ask.where} — asking Slack to make a picture")
                 val chapter = slack.upload(text)
                 /* Another phone may have posted it: that is not on record here,
                    and only a new reading of the channel shows it. The last
-                   thing before the post, or both phones pay for a picture. */
+                   thing before sharing it, or both phones pay for a picture. */
                 val inChannel = ask.settle(chapter.hash, slack.findBeforeSharing(chapter.hash))
                 if (inChannel == Look.SAVED) return ask.answer(inChannel)
                 if (inChannel.mayPost) {
+                    report("${ask.where} — asking Slack to make a picture")
                     ask.posted(slack.share(chapter))
                     report("${ask.where} — asked Slack to make a picture")
+                } else {
+                    report("${ask.where} — Slack is already making this picture")
                 }
                 chapter.hash
             }

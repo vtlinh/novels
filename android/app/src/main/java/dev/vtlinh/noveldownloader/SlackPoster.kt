@@ -340,27 +340,39 @@ class SlackPoster(
         private const val CATALOG_TTL_MS = 2L * 60_000L
 
         /* A reading out of date is added to: only what came since is asked
-           for, as the whole channel is a lot of data to read every half hour.
+           for, as the whole channel is a lot of data to read before every picture.
            It is read whole again at times, for what was deleted since. */
         private const val WHOLE_MS = 12L * 60L * 60_000L
 
         /* How far back from the newest thing known to read again, for what
-           Slack was slow to show. */
-        private const val OVERLAP_S = 5L * 60L
+           Slack was slow to show, or a phone to share after uploading it. */
+        private const val OVERLAP_S = 60L * 60L
+
+        /* A message's name on Slack is the time it was posted. */
+        fun secondsOf(ts: String): Long? = ts.substringBefore('.').toLongOrNull()
+
         private val catalogLock = Any()
-        private var cachedChannel: String? = null
-        private var cachedAt = 0L
-        private var wholeAt = 0L
-        private var cached: Catalog? = null
+        private var cached: Reading? = null
 
         /* Counts the posts. A reading begun before one and finished after
            it does not know that post, so it is not kept for others. */
         private var posts = 0
 
         private fun outdateCatalog() = synchronized(catalogLock) {
-            cachedAt = 0L
+            cached = cached?.copy(at = 0L)
             posts++
         }
+    }
+
+    /* A reading of a channel, added to at `at` and read whole at `wholeAt`.
+       The phone's clock can be set back, so a time still to come counts as
+       long ago. */
+    data class Reading(val channelId: String, val catalog: Catalog, val at: Long, val wholeAt: Long) {
+        fun isFresh(now: Long, maxAgeMs: Long) = now - at in 0 until maxAgeMs
+
+        /* Whether it is enough to ask for what came since. */
+        fun canGrow(now: Long) =
+            catalog.complete && catalog.readError == null && now - wholeAt in 0 until WHOLE_MS
     }
 
     class Catalog(
@@ -391,11 +403,11 @@ class SlackPoster(
 
         /* In seconds by Slack's clock, as the phone's own can be wrong. null
            when there is none. */
-        val newestPost: Long? get() = hist.mapNotNull { it.ts.substringBefore('.').toLongOrNull() }.maxOrNull()
+        val newestPost: Long? get() = hist.mapNotNull { secondsOf(it.ts) }.maxOrNull()
         val newestFile: Long? get() = files.maxOfOrNull { it.file.optLong("created") }?.takeIf { it > 0L }
 
-        /* This reading, with one of only what came later. */
-        fun with(later: Catalog) = Catalog(
+        /* A complete reading, with one of only what came later. */
+        fun grownBy(later: Catalog) = Catalog(
             (later.hist + hist).distinctBy { it.ts },
             (later.files + files).distinctBy { f -> f.file.optString("id").ifEmpty { f } },
             later.readError,
@@ -559,23 +571,13 @@ class SlackPoster(
 
     private fun catalog(maxAgeMs: Long = CATALOG_TTL_MS): Catalog {
         val now = System.currentTimeMillis()
-        val before: Int
-        val known: Catalog?
+        val (before, last) = synchronized(catalogLock) { posts to cached?.takeIf { it.channelId == channelId } }
+        if (last != null && last.isFresh(now, maxAgeMs)) return last.catalog
+        val known = last?.takeIf { it.canGrow(now) }
+        val fresh = known?.catalog?.let { it.grownBy(loadCatalog(it)) } ?: loadCatalog()
         synchronized(catalogLock) {
-            val hit = cached?.takeIf { cachedChannel == channelId }
-            if (hit != null && now - cachedAt < maxAgeMs) return hit
-            before = posts
-            known = hit?.takeIf { it.complete && it.readError == null && now - wholeAt < WHOLE_MS }
-        }
-        val fresh = known?.with(loadCatalog(known)) ?: loadCatalog()
-        synchronized(catalogLock) {
-            if (posts == before) {
-                if (known == null) wholeAt = now
-                cachedChannel = channelId
-                /* as old as its first page */
-                cachedAt = now
-                cached = fresh
-            }
+            /* as old as its first page */
+            if (posts == before) cached = Reading(channelId, fresh, at = now, wholeAt = known?.wholeAt ?: now)
         }
         return fresh
     }
@@ -592,7 +594,7 @@ class SlackPoster(
         val files = mutableListOf<CatFile>()
         var complete = true
         try {
-            val listed = listedFiles(maxPages = 20, known?.newestFile)
+            val listed = listedFiles(maxPages = 20, known?.newestFile?.minus(OVERLAP_S))
             for (stub in listed) {
                 val file = hydrate(stub) { complete = false }
                 val name = file.optString("name")
@@ -605,7 +607,7 @@ class SlackPoster(
             remember(e.code)
             if (e.code != "missing_scope") throw e
         }
-        val hist = channelHistory(known?.newestPost)
+        val hist = channelHistory(known?.newestPost?.minus(OVERLAP_S))
         hist.error?.let { remember(it) }
         val msgs = hist.msgs.map { historyMsgOf(it) }
         if (known == null) log("Read the Slack channel — ${msgs.size} messages and ${files.size} files")
@@ -689,7 +691,7 @@ class SlackPoster(
                     .add("channel", channelId)
                     .add("count", "100")
                     .add("page", page.toString())
-                    .apply { if (since != null) add("ts_from", (since - OVERLAP_S).toString()) }
+                    .apply { if (since != null) add("ts_from", since.toString()) }
                     .build(),
             )
             addObjects(json.optJSONArray("files"), out)
@@ -712,7 +714,7 @@ class SlackPoster(
                     .add("channel", channelId)
                     .add("limit", "200")
                 if (cursor.isNotEmpty()) body.add("cursor", cursor)
-                if (since != null) body.add("oldest", (since - OVERLAP_S).toString())
+                if (since != null) body.add("oldest", since.toString())
                 val json = api("conversations.history", body.build())
                 addObjects(json.optJSONArray("messages"), out)
                 val next = json.optJSONObject("response_metadata")
@@ -737,6 +739,8 @@ class SlackPoster(
         client.newCall(authorized(url).build()).execute().use { r ->
             if (!r.isSuccessful) {
                 log("download ${file.optString("name")} http ${r.code}")
+                /* deleted since the channel was read */
+                if (r.code == 404 || r.code == 410) return null
                 throw IOException("Could not download the Slack image (${r.code}).")
             }
             return r.body?.bytes() ?: throw IOException("Slack image was empty.")
