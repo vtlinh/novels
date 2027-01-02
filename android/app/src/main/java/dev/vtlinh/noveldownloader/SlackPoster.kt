@@ -327,7 +327,8 @@ class SlackPoster(
            A chapter can have more than one picture there, when two runs of
            the task that makes them overlap. The app uses the oldest wherever
            it looks, so a later look finds the same picture, and its own
-           description. For files made in the same second, Slack's list decides. */
+           description. Of files made in the same second, the one lower in
+           Slack's list counts as older. */
         fun oldestFirst(listed: List<JSONObject>): List<JSONObject> =
             listed.asReversed().sortedBy { it.optLong("created") }
 
