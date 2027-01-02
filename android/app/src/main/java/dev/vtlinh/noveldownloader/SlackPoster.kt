@@ -323,6 +323,15 @@ class SlackPoster(
             else -> true
         }
 
+        /* Slack lists files newest first and a thread's replies oldest first.
+           A chapter can have more than one picture there, when two runs of
+           the task that makes them overlap. The app uses the oldest wherever
+           it looks, so a later look finds the same picture, and its own
+           description. Of files made in the same second, the one lower in
+           Slack's list counts as older. */
+        fun oldestFirst(listed: List<JSONObject>): List<JSONObject> =
+            listed.asReversed().sortedBy { it.optLong("created") }
+
         fun threadGone(code: String): Boolean =
             code == "thread_not_found" || code == "message_not_found"
 
@@ -453,7 +462,7 @@ class SlackPoster(
     }
 
     private fun findNewest(hash: String): Existing {
-        val got = pickImage(hash, listedFiles(maxPages = 1))
+        val got = pickImage(hash, oldestFirst(listedFiles(maxPages = 1)))
         return Existing(got?.bytes, emptyList(), alt = got?.alt.orEmpty())
     }
 
@@ -463,12 +472,12 @@ class SlackPoster(
     fun findExisting(hash: String, threads: Collection<String>): Existing =
         if (threads.isNotEmpty()) findInThreads(hash, threads) else findInCatalog(hash, catalog())
 
-    /* Walk these threads only, as far as the one holding the png. */
+    /* Walk these threads only, oldest first, as far as the one holding the png. */
     private fun findInThreads(hash: String, threads: Collection<String>): Existing {
         var refused: ApiException? = null
         var complete = true
         var gone = 0
-        for (ts in threads) {
+        for (ts in threads.sorted()) {
             try {
                 val got = pickImage(hash, replies(ts)) { complete = false } ?: continue
                 return Existing(got.bytes, threads.toList(), got.alt, complete = complete)
@@ -497,8 +506,9 @@ class SlackPoster(
         val candidates = catalog.filesFor(hash)
         val threads = txtThreads(catalog.hist, candidates.map { NamedFile(it.name, it.title, it.threadTs) }, hash)
         var complete = catalog.complete
-        candidates.firstOrNull { fileMatchesHash(hash, it.name, it.title) }?.let { listed ->
-            val full = withDescription(listed.file) { complete = false }
+        val pictures = candidates.filter { fileMatchesHash(hash, it.name, it.title) }.map { it.file }
+        for (listed in oldestFirst(pictures)) {
+            val full = withDescription(listed) { complete = false }
             download(full)?.let {
                 return Existing(it, threads, fileAlt(full), complete = complete)
             }
