@@ -1115,6 +1115,7 @@ object ChapterImages {
         /* The title in the chapter's heading, from a short read of the
            file, not the whole chapter. */
         fun title(chapter: String): String {
+            ImportedBook.givenName(chapter)?.let { return it }
             val ref = ref(chapter) ?: return ""
             return headingTitle(Zips.firstLine(ctx.contentResolver, treeUri, ref).orEmpty())
         }
@@ -1142,7 +1143,8 @@ object ChapterImages {
 
     /* First line of the picture list: "{number}: {title}".
        An unnumbered chapter uses its stem. A missing title
-       keeps the number so the row still names the chapter. */
+       keeps the number so the row still names the chapter. A
+       page of a book without chapters is just "Page {number}". */
     fun galleryChapterLine(number: Int, title: String, label: String = ""): String {
         val t = title.trim()
         val l = label.trim()
@@ -1150,7 +1152,11 @@ object ChapterImages {
             return t.ifEmpty { l }
         }
         val name = t.ifEmpty { if (l == number.toString()) "" else l }
-        return if (name.isEmpty()) number.toString() else "$number: $name"
+        return when (name) {
+            "" -> number.toString()
+            "Page $number" -> name
+            else -> "$number: $name"
+        }
     }
 
     /* Chapter line, then the picture's own title on the next
