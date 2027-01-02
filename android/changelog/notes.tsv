@@ -3,7 +3,8 @@
 # concatenates those rows under APP_VERSION_NAME (tools/release-notes.py).
 # Stamp blank rows with the published versionName before adding a new one
 # (tools/seal-changelog.py).
-	When two pictures were made for the same chapter, the app always uses the first one, with its own description
+	Fewer wasted pictures: a chapter still waiting for its picture is not asked for again for a month, and chapters you have already listened past are skipped
+1.53.48	When two pictures were made for the same chapter, the app always uses the first one, with its own description
 1.53.47	The app's pictures no longer show in the phone's gallery, and a chapter picture that was saved twice is kept once
 1.53.46	Pick a copy of your novel folder on a new phone and your library, settings and reading places come back. Only your keys must be typed in again
 1.53.45	When reading aloud reaches the end of a complete novel, the app asks whether to mark it as read

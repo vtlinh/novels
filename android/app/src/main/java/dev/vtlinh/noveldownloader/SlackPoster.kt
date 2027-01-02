@@ -337,7 +337,8 @@ class SlackPoster(
 
         /* One history + files.list is reused for every missing hash
            in a burst. A post invalidates it so the wait sees new files. */
-        const val CATALOG_TTL_MS = 2L * 60_000L
+        private const val CATALOG_TTL_MS = 2L * 60_000L
+        private const val FRESH_MS = 10_000L
         private val catalogLock = Any()
         private var cachedChannel: String? = null
         private var cachedAt = 0L
@@ -429,10 +430,12 @@ class SlackPoster(
         val done = try {
             api(
                 "files.completeUploadExternal",
-                JSONObject()
-                    .put("files", files)
-                    .put("channel_id", channelId)
-                    .toString().toRequestBody(JSON),
+                sentOnce(
+                    JSONObject()
+                        .put("files", files)
+                        .put("channel_id", channelId)
+                        .toString().toRequestBody(JSON),
+                ),
             )
         } finally {
             /* On a failure too: when only the reply was lost, Slack has the
@@ -471,6 +474,10 @@ class SlackPoster(
        turned up anyway. */
     fun findExisting(hash: String, threads: Collection<String>): Existing =
         if (threads.isNotEmpty()) findInThreads(hash, threads) else findInCatalog(hash, catalog())
+
+    /* Whether the channel has this chapter by now: a reading kept from before
+       does not show what another phone posted since. */
+    fun findBeforePosting(hash: String): Existing = findInCatalog(hash, catalog(maxAgeMs = FRESH_MS))
 
     /* Walk these threads only, oldest first, as far as the one holding the png. */
     private fun findInThreads(hash: String, threads: Collection<String>): Existing {
@@ -518,11 +525,11 @@ class SlackPoster(
         return found.copy(complete = complete && found.complete)
     }
 
-    fun catalog(): Catalog {
+    private fun catalog(maxAgeMs: Long = CATALOG_TTL_MS): Catalog {
         val now = System.currentTimeMillis()
         val before = synchronized(catalogLock) {
             val hit = cached
-            if (hit != null && cachedChannel == channelId && now - cachedAt < CATALOG_TTL_MS) {
+            if (hit != null && cachedChannel == channelId && now - cachedAt < maxAgeMs) {
                 return hit
             }
             posts
@@ -531,7 +538,8 @@ class SlackPoster(
         synchronized(catalogLock) {
             if (posts == before) {
                 cachedChannel = channelId
-                cachedAt = System.currentTimeMillis()
+                /* as old as its first page */
+                cachedAt = now
                 cached = fresh
             }
         }
@@ -653,17 +661,16 @@ class SlackPoster(
         return out
     }
 
-    /* Top-level channel messages. The png lives in the txt thread,
-       so history is only used to find {hash}.txt and its ts. */
+    /* Top-level channel messages, all of them: a post left out would be
+       taken for none, and the chapter posted again. The png lives in the txt
+       thread, so history is only used to find {hash}.txt and its ts. */
     private data class ChannelHist(val msgs: List<JSONObject>, val error: String? = null)
 
     private fun channelHistory(): ChannelHist {
         val out = mutableListOf<JSONObject>()
         try {
             var cursor = ""
-            var pages = 0
-            while (pages < 10) {
-                pages++
+            while (true) {
                 val body = FormBody.Builder()
                     .add("channel", channelId)
                     .add("limit", "200")
@@ -672,7 +679,7 @@ class SlackPoster(
                 addObjects(json.optJSONArray("messages"), out)
                 val next = json.optJSONObject("response_metadata")
                     ?.optString("next_cursor").orEmpty()
-                if (next.isEmpty()) break
+                if (next.isEmpty() || next == cursor) break
                 cursor = next
             }
         } catch (e: ApiException) {
@@ -733,6 +740,15 @@ class SlackPoster(
         } catch (e: ApiException) {
             if (!expectedJoinMiss(e.code)) throw e
         }
+    }
+
+    /* OkHttp sends a request again by itself when the connection breaks
+       before the answer. For a post that could be a second one. */
+    private fun sentOnce(body: RequestBody) = object : RequestBody() {
+        override fun contentType() = body.contentType()
+        override fun contentLength() = body.contentLength()
+        override fun writeTo(sink: okio.BufferedSink) = body.writeTo(sink)
+        override fun isOneShot() = true
     }
 
     private fun authorized(url: String): Request.Builder =

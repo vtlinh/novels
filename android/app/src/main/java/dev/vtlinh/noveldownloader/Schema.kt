@@ -101,8 +101,8 @@ object Schema {
             "folder TEXT, slug TEXT, pos INTEGER, name TEXT, src TEXT, tr TEXT, " +
             "PRIMARY KEY(folder, slug, pos))"
     /* Slack {hash}.txt posts we are waiting on. One chapter can have
-       several threads (a retry after 30 days). Rows stay until the png
-       is saved — an expired wait is not a delete. */
+       several threads. Rows stay until the png is saved or the chapter
+       is posted again — an expired wait is not a delete. */
     const val CHAPTER_IMAGE_REQ_TABLE =
         "CREATE TABLE IF NOT EXISTS chapter_image_req (" +
             "folder TEXT, slug TEXT, chapter TEXT, " +
