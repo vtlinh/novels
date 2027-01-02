@@ -886,7 +886,11 @@ object ChapterImages {
 
         /* Write a new png, or only the caption when the file is already
            on disk. A blank incoming alt keeps a stored caption. */
-        private fun keep(png: ByteArray, alt: String) = saveLocks.withLock(key) {
+        private fun keep(png: ByteArray, alt: String) = ReadPictures.withPictures(slug) { saveLocks.withLock(key) { place(png, alt) } }
+
+        /* With the novel's pictures held still: the file chosen can be one
+           another chapter has, and must not go before this record is in. */
+        private fun place(png: ByteArray, alt: String) {
             /* read and written in one step, or the record could go back to a
                file that was converted in between, and is gone */
             val described = synchronized(placing) {
@@ -1448,6 +1452,8 @@ object ChapterImages {
             ?: return log("${describe(dirName, chapter)} — could not save its pictures, the novel's folder could not be opened")
         val used = HashSet<String>()
         val saved = ArrayList<Pair<String, String>>()
+        /* a picture the chapter shows twice is one file */
+        val written = HashMap<java.nio.ByteBuffer, String>()
         for ((bytes, alt) in images) {
             if (!isUsable(bytes)) {
                 log("${describe(dirName, chapter)} — a picture in the file could not be saved")
@@ -1455,9 +1461,11 @@ object ChapterImages {
             }
             try {
                 /* the book's own, so one that cannot be made smaller is kept as it came */
-                val small = SmallPictures.encodeOrNull(bytes)
-                val id = if (small != null) dir.write(chapter, small, used)
-                else dir.write(chapter, bytes, used, ext = ".png", mime = "image/png")
+                val id = written.getOrPut(java.nio.ByteBuffer.wrap(bytes)) {
+                    val small = SmallPictures.encodeOrNull(bytes)
+                    if (small != null) dir.write(chapter, small, used)
+                    else dir.write(chapter, bytes, used, ext = ".png", mime = "image/png")
+                }
                 saved.add(id to alt)
             } catch (e: Exception) {
                 log("${describe(dirName, chapter)} — could not save a picture (${e.message})")
@@ -1505,9 +1513,14 @@ object ChapterImages {
         private val tree = Uri.parse(folder)
         private val store = DownloadStore.of(ctx)
 
+        /* Whether the gallery was told to leave this folder out. */
+        val hidden = Saf.hideFromGallery(cr, tree, docId, files.keys)
+
         /* Saves one picture of `chapter` and returns its document id. It
            takes the place of the chapter's own file of that name, unless
-           that is in `used`, the names this save has taken so far. */
+           that is in `used`, the names this save has taken so far. Another
+           chapter's file of that name is used as it is when it holds this
+           very picture. */
         fun write(
             chapter: String,
             picture: ByteArray,
@@ -1515,10 +1528,14 @@ object ChapterImages {
             ext: String = SmallPictures.EXT,
             mime: String = SmallPictures.MIME,
         ): String = synchronized(placing) {
+            var same: String? = null
             val name = Scenes.freeImageName(chapter, ext) { n ->
-                val holder = files[n]?.let { store.chapterWithImage(folder, slug, it) }
-                n in used || (holder != null && holder != chapter)
+                val id = files[n]
+                val others = id?.takeIf { store.isAnotherChapters(folder, slug, chapter, it) }
+                if (others != null && same == null && Saf.readBytes(cr, tree, others).contentEquals(picture)) same = others
+                n in used || others != null
             }
+            same?.let { return it }
             files.remove(name)?.let { Saf.delete(cr, tree, it) }
             create(name, picture, mime).also { used.add(name) }
         }
@@ -1526,6 +1543,7 @@ object ChapterImages {
         private fun create(name: String, picture: ByteArray, mime: String): String {
             val parent = DocumentsContract.buildDocumentUriUsingTree(tree, docId)
             val saved = Zips.writeUnder(cr, parent, Zips.partName(name), name, mime) { it.write(picture) }
+            SmallPictures.savedAt(saved)
             return DocumentsContract.getDocumentId(saved).also { files[name] = it }
         }
 
@@ -1554,9 +1572,35 @@ object ChapterImages {
             keepCaptionLooks(ctx, slug, oldName, newName)
             files.remove(oldName)
             if (!Saf.delete(cr, tree, oldId)) log("${describe(dirName, oldName)} — could not delete the old picture, the app now uses its smaller copy")
-            fun uri(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree, id)
             Converted(uri(oldId), uri(newId), old.size, small.size)
         }
+
+        /* The names that may hold one picture more than once. */
+        fun sharingAName(): List<List<String>> = Scenes.sharingAName(files.keys)
+
+        /* Of files that hold the very same bytes, keeps the first and deletes
+           the others, once every record of those points at the one that stays:
+           no chapter loses its picture, so none is asked for again. A file
+           that differs in any way is left. Throws when it may work another
+           time; `gone` has been told of each copy deleted by then. */
+        fun dropCopies(names: List<String>, gone: (from: Uri, to: Uri) -> Unit) = synchronized(placing) {
+            val kept = HashMap<java.nio.ByteBuffer, String>()   // digest to name
+            for (name in names) {
+                val id = files[name] ?: continue
+                val bytes = Saf.readBytes(cr, tree, id) ?: throw IOException("could not read $name")
+                if (bytes.isEmpty()) continue
+                val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                val first = kept.putIfAbsent(java.nio.ByteBuffer.wrap(digest), name) ?: continue
+                val firstId = files.getValue(first)
+                store.movePicture(folder, slug, id, name, firstId)
+                keepCaptionLooks(ctx, slug, name, first)
+                if (!Saf.delete(cr, tree, id)) throw IOException("could not delete $name")
+                files.remove(name)
+                gone(uri(id), uri(firstId))
+            }
+        }
+
+        private fun uri(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree, id)
 
         companion object {
             /* Made if it is missing and `make`. null when the folders cannot be listed:
@@ -1577,7 +1621,7 @@ object ChapterImages {
                         DocumentsContract.Document.MIME_TYPE_DIR, Scenes.DIR,
                     )?.let { DocumentsContract.getDocumentId(it) }
                     ?: return null
-                val files = (list(scenes) ?: return null).associateTo(HashMap()) { it.name to it.docId }
+                val files = (list(scenes) ?: return null).filter { !it.isDir }.associateTo(HashMap()) { it.name to it.docId }
                 return PictureFolder(ctx, folder, dirName, slug, scenes, files)
             }
         }

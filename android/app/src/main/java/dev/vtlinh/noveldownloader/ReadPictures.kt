@@ -91,7 +91,9 @@ object ReadPictures {
         folders: Map<String, List<Saf.Entry>>,
         own: String?,
     ): List<Removal> {
-        val (stay, go) = pictures.partition { it.chapter in asked }
+        /* chapters can share a file, and it stays while one of them keeps it */
+        val kept = pictures.filter { it.chapter in asked }.mapTo(HashSet()) { it.image }
+        val (stay, go) = pictures.partition { it.image in kept }
         val stayIds = stay.map { it.image }.toSet()
         val stayNames = stay.map { it.image.substringAfterLast('/') }.toSet()
         /* A kept picture is known by name too, in its own folder, or in any

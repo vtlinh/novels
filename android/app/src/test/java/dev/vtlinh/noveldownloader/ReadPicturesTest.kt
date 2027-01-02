@@ -71,6 +71,19 @@ class ReadPicturesTest {
         )
     }
 
+    /* Two chapters can hold the same file once its copy was removed. */
+    @Test
+    fun `a file shared with a chapter asked for since stays for both`() {
+        val files = listOf(file("p:N", "Chapter 1.png"))
+        assertEquals(
+            emptyList<Removal>(),
+            removals(
+                listOf(picture(1, files[0].docId), picture(2, files[0].docId)), mapOf("p:N" to files),
+                own = "p:N", asked = setOf("Chapter 2.txt"),
+            ),
+        )
+    }
+
     @Test
     fun `a picture asked for since stays`() {
         val files = listOf(file("p:N", "Chapter 1.png"), file("p:N", "Chapter 2.png"))
