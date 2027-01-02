@@ -341,4 +341,15 @@ class SlackPosterTest {
         assertTrue(SlackPoster.fileInfoLeavesGap("not_in_channel"))
         assertTrue(SlackPoster.fileInfoLeavesGap("internal_error"))
     }
+
+    /* Two runs of the task that draws the pictures can both answer one
+       chapter. files.list puts the newer one first. */
+    @Test
+    fun `of two pictures for a chapter the oldest comes first`() {
+        fun file(id: String, created: Long) = org.json.JSONObject().put("id", id).put("created", created)
+        fun ids(vararg files: org.json.JSONObject) = SlackPoster.oldestFirst(files.toList()).map { it.optString("id") }
+        assertEquals(listOf("first", "second"), ids(file("second", 1798850000), file("first", 1798849000)))
+        assertEquals(listOf("first", "second"), ids(file("first", 1798849000), file("second", 1798850000)))
+        assertEquals("same second", listOf("first", "second"), ids(file("second", 5), file("first", 5)))
+    }
 }
