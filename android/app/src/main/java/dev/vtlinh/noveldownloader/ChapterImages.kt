@@ -11,6 +11,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 
 /* One chapter image: post {hash}.txt, record that Slack thread on
@@ -264,12 +265,12 @@ object ChapterImages {
         return if (min == 1L) "about 1 minute" else "about $min minutes"
     }
 
-    fun catalogLookLine(novel: String, count: Int): String {
+    fun slackLookLine(novel: String, count: Int): String {
         val book = novel.trim().ifEmpty { "this novel" }
         return "Checking Slack for pictures already made for $book — ${countLabel(count)}"
     }
 
-    fun catalogResultLine(novel: String, saved: Int, missing: Int): String {
+    fun slackResultLine(novel: String, saved: Int, missing: Int): String {
         val book = novel.trim().ifEmpty { "This novel" }
         return when {
             saved <= 0 && missing <= 0 -> "$book: nothing to check on Slack"
@@ -297,7 +298,7 @@ object ChapterImages {
     fun lastPosted(askedAt: Long?, threads: Collection<String>): Long? =
         (threads.mapNotNull(::threadTime) + listOfNotNull(askedAt)).maxOrNull()
 
-    private fun threadTime(ts: String): Long? = SlackPoster.secondsOf(ts)?.times(1000L)
+    private fun threadTime(ts: String): Long? = SlackPosts.secondsOf(ts)?.times(1000L)
 
     /* What one look in Slack means for a chapter. */
     enum class Look(val mayPost: Boolean = false) {
@@ -307,7 +308,7 @@ object ChapterImages {
     /* `onDisk` is a chapter that has its picture already, so at most its
        description is missing. `askedAt` is when the picture was last asked
        for, null when there is no record of it. "No png" is not "nothing
-       posted" — Chapter 374 posted the same hash twice after files.list
+       posted" — Chapter 374 was posted twice after a look at Slack's file list
        missed the first upload. */
     fun lookOf(
         found: SlackPoster.Existing,
@@ -542,12 +543,14 @@ object ChapterImages {
     private fun slackReady(ctx: Context): Boolean = slackCredentials(ctx) != null
 
     private fun slackPoster(ctx: Context): SlackPoster? =
-        slackCredentials(ctx)?.let { (token, channel) -> SlackPoster(token, channel) }
+        slackCredentials(ctx)?.let { (token, channel) ->
+            SlackPoster(token, channel, File(ctx.noBackupFilesDir, "slack-posts"))
+        }
 
     /* Files what Slack already has for these chapters. One chapter at a
        time, each picture saved before the next is fetched: a long novel's
        pictures do not fit in memory together. Chapters with no thread on
-       record share one reading of the channel (SlackPoster.catalog). */
+       record share one reading of the channel (SlackPoster.readPosts). */
     private fun adoptFromSlack(slack: SlackPoster, novel: Novel, chapters: List<String>) {
         val ctx = novel.ctx
         val slug = novel.slug
@@ -559,7 +562,7 @@ object ChapterImages {
             image == null || captionLookDue(chapter, image, linkedAlt(ctx, novel.folder, slug, chapter), looked)
         }
         if (due.isEmpty()) return
-        report(catalogLookLine(novel.dirName, due.size))
+        report(slackLookLine(novel.dirName, due.size))
         var saved = 0
         var missing = 0
         for (chapter in due) {
@@ -588,7 +591,7 @@ object ChapterImages {
                 markCaptionLooked(ctx, slug, chapter, image, savesBefore)
             }
         }
-        report(catalogResultLine(novel.dirName, saved, missing))
+        report(slackResultLine(novel.dirName, saved, missing))
     }
 
     private fun captionLookedKey(slug: String) = CAPTION_LOOKED_PREFIX + slug
@@ -1005,7 +1008,7 @@ object ChapterImages {
                 /* Another phone may have posted it: that is not on record here,
                    and only a new reading of the channel shows it. The last
                    thing before sharing it, or both phones pay for a picture. */
-                val inChannel = ask.settle(chapter.hash, slack.findBeforeSharing(chapter.hash))
+                val inChannel = ask.settle(chapter.hash, slack.findNow(chapter.hash))
                 if (inChannel == Look.SAVED) return ask.answer(inChannel)
                 if (inChannel.mayPost) {
                     report("${ask.where} — asking Slack to make a picture")
@@ -1227,9 +1230,8 @@ object ChapterImages {
        every automatic pass walked its threads and downloaded the png
        again to find that out. Not spent when the png it had could not be saved, or the answer is
        not complete (a files.info call failed in a way that leaves a gap,
-       SlackPoster.fileInfoLeavesGap, while it, or the catalog it was
-       read from, was built) — the answer may be missing its
-       description, and only a tap would have looked again. */
+       SlackPoster.fileInfoLeavesGap, while it was built) — the answer
+       may be missing its description, and only a tap would have looked again. */
     fun captionLookSpent(answer: SlackPoster.Existing, saveFailed: Boolean): Boolean =
         answer.complete && !saveFailed
 

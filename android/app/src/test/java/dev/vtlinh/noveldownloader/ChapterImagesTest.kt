@@ -778,26 +778,26 @@ class ChapterImagesTest {
     }
 
     @Test
-    fun `picture logs report Slack catalog results in words`() {
+    fun `picture logs report Slack results in words`() {
         assertEquals(
             "Checking Slack for pictures already made for Library of Heaven's Path — 24 chapters",
-            ChapterImages.catalogLookLine("Library of Heaven's Path", 24),
+            ChapterImages.slackLookLine("Library of Heaven's Path", 24),
         )
         assertEquals(
             "Checking Slack for pictures already made for this novel — 1 chapter",
-            ChapterImages.catalogLookLine("", 1),
+            ChapterImages.slackLookLine("", 1),
         )
         assertEquals(
             "Library of Heaven's Path: Slack has no picture yet for 24 chapters",
-            ChapterImages.catalogResultLine("Library of Heaven's Path", 0, 24),
+            ChapterImages.slackResultLine("Library of Heaven's Path", 0, 24),
         )
         assertEquals(
             "Library of Heaven's Path: Slack already had pictures for 2 chapters — saved",
-            ChapterImages.catalogResultLine("Library of Heaven's Path", 2, 0),
+            ChapterImages.slackResultLine("Library of Heaven's Path", 2, 0),
         )
         assertEquals(
             "Library of Heaven's Path: saved 1 chapter from Slack; 23 chapters still have none",
-            ChapterImages.catalogResultLine("Library of Heaven's Path", 1, 23),
+            ChapterImages.slackResultLine("Library of Heaven's Path", 1, 23),
         )
     }
 

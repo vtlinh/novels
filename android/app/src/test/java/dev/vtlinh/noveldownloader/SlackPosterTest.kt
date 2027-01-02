@@ -29,77 +29,6 @@ class SlackPosterTest {
     }
 
     @Test
-    fun `the asked-for hash txt matches only as txt`() {
-        val hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        assertTrue(SlackPoster.fileMatchesTxt(hash, "$hash.txt", ""))
-        assertTrue(SlackPoster.fileMatchesTxt(hash, "", "$hash.txt"))
-        assertFalse(SlackPoster.fileMatchesTxt(hash, "$hash.png", ""))
-        assertFalse(SlackPoster.fileMatchesTxt(hash, "other.txt", ""))
-        assertFalse(SlackPoster.fileMatchesHash(hash, "$hash.txt", ""))
-    }
-
-    @Test
-    fun `channel history uses the message ts as the txt thread`() {
-        val hash = "5dc9a2e5732e7789f3edd21debdfa4519c2c16003ba4ac3ccb800e6c2caca186"
-        val first = SlackPoster.HistoryMsg(
-            "1789014134.537779",
-            files = listOf(SlackPoster.NamedFile("$hash.txt")),
-        )
-        val second = SlackPoster.HistoryMsg(
-            "1789043986.891699",
-            files = listOf(SlackPoster.NamedFile("$hash.txt")),
-        )
-        val other = SlackPoster.HistoryMsg(
-            "1789040000.000000",
-            files = listOf(SlackPoster.NamedFile("9dbbc0ca.txt")),
-        )
-        assertEquals(
-            listOf("1789014134.537779", "1789043986.891699"),
-            SlackPoster.historyTxtThreads(listOf(first, second, other), hash),
-        )
-    }
-
-    @Test
-    fun `a reply with the txt uses the parent thread ts`() {
-        val hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        val reply = SlackPoster.HistoryMsg(
-            ts = "1789015000.000001",
-            threadTs = "1789014134.537779",
-            files = listOf(SlackPoster.NamedFile("$hash.txt")),
-        )
-        assertEquals(
-            listOf("1789014134.537779"),
-            SlackPoster.historyTxtThreads(listOf(reply), hash),
-        )
-    }
-
-    @Test
-    fun `one catalog list matches every missing hash`() {
-        val a = "5dc9a2e5732e7789f3edd21debdfa4519c2c16003ba4ac3ccb800e6c2caca186"
-        val b = "9dbbc0ca1896d555c9e96772c55780ca9f6722c227647bd76abab0b18a"
-        val hist = listOf(
-            SlackPoster.HistoryMsg("1.1", files = listOf(SlackPoster.NamedFile("$a.txt"))),
-            SlackPoster.HistoryMsg("2.2", files = listOf(SlackPoster.NamedFile("$b.txt"))),
-        )
-        val files = listOf(
-            SlackPoster.NamedFile("$a.png", threadTs = "1.1"),
-            SlackPoster.NamedFile("$b.txt", threadTs = "2.2"),
-        )
-        assertEquals(listOf("1.1"), SlackPoster.txtThreads(hist, files, a))
-        assertEquals(listOf("2.2"), SlackPoster.txtThreads(hist, files, b))
-    }
-
-    @Test
-    fun `a png in history is not a posted chapter`() {
-        val hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        val png = SlackPoster.HistoryMsg(
-            "1789015000.000001",
-            files = listOf(SlackPoster.NamedFile("$hash.png")),
-        )
-        assertEquals(emptyList<String>(), SlackPoster.historyTxtThreads(listOf(png), hash))
-    }
-
-    @Test
     fun `a private-channel join error stays off the log`() {
         assertTrue(SlackPoster.expectedJoinMiss("method_not_supported_for_channel_type"))
         assertTrue(SlackPoster.expectedJoinMiss("missing_scope"))
@@ -188,10 +117,10 @@ class SlackPosterTest {
         assertFalse(SlackPoster.needsFileInfo("F0S43PZDF", "", hasAltField = true))
     }
 
-    /* files.list example omits alt_txt entirely, even when the Slack
-       UI shows Image description. Catalog hydrate used to stop here. */
+    /* Slack can leave alt_txt out of a file entirely, even when its
+       UI shows an Image description. */
     @Test
-    fun `files list without alt_txt needs files info`() {
+    fun `a file without alt_txt needs files info`() {
         val hash = "d5061ff1cf483c6cab285c9489dd3d8253ef05d6cd6733b4f49918560905f67b"
         assertEquals("", SlackPoster.fileAlt("", "$hash.png", "$hash.png"))
         assertTrue(SlackPoster.needsFileInfo("F0C11BMN49G", "", hasAltField = false))
@@ -256,17 +185,6 @@ class SlackPosterTest {
     }
 
     @Test
-    fun `a posted chapter is found in the history and in the file list`() {
-        val hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        val hist = listOf(
-            SlackPoster.HistoryMsg("1.1", files = listOf(SlackPoster.NamedFile("$hash.txt"))),
-        )
-        val files = listOf(SlackPoster.NamedFile("$hash.txt", threadTs = "2.2"))
-        assertEquals(listOf("1.1", "2.2"), SlackPoster.txtThreads(hist, files, hash))
-        assertEquals(emptyList<String>(), SlackPoster.txtThreads(emptyList(), emptyList(), hash))
-    }
-
-    @Test
     fun `only a refusal to read the channel counts as denied`() {
         assertTrue(SlackPoster.readDenied("missing_scope"))
         assertTrue(SlackPoster.readDenied("not_in_channel"))
@@ -279,88 +197,6 @@ class SlackPosterTest {
     }
 
     @Test
-    fun `a refused look is not an answer that nothing was posted`() {
-        val hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        val refused = SlackPoster.Catalog(emptyList(), emptyList(), readError = "missing_scope")
-        try {
-            SlackPoster("token", "channel").findInCatalog(hash, refused)
-            org.junit.Assert.fail("read as nothing posted")
-        } catch (e: SlackPoster.ApiException) {
-            assertEquals("missing_scope", e.code)
-        }
-    }
-
-    @Test
-    fun `a later reading is added to the one before, and wins where both have a thing`() {
-        fun msg(ts: String) = SlackPoster.HistoryMsg(ts, files = emptyList())
-        fun file(id: String, name: String) = SlackPoster.CatFile(name, "", "", org.json.JSONObject().put("id", id))
-        val before = SlackPoster.Catalog(listOf(msg("2.1"), msg("1.1")), listOf(file("F2", ""), file("F1", "a.txt")))
-        val later = SlackPoster.Catalog(listOf(msg("3.1"), msg("2.1")), listOf(file("F3", "c.txt"), file("F2", "b.txt")), complete = false)
-        val both = before.grownBy(later)
-        assertEquals(listOf("3.1", "2.1", "1.1"), both.hist.map { it.ts })
-        assertEquals(listOf("c.txt", "b.txt", "a.txt"), both.files.map { it.name })
-        assertFalse(both.complete)
-    }
-
-    @Test
-    fun `a reading is used again only while it is new, also when the clock was set back`() {
-        val hour = 60L * 60_000L
-        val whole = SlackPoster.Catalog(emptyList(), emptyList())
-        fun reading(catalog: SlackPoster.Catalog = whole) = SlackPoster.Reading("C", catalog, at = 100 * hour, wholeAt = 95 * hour)
-        assertTrue(reading().isFresh(100 * hour + 5, 10))
-        assertFalse(reading().isFresh(100 * hour + 10, 10))
-        assertFalse(reading().isFresh(99 * hour, 10))
-        /* the look right before sharing */
-        assertFalse(reading().isFresh(100 * hour, 0))
-        assertTrue(reading().canGrow(106 * hour))
-        assertFalse(reading().canGrow(107 * hour))
-        assertFalse(reading().canGrow(94 * hour))
-        assertFalse(reading(SlackPoster.Catalog(emptyList(), emptyList(), complete = false)).canGrow(100 * hour))
-        assertFalse(reading(SlackPoster.Catalog(emptyList(), emptyList(), readError = "missing_scope")).canGrow(100 * hour))
-    }
-
-    @Test
-    fun `the catalog finds a hash's files by name or title in catalog order`() {
-        val hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        fun file(name: String, title: String = "", ts: String = "") =
-            SlackPoster.CatFile(name, title, ts, org.json.JSONObject())
-        val files = listOf(
-            file("other.png"),
-            file("${hash.uppercase()}.TXT", ts = "1.1"),
-            file("", title = "$hash.png"),
-            file("$hash.png", title = "$hash.png"),
-            file("$hash.txt", ts = "2.2"),
-            file("${hash}x.png"),
-        )
-        val catalog = SlackPoster.Catalog(emptyList(), files)
-        assertEquals(listOf(files[1], files[2], files[3], files[4]), catalog.filesFor(hash))
-        assertEquals(listOf(files[1], files[2], files[3], files[4]), catalog.filesFor(hash.uppercase()))
-        assertEquals(emptyList<SlackPoster.CatFile>(), catalog.filesFor("nothing"))
-        /* The narrowed list answers exactly what the whole one does. */
-        val all = files.map { SlackPoster.NamedFile(it.name, it.title, it.threadTs) }
-        val some = catalog.filesFor(hash).map { SlackPoster.NamedFile(it.name, it.title, it.threadTs) }
-        assertEquals(
-            SlackPoster.txtThreads(emptyList(), all, hash),
-            SlackPoster.txtThreads(emptyList(), some, hash),
-        )
-    }
-
-    /* A catalog is cached for every poster for two minutes: an answer
-       read from one loaded while a files.info call failed is partial,
-       whichever poster reads it. */
-    @Test
-    fun `an answer read from an incomplete catalog is incomplete`() {
-        val hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        val poster = SlackPoster("token", "channel")
-        val short = SlackPoster.Catalog(emptyList(), emptyList(), complete = false)
-        val whole = SlackPoster.Catalog(emptyList(), emptyList())
-        assertFalse(poster.findInCatalog(hash, short).complete)
-        assertTrue(poster.findInCatalog(hash, whole).complete)
-    }
-
-    /* A listed file Slack says is gone never comes back: counting it
-       as a gap kept every answer from its catalog incomplete for ever. */
-    @Test
     fun `only a failed file lookup that says nothing about the file leaves a gap`() {
         assertFalse(SlackPoster.fileInfoLeavesGap("file_not_found"))
         assertFalse(SlackPoster.fileInfoLeavesGap("file_deleted"))
@@ -369,16 +205,5 @@ class SlackPosterTest {
         assertTrue(SlackPoster.fileInfoLeavesGap("missing_scope"))
         assertTrue(SlackPoster.fileInfoLeavesGap("not_in_channel"))
         assertTrue(SlackPoster.fileInfoLeavesGap("internal_error"))
-    }
-
-    /* Two runs of the task that draws the pictures can both answer one
-       chapter. files.list puts the newer one first. */
-    @Test
-    fun `of two pictures for a chapter the oldest comes first`() {
-        fun file(id: String, created: Long) = org.json.JSONObject().put("id", id).put("created", created)
-        fun ids(vararg files: org.json.JSONObject) = SlackPoster.oldestFirst(files.toList()).map { it.optString("id") }
-        assertEquals(listOf("first", "second"), ids(file("second", 1798850000), file("first", 1798849000)))
-        assertEquals(listOf("first", "second"), ids(file("first", 1798849000), file("second", 1798850000)))
-        assertEquals("same second", listOf("first", "second"), ids(file("second", 5), file("first", 5)))
     }
 }
