@@ -28,22 +28,6 @@ object Scenes {
         return name
     }
 
-    private val numberedRe = Regex("""(.*) \((\d+)\)""")
-
-    /* The picture files that go by one chapter's name, "Chapter 5.webp" and
-       "Chapter 5 (2).webp", wherever there is more than one. The plain name
-       comes first, then by number. */
-    fun sharingAName(files: Collection<String>): List<List<String>> =
-        files.filter { it.startsWith("Chapter ") && chapterNumber(it) != null && isSceneFile(it) && !it.endsWith(".json") }
-            .map { file ->
-                val stem = chapterStem(file)
-                val numbered = numberedRe.matchEntire(stem)
-                Triple(file, numbered?.groupValues?.get(1) ?: stem, numbered?.groupValues?.get(2)?.toIntOrNull() ?: 0)
-            }
-            .groupBy { it.second }.values
-            .filter { it.size > 1 }
-            .map { group -> group.sortedWith(compareBy({ it.third }, { it.first })).map { it.first } }
-
     /* "Chapter 12.png" / "Chapter 12.txt" → "Chapter 12". Auto-generate
        reads the number so every-X-from-Y can pick the right files. */
     fun chapterStem(filename: String): String {

@@ -232,6 +232,8 @@ class SettingsActivity : AppCompatActivity() {
                 "Every and Starting from chapter pick which chapters. For example, " +
                 "every 20 starting from chapter 0 means chapters 1, 20, 40, and so on. " +
                 "A finished novel also always gets pictures for its last 5 chapters. " +
+                "Chapters before the one you last listened to are skipped. If you go back " +
+                "and listen from an older chapter, pictures can be made from there again. " +
                 "Wait minutes between pictures is how long the app waits " +
                 "after asking for one before asking for the next. " +
                 "At least N stars skips novels with fewer stars — your own rating, " +

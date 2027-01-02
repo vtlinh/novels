@@ -14,16 +14,21 @@ import org.junit.Test
    of Generate. */
 class ChapterImagesTest {
 
+    /* Linh's task makes the pictures missing from posts up to 30 days old. */
     @Test
-    fun `a wait is stale after 30 days`() {
-        assertEquals(30L * 24L * 60L * 60L * 1000L, ChapterImages.GIVE_UP_MS)
-        val start = 1_000_000L
-        assertFalse(ChapterImages.expired(start, start))
-        assertFalse(ChapterImages.expired(start, start + ChapterImages.GIVE_UP_MS - 1))
-        assertTrue(ChapterImages.expired(start, start + ChapterImages.GIVE_UP_MS))
-        assertTrue(ChapterImages.expired(start, start + ChapterImages.GIVE_UP_MS + 60_000L))
-        assertFalse(ChapterImages.expired(0L, ChapterImages.GIVE_UP_MS - 1))
-        assertTrue(ChapterImages.expired(0L, ChapterImages.GIVE_UP_MS))
+    fun `a post is overdue only past the 30 days and a margin`() {
+        val day = 24L * 60L * 60L * 1000L
+        assertFalse(ChapterImages.overdue(0L, 30L * day))
+        assertFalse(ChapterImages.overdue(0L, 31L * day - 1))
+        assertTrue(ChapterImages.overdue(0L, 31L * day))
+    }
+
+    @Test
+    fun `a chapter counts as posted when it last was, by the app or as Slack has it`() {
+        assertEquals(null, ChapterImages.lastPosted(null, emptyList()))
+        assertEquals(5_000L, ChapterImages.lastPosted(5_000L, listOf("")))
+        assertEquals(1_700_000_000_000L, ChapterImages.lastPosted(5_000L, listOf("1700000000.000200", "1600000000.1")))
+        assertEquals(1_800_000_000_000L, ChapterImages.lastPosted(1_800_000_000_000L, listOf("1700000000.000200")))
     }
 
     private fun look(
@@ -40,36 +45,50 @@ class ChapterImagesTest {
     /* One miss used to end the wait: a picture Slack finished later was
        only fetched when the reader tapped Poll image. */
     @Test
-    fun `a posted chapter with no picture yet is looked for again until 30 days are up`() {
+    fun `a posted chapter with no picture yet is looked for again until it is overdue`() {
         assertEquals(ChapterImages.Look.WAITING, look())
-        assertEquals(ChapterImages.Look.WAITING, look(after = ChapterImages.GIVE_UP_MS - 1))
-        assertEquals(ChapterImages.Look.GAVE_UP, look(after = ChapterImages.GIVE_UP_MS))
+        assertEquals(ChapterImages.Look.WAITING, look(after = ChapterImages.ASK_AGAIN_MS - 1))
+        assertEquals(ChapterImages.Look.OVERDUE, look(after = ChapterImages.ASK_AGAIN_MS))
         /* posted, but Slack never said in which thread */
         assertEquals(ChapterImages.Look.WAITING, look(threads = emptyList()))
     }
 
     @Test
-    fun `a chapter is posted only when Slack has no post of it`() {
+    fun `a chapter is posted only when Slack has no post of it that can still get a picture`() {
+        val mayPost = ChapterImages.Look.values().filter { it.mayPost }
+        assertEquals(listOf(ChapterImages.Look.GONE, ChapterImages.Look.NOT_POSTED, ChapterImages.Look.OVERDUE), mayPost)
         assertEquals(ChapterImages.Look.NOT_POSTED, look(threads = emptyList(), askedAt = null))
+        assertEquals(ChapterImages.Look.OVERDUE, look(threads = emptyList(), after = ChapterImages.ASK_AGAIN_MS))
+        /* found in the channel with no record here: dated by its thread */
+        assertEquals(ChapterImages.Look.WAITING, look(threads = listOf("1000.1"), askedAt = null))
         assertEquals(
-            ChapterImages.Look.NOT_POSTED,
-            look(threads = emptyList(), after = ChapterImages.GIVE_UP_MS),
+            ChapterImages.Look.OVERDUE,
+            look(threads = listOf("1000.1"), askedAt = null, after = ChapterImages.ASK_AGAIN_MS),
         )
-        /* found in the channel with no record here: not posted twice */
-        assertEquals(ChapterImages.Look.WAITING, look(askedAt = null))
-        assertEquals(ChapterImages.Look.GAVE_UP, look(after = 2 * ChapterImages.GIVE_UP_MS))
+        /* posted again since, by another phone */
+        assertEquals(
+            ChapterImages.Look.WAITING,
+            look(threads = listOf("1000.1", "1002.1"), after = ChapterImages.ASK_AGAIN_MS),
+        )
+    }
+
+    @Test
+    fun `each overdue post allows one more automatic try`() {
+        val first = ChapterImages.autoTriedKey("sky", "Chapter 1.txt")
+        assertEquals("imgAuto:sky:Chapter 1.txt", first)
+        assertEquals(3, setOf(first, ChapterImages.autoTriedKey("sky", "Chapter 1.txt", 5L), ChapterImages.autoTriedKey("sky", "Chapter 1.txt", 6L)).size)
     }
 
     @Test
     fun `a deleted Slack post stops the wait before 30 days are up`() {
         assertEquals(ChapterImages.Look.GONE, look(gone = true))
-        assertEquals(ChapterImages.Look.GONE, look(gone = true, after = 2 * ChapterImages.GIVE_UP_MS))
+        assertEquals(ChapterImages.Look.GONE, look(gone = true, after = 2 * ChapterImages.ASK_AGAIN_MS))
     }
 
     @Test
     fun `a picture found or already here needs nothing more`() {
         assertEquals(ChapterImages.Look.SAVED, look(png = ByteArray(1)))
-        assertEquals(ChapterImages.Look.SAVED, look(png = ByteArray(1), after = 2 * ChapterImages.GIVE_UP_MS))
+        assertEquals(ChapterImages.Look.SAVED, look(png = ByteArray(1), after = 2 * ChapterImages.ASK_AGAIN_MS))
         assertEquals(ChapterImages.Look.SAVED, look(onDisk = true, threads = emptyList(), askedAt = null))
     }
 
@@ -536,10 +555,11 @@ class ChapterImagesTest {
 
     @Test
     fun `a waiting chapter offers Poll image instead of Generate`() {
-        assertEquals(ChapterImages.ImageAction.HIDE, ChapterImages.imageAction(true, false))
-        assertEquals(ChapterImages.ImageAction.HIDE, ChapterImages.imageAction(true, true))
-        assertEquals(ChapterImages.ImageAction.POLL, ChapterImages.imageAction(false, true))
-        assertEquals(ChapterImages.ImageAction.GENERATE, ChapterImages.imageAction(false, false))
+        assertEquals(ChapterImages.ImageAction.HIDE, ChapterImages.imageAction(true, null))
+        assertEquals(ChapterImages.ImageAction.HIDE, ChapterImages.imageAction(true, 5L, now = 5L))
+        assertEquals(ChapterImages.ImageAction.POLL, ChapterImages.imageAction(false, 5L, now = 4L + ChapterImages.ASK_AGAIN_MS))
+        assertEquals(ChapterImages.ImageAction.GENERATE, ChapterImages.imageAction(false, 5L, now = 5L + ChapterImages.ASK_AGAIN_MS))
+        assertEquals(ChapterImages.ImageAction.GENERATE, ChapterImages.imageAction(false, null))
     }
 
     @Test
@@ -785,7 +805,7 @@ class ChapterImagesTest {
         assertEquals("about 1 hour", ChapterImages.waitLabel(60L * 60L * 1000L))
         assertEquals("about 23 hours", ChapterImages.waitLabel(23L * 60L * 60L * 1000L))
         assertEquals("about 1 day", ChapterImages.waitLabel(24L * 60L * 60L * 1000L))
-        assertEquals("about 30 days", ChapterImages.waitLabel(ChapterImages.GIVE_UP_MS))
+        assertEquals("about 31 days", ChapterImages.waitLabel(ChapterImages.ASK_AGAIN_MS))
     }
 
     @Test
@@ -895,5 +915,23 @@ class ChapterImagesTest {
         assertTrue(ChapterImages.captionLookSpent(nothing, saveFailed = false))
         assertFalse(ChapterImages.captionLookSpent(blank, saveFailed = true))
         assertFalse(ChapterImages.captionLookSpent(partial, saveFailed = false))
+    }
+
+    @Test
+    fun `no picture is asked for a chapter before the one last read aloud`() {
+        val chapters = (1..60).map { "Chapter $it.txt" }
+        fun next(at: Int, of: List<String> = chapters, last: Int = 0, had: Set<String> = emptySet()) =
+            ChapterImages.nextDueName(of, 0, 20, last, at) { it in had }
+        assertEquals("Chapter 1.txt", next(0))
+        assertEquals("Chapter 1.txt", next(1))
+        assertEquals("Chapter 20.txt", next(2))
+        assertEquals("Chapter 20.txt", next(20))
+        assertEquals("Chapter 40.txt", next(21))
+        /* gone back to an older chapter */
+        assertEquals("Chapter 20.txt", next(5, had = setOf("Chapter 40.txt")))
+        /* a read chapter that is not on the phone holds nothing back */
+        assertEquals("Chapter 40.txt", next(21, of = chapters - "Chapter 20.txt"))
+        assertEquals(null, next(61))
+        assertEquals("Chapter 58.txt", next(58, last = 5, had = setOf("Chapter 60.txt")))
     }
 }

@@ -18,10 +18,11 @@ import java.io.IOException
    disk path on the same row. The reader trusts those columns — it
    does not walk scenes/. A stored thread is how we look up a
    missing png without listing the Slack channel. The thread is
-   dropped only when Slack says that post is gone, or when the png
-   is saved and the disk path is set. Every pass looks again for 30
-   days after the picture was asked for. A network or service error is not a
-   look.
+   dropped only when Slack says that post is gone, when the png
+   is saved and the disk path is set, or when the chapter is posted
+   again. Every pass looks again until ASK_AGAIN_MS after the chapter was
+   posted, and until then it is never posted again: each post is a
+   picture paid for. A network or service error is not a look.
 
    Auto-generate: Settings can turn this on for the whole library,
    with a minimum star rating, or for only the novel currently
@@ -41,10 +42,15 @@ import java.io.IOException
    last-read order, the book most recently read aloud first. The
    next due chapter that is not on disk yet is skipped until it
    arrives — later due chapters are not pulled forward. A chapter
-   already posted is not posted again. */
+   before the one last read aloud is not posted automatically, since it has
+   been read. A picture already asked for is paid for, so it is still
+   fetched, wherever the reading has got to. */
 object ChapterImages {
 
-    const val GIVE_UP_MS = 30L * 24L * 60L * 60L * 1000L
+    /* The owner's own Slack task makes the pictures still missing for posts up to
+       30 days old. The day on top keeps the app from asking again while
+       that task may still be at work on the post. */
+    const val ASK_AGAIN_MS = 31L * 24L * 60L * 60L * 1000L
     const val AUTO_EVERY_DEFAULT = 20
     const val AUTO_FROM_DEFAULT = 0
     const val AUTO_MIN_STARS_DEFAULT = 7
@@ -174,13 +180,15 @@ object ChapterImages {
        rather than jumping ahead. Then the last `last` chapters. A hole
        does not hold those back: they are only asked for a finished
        novel with every chapter on disk, where a hole is a number the
-       site skipped, not a chapter still on its way. skip is "already
-       has a picture / already posted / already tried". */
+       site skipped, not a chapter still on its way. Chapters numbered
+       below `readingAt`, the one last read aloud, are passed over, there
+       or not. skip is "already has a picture / already posted / already tried". */
     fun nextDueName(
         chapters: List<String>,
         from: Int,
         every: Int,
         last: Int = 0,
+        readingAt: Int = 0,
         skip: (chapter: String) -> Boolean,
     ): String? {
         val byNum = LinkedHashMap<Int, String>()
@@ -192,6 +200,7 @@ object ChapterImages {
         }
         if (every >= 1 && from >= 0) {
             var n = firstDue(from)
+            while (n < readingAt) n = dueAfter(n, from, every)
             while (n <= maxN) {
                 val chapter = byNum[n] ?: break
                 if (!skip(chapter)) return chapter
@@ -199,7 +208,7 @@ object ChapterImages {
             }
         }
         for (chapter in lastChapters(chapters, last)) {
-            if (!skip(chapter)) return chapter
+            if ((Scenes.chapterNumber(chapter) ?: 0) >= readingAt && !skip(chapter)) return chapter
         }
         return null
     }
@@ -268,18 +277,32 @@ object ChapterImages {
 
     private fun countLabel(n: Int) = if (n == 1) "1 chapter" else "$n chapters"
 
-    fun autoTriedKey(slug: String, chapter: String) = "imgAuto:$slug:$chapter"
+    /* `overduePost` is the time of a post that got no picture in time. Each
+       one allows one more try, so the mark of the try before does not
+       count against it. */
+    fun autoTriedKey(slug: String, chapter: String, overduePost: Long? = null) =
+        "imgAuto:$slug:$chapter" + if (overduePost == null) "" else ":$overduePost"
 
-    fun expired(startedAt: Long, now: Long = System.currentTimeMillis()) =
-        now - startedAt >= GIVE_UP_MS
+    /* Whether a chapter posted then may be posted again. */
+    fun overdue(postedAt: Long, now: Long = System.currentTimeMillis()) =
+        now - postedAt >= ASK_AGAIN_MS
+
+    /* When a chapter was last posted, null when it never was. A thread's
+       name is the time of its post, in seconds. That also dates a post the
+       app has no record of making, such as another phone's. */
+    fun lastPosted(askedAt: Long?, threads: Collection<String>): Long? =
+        (threads.mapNotNull(::threadTime) + listOfNotNull(askedAt)).maxOrNull()
+
+    private fun threadTime(ts: String): Long? = ts.substringBefore('.').toLongOrNull()?.times(1000L)
 
     /* What one look in Slack means for a chapter. */
-    enum class Look { SAVED, GONE, NOT_POSTED, GAVE_UP, WAITING }
+    enum class Look(val mayPost: Boolean = false) {
+        SAVED, WAITING, GONE(mayPost = true), NOT_POSTED(mayPost = true), OVERDUE(mayPost = true),
+    }
 
     /* `onDisk` is a chapter that has its picture already, so at most its
        description is missing. `askedAt` is when the picture was last asked
-       for, null when there is no record of it. A post Slack still has is
-       never posted again, whatever its age: "no png" is not "nothing
+       for, null when there is no record of it. "No png" is not "nothing
        posted" — Chapter 374 posted the same hash twice after files.list
        missed the first upload. */
     fun lookOf(
@@ -288,12 +311,12 @@ object ChapterImages {
         askedAt: Long?,
         now: Long = System.currentTimeMillis(),
     ): Look {
-        val late = askedAt != null && expired(askedAt, now)
+        val posted = lastPosted(askedAt, found.threads)
         return when {
             found.png != null || onDisk -> Look.SAVED
             found.threadsGone -> Look.GONE
-            found.threads.isEmpty() && (askedAt == null || late) -> Look.NOT_POSTED
-            late -> Look.GAVE_UP
+            posted == null -> Look.NOT_POSTED
+            overdue(posted, now) -> Look.OVERDUE
             else -> Look.WAITING
         }
     }
@@ -617,13 +640,8 @@ object ChapterImages {
     private fun keepCaptionLooks(ctx: Context, slug: String, oldName: String, newName: String) =
         updateCaptionLooked(ctx, slug) { renameCaptionLooks(it, oldName, newName) }
 
-    private fun autoTried(ctx: Context, slug: String, chapter: String): Boolean =
-        ctx.appPrefs.getBoolean(autoTriedKey(slug, chapter), false)
-
-    private fun markAutoTried(ctx: Context, slug: String, chapter: String) {
-        ctx.appPrefs.edit()
-            .putBoolean(autoTriedKey(slug, chapter), true)
-            .apply()
+    private fun markAutoTried(ctx: Context, key: String) {
+        ctx.appPrefs.edit().putBoolean(key, true).apply()
     }
 
     private fun autoLastAt(ctx: Context): Long =
@@ -768,14 +786,18 @@ object ChapterImages {
         val app = novel.ctx
         val slug = novel.slug
         val (every, from) = cadenceFor(app, slug)
-        val chapter = nextDueName(chapters, from, every, lastCount(rec.complete)) { ch ->
+        /* 0 for a novel never read aloud */
+        val readingAt = ReadingSpot.load(app.appPrefs, slug)?.let { Scenes.chapterNumber(it.chapter) } ?: 0
+        val chapter = nextDueName(chapters, from, every, lastCount(rec.complete), readingAt) { ch ->
             when (imageAction(app, novel.folder, slug, ch)) {
                 ImageAction.HIDE -> true
                 ImageAction.POLL -> {
-                    markAutoTried(app, slug, ch)
+                    markAutoTried(app, autoTriedKey(slug, ch))
                     true
                 }
-                ImageAction.GENERATE -> autoTried(app, slug, ch)
+                /* a post on record here is an overdue one */
+                ImageAction.GENERATE ->
+                    app.appPrefs.getBoolean(autoTriedKey(slug, ch, Ask(novel, ch).postedAt), false)
             }
         } ?: return false
         /* Listing can name a chapter whose file is not here yet.
@@ -786,8 +808,9 @@ object ChapterImages {
             return false
         }
         markAutoLast(app)
+        val tried = autoTriedKey(slug, chapter, ask.postedAt)
         val failure = askSlack(ask, wait = false).exceptionOrNull()
-        if (!slackOutOfReach(failure)) markAutoTried(app, slug, chapter)
+        if (!slackOutOfReach(failure)) markAutoTried(app, tried)
         return true
     }
 
@@ -812,11 +835,21 @@ object ChapterImages {
     enum class ImageAction { HIDE, GENERATE, POLL }
 
     /* Hide when the png is already saved. Poll when Slack already
-       has this chapter's post — do not offer Generate again. */
-    fun imageAction(hasImage: Boolean, hasReq: Boolean): ImageAction = when {
+       has this chapter's post — do not offer Generate again until that
+       one is overdue. */
+    fun imageAction(hasImage: Boolean, postedAt: Long?, now: Long = System.currentTimeMillis()): ImageAction = when {
         hasImage -> ImageAction.HIDE
-        hasReq -> ImageAction.POLL
+        postedAt != null && !overdue(postedAt, now) -> ImageAction.POLL
         else -> ImageAction.GENERATE
+    }
+
+    private fun postedAt(ctx: Context, folder: String, slug: String, chapter: String): Long? {
+        val store = DownloadStore.of(ctx)
+        val reqs = store.imageReqs(folder, slug, chapter)
+        return lastPosted(
+            reqs.maxOfOrNull { it.startedAt },
+            storedThreads(store.chapterSlack(folder, slug, chapter), reqs.map { it.threadTs }),
+        )
     }
 
     fun imageAction(
@@ -828,11 +861,9 @@ object ChapterImages {
         if (folder.isEmpty() || slug.isEmpty() || chapter.isEmpty()) {
             return ImageAction.GENERATE
         }
-        val store = DownloadStore.of(ctx)
         return imageAction(
             hasImage = linkedImage(ctx, folder, slug, chapter) != null,
-            hasReq = store.chapterSlack(folder, slug, chapter).isNotEmpty() ||
-                store.imageReqs(folder, slug, chapter).isNotEmpty(),
+            postedAt = postedAt(ctx, folder, slug, chapter),
         )
     }
 
@@ -847,6 +878,7 @@ object ChapterImages {
         val where = describe(dirName, chapter)
         val image get() = linkedImage(ctx, folder, slug, chapter)
         val reqs get() = store.imageReqs(folder, slug, chapter)
+        val postedAt get() = postedAt(ctx, folder, slug, chapter)
 
         fun threads(reqs: List<ChapterImageReq>) =
             storedThreads(store.chapterSlack(folder, slug, chapter), reqs.map { it.threadTs })
@@ -858,8 +890,15 @@ object ChapterImages {
         fun hash(reqs: List<ChapterImageReq>): String? =
             reqs.firstOrNull { it.hash.isNotEmpty() }?.hash ?: text?.let { Scenes.contentHash(it) }
 
-        fun markAsked(hash: String, threadTs: String, at: Long) =
+        private fun markAsked(hash: String, threadTs: String, at: Long) =
             store.rememberImageReq(folder, slug, chapter, hash, threadTs, at)
+
+        /* An overdue post is forgotten for the new one: the wait looks in the
+           threads on record, and Slack does not always say the new one. */
+        fun posted(post: SlackPoster.Post) {
+            store.clearChapterSlack(folder, slug, chapter)
+            markAsked(post.hash, post.threadTs.orEmpty(), System.currentTimeMillis())
+        }
 
         fun fail(why: String, cause: Exception = IOException(why)): Result<Boolean> {
             report("$where — $why")
@@ -877,7 +916,7 @@ object ChapterImages {
                 Look.SAVED -> found.png?.let { keep(it, found.alt) }
                 Look.GONE -> store.clearChapterSlack(folder, slug, chapter)
                 else -> {
-                    for (ts in found.threads) markAsked(hash, ts, askedAt ?: System.currentTimeMillis())
+                    for (ts in found.threads) markAsked(hash, ts, lastPosted(askedAt, listOf(ts)) ?: System.currentTimeMillis())
                     if (look != Look.WAITING) store.markImageReqLooked(folder, slug, chapter)
                 }
             }
@@ -914,7 +953,7 @@ object ChapterImages {
         fun answer(look: Look): Result<Boolean> = when (look) {
             Look.SAVED -> Result.success(true)
             Look.GONE -> fail("Slack no longer has this chapter posted")
-            Look.GAVE_UP -> fail("gave up waiting, Slack still has no picture")
+            Look.OVERDUE -> fail("Slack made no picture for it in 30 days")
             Look.NOT_POSTED, Look.WAITING -> fail("Slack has no picture yet")
         }
     }
@@ -953,20 +992,23 @@ object ChapterImages {
                 val reqs = ask.reqs
                 val hash = ask.hash(reqs) ?: Scenes.contentHash(text)
                 report("${ask.where} — checking Slack for a picture already made")
-                when (val look = ask.settle(hash, slack.findExisting(hash, ask.threads(reqs)))) {
-                    Look.WAITING -> {
-                        report("${ask.where} — Slack is already making this picture")
-                        hash
-                    }
-                    Look.NOT_POSTED, Look.GONE -> {
-                        report("${ask.where} — asking Slack to make a picture")
-                        val post = slack.postChapter(text)
-                        ask.markAsked(post.hash, post.threadTs.orEmpty(), System.currentTimeMillis())
-                        report("${ask.where} — asked Slack to make a picture")
-                        post.hash
-                    }
-                    Look.SAVED, Look.GAVE_UP -> return ask.answer(look)
+                val onRecord = ask.settle(hash, slack.findExisting(hash, ask.threads(reqs)))
+                if (onRecord == Look.SAVED) return ask.answer(onRecord)
+                if (onRecord == Look.WAITING) {
+                    report("${ask.where} — Slack is already making this picture")
+                    return@withLock hash
                 }
+                /* What is on record here does not tell of a post from another
+                   phone, nor does a reading of the channel from before it. */
+                val posting = Scenes.contentHash(text)
+                val inChannel = ask.settle(posting, slack.findBeforePosting(posting))
+                if (inChannel == Look.SAVED) return ask.answer(inChannel)
+                if (inChannel.mayPost) {
+                    report("${ask.where} — asking Slack to make a picture")
+                    ask.posted(slack.postChapter(text))
+                    report("${ask.where} — asked Slack to make a picture")
+                }
+                posting
             }
             if (!wait) return Result.success(true)
             report("${ask.where} — waiting for Slack")
@@ -1448,6 +1490,17 @@ object ChapterImages {
         images: List<Pair<ByteArray, String>>,
     ) {
         if (images.isEmpty()) return
+        ReadPictures.withPictures(slug) { placeImported(ctx, folder, dirName, slug, chapter, images) }
+    }
+
+    private fun placeImported(
+        ctx: Context,
+        folder: String,
+        dirName: String,
+        slug: String,
+        chapter: String,
+        images: List<Pair<ByteArray, String>>,
+    ) {
         val dir = PictureFolder.open(ctx, folder, dirName, slug)
             ?: return log("${describe(dirName, chapter)} — could not save its pictures, the novel's folder could not be opened")
         val used = HashSet<String>()
@@ -1532,13 +1585,15 @@ object ChapterImages {
             val name = Scenes.freeImageName(chapter, ext) { n ->
                 val id = files[n]
                 val others = id?.takeIf { store.isAnotherChapters(folder, slug, chapter, it) }
-                if (others != null && same == null && Saf.readBytes(cr, tree, others).contentEquals(picture)) same = others
+                if (others != null && same == null && holds(others, picture)) same = others
                 n in used || others != null
             }
             same?.let { return it }
             files.remove(name)?.let { Saf.delete(cr, tree, it) }
             create(name, picture, mime).also { used.add(name) }
         }
+
+        private fun holds(id: String, picture: ByteArray) = Saf.readBytes(cr, tree, id).contentEquals(picture)
 
         private fun create(name: String, picture: ByteArray, mime: String): String {
             val parent = DocumentsContract.buildDocumentUriUsingTree(tree, docId)
@@ -1552,7 +1607,9 @@ object ChapterImages {
            and the record points at it: a book's own illustrations cannot be
            made again. null when the picture is left as it is, because its
            file is gone, cannot be opened as a picture or would not get
-           smaller. Throws when it may work another time. */
+           smaller. A copy already there is used as it is: the app can be
+           closed between making one and recording it. Throws when it may
+           work another time. */
         fun convert(stored: String): Converted? = synchronized(placing) {
             val oldId = resolveImageDocId(Saf.rootId(tree), dirName, stored)
             val oldName = files.entries.firstOrNull { it.value == oldId }?.key ?: return null
@@ -1560,44 +1617,25 @@ object ChapterImages {
             if (store.chapterWithImage(folder, slug, stored) == null) return null
             val old = Saf.readBytes(cr, tree, oldId) ?: throw IOException("could not read $oldName")
             val small = SmallPictures.encode(old)?.takeIf { it.size < old.size } ?: return null
-            val newName = Scenes.freeImageName(oldName, SmallPictures.EXT) { it in files }
-            val newId = create(newName, small, SmallPictures.MIME)
-            if (!Saf.readBytes(cr, tree, newId).contentEquals(small) ||
-                !store.movePicture(folder, slug, oldId, oldName, newId)
-            ) {
-                files.remove(newName)
-                Saf.delete(cr, tree, newId)
+            var made: String? = null
+            var newName = Scenes.freeImageName(oldName, SmallPictures.EXT) { n ->
+                val id = files[n]
+                if (id != null && made == null && holds(id, small)) made = n
+                id != null
+            }
+            made?.let { newName = it }
+            val newId = if (made != null) files.getValue(newName) else create(newName, small, SmallPictures.MIME)
+            if (!holds(newId, small) || !store.movePicture(folder, slug, oldId, oldName, newId)) {
+                if (made == null) {
+                    files.remove(newName)
+                    Saf.delete(cr, tree, newId)
+                }
                 throw IOException("could not replace $oldName")
             }
             keepCaptionLooks(ctx, slug, oldName, newName)
             files.remove(oldName)
             if (!Saf.delete(cr, tree, oldId)) log("${describe(dirName, oldName)} — could not delete the old picture, the app now uses its smaller copy")
             Converted(uri(oldId), uri(newId), old.size, small.size)
-        }
-
-        /* The names that may hold one picture more than once. */
-        fun sharingAName(): List<List<String>> = Scenes.sharingAName(files.keys)
-
-        /* Of files that hold the very same bytes, keeps the first and deletes
-           the others, once every record of those points at the one that stays:
-           no chapter loses its picture, so none is asked for again. A file
-           that differs in any way is left. Throws when it may work another
-           time; `gone` has been told of each copy deleted by then. */
-        fun dropCopies(names: List<String>, gone: (from: Uri, to: Uri) -> Unit) = synchronized(placing) {
-            val kept = HashMap<java.nio.ByteBuffer, String>()   // digest to name
-            for (name in names) {
-                val id = files[name] ?: continue
-                val bytes = Saf.readBytes(cr, tree, id) ?: throw IOException("could not read $name")
-                if (bytes.isEmpty()) continue
-                val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
-                val first = kept.putIfAbsent(java.nio.ByteBuffer.wrap(digest), name) ?: continue
-                val firstId = files.getValue(first)
-                store.movePicture(folder, slug, id, name, firstId)
-                keepCaptionLooks(ctx, slug, name, first)
-                if (!Saf.delete(cr, tree, id)) throw IOException("could not delete $name")
-                files.remove(name)
-                gone(uri(id), uri(firstId))
-            }
         }
 
         private fun uri(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree, id)
