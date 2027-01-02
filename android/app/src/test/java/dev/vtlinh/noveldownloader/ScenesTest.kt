@@ -62,4 +62,29 @@ class ScenesTest {
         assertEquals("Chapter 5 (2).webp", Scenes.freeImageName("Chapter 5 (2).png", ".webp") { it == "Chapter 5.webp" })
         assertEquals("Chapter 5 (2).webp", Scenes.freeImageName("Chapter 5.png", ".webp") { it == "Chapter 5.webp" })
     }
+
+    /* Linh's folder: 6880 was there twice, 6860 once. */
+    @Test
+    fun `files that go by one chapter's name are found, the plain name first`() {
+        assertEquals(
+            listOf(listOf("Chapter 6880.webp", "Chapter 6880 (2).webp", "Chapter 6880 (10).webp")),
+            Scenes.sharingAName(
+                listOf("Chapter 6860.webp", "Chapter 6880 (10).webp", "Chapter 6880 (2).webp", "Chapter 6880.webp", "Chapter 688.webp"),
+            ),
+        )
+        assertEquals(
+            listOf(listOf("Chapter 1 - Contents.webp", "Chapter 1 - Contents (2).png")),
+            Scenes.sharingAName(listOf("Chapter 1 - Contents (2).png", "Chapter 1 - Contents.webp", "Chapter 2 - Contents.webp")),
+        )
+    }
+
+    @Test
+    fun `files the app did not name are never taken for copies`() {
+        assertEquals(
+            emptyList<List<String>>(),
+            Scenes.sharingAName(
+                listOf("holiday.png", "holiday (2).png", "part~Chapter 1.webp", "Chapter 1.webp", "Chapter 1 (2).txt", ".nomedia"),
+            ),
+        )
+    }
 }

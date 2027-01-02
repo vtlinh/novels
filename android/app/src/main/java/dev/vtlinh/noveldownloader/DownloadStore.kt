@@ -765,14 +765,18 @@ class DownloadStore private constructor(context: Context) :
         delete("chapter_picture", "$NOVEL AND image=?", arrayOf(folder, slug, image))
     }
 
-    /* Every picture on record whose file name does not end in `ext`, each
-       with its novel. */
-    fun picturesNotEnding(folder: String, ext: String): List<Pair<String, String>> {
+    /* Whether a chapter other than this one has the picture. */
+    fun isAnotherChapters(folder: String, slug: String, chapter: String, image: String): Boolean =
+        text("chapters", "filename", "$NOVEL AND image=? AND filename<>?", folder, slug, image, chapter) != null ||
+            text("chapter_picture", "chapter", "$NOVEL AND image=? AND chapter<>?", folder, slug, image, chapter) != null
+
+    /* Every picture file on record, each with its novel. */
+    fun picturesOnRecord(folder: String): List<Pair<String, String>> {
         val out = ArrayList<Pair<String, String>>()
         readableDatabase.rawQuery(
-            "SELECT slug, image FROM chapters WHERE folder=?1 AND image<>'' AND image NOT LIKE ?2 " +
-                "UNION SELECT slug, image FROM chapter_picture WHERE folder=?1 AND image<>'' AND image NOT LIKE ?2",
-            arrayOf(folder, "%$ext"),
+            "SELECT slug, image FROM chapters WHERE folder=?1 AND image<>'' " +
+                "UNION SELECT slug, image FROM chapter_picture WHERE folder=?1 AND image<>''",
+            arrayOf(folder),
         ).use { c -> while (c.moveToNext()) out.add(c.getString(0) to c.getString(1)) }
         return out
     }

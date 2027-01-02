@@ -81,6 +81,26 @@ object Saf {
         false
     }
 
+    private const val NO_MEDIA = ".nomedia"
+
+    /* Keep the pictures in a folder, and in the folders under it, out of the
+       phone's gallery. Android looks at the folder again as soon as the
+       marker is made, so pictures the gallery already shows go as well.
+       `names` is what the folder holds. False when it could not be done. */
+    fun hideFromGallery(cr: ContentResolver, treeUri: Uri, dirId: String, names: Collection<String>): Boolean {
+        /* asked for by its address too: a phone that leaves hidden files out
+           of a listing would be given one more each time */
+        if (NO_MEDIA in names || exists(cr, treeUri, "$dirId/$NO_MEDIA")) return true
+        return try {
+            val parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, dirId)
+            /* with any other type the phone adds an ending to the name */
+            val made = DocumentsContract.createDocument(cr, parent, "application/octet-stream", NO_MEDIA) ?: return false
+            val named = Zips.docName(cr, made).let { it == null || it == NO_MEDIA }
+            if (!named) delete(cr, made)
+            named
+        } catch (e: Exception) { false }
+    }
+
     /* One document's last-modified time, as a single-row query.
 
        For a DIRECTORY this moves whenever a child is added or removed, which

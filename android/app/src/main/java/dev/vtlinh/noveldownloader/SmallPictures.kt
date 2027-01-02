@@ -18,7 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean
    WebP. Slack sends a png of some 3 MB for a picture shown 1,090 pixels
    wide on a 1,200 pixel screen; that one is under 100 KB here. New
    pictures are saved this way. The ones saved before are converted once,
-   in the background. */
+   in the background, and a picture saved twice under one chapter's name is
+   kept once. */
 object SmallPictures {
 
     /* Measured on three of the pictures Slack sends, 2.2 to 2.5 MB each: at
@@ -35,11 +36,17 @@ object SmallPictures {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val running = AtomicBoolean(false)
 
-    /* Where a picture converted since the app started is now. An open
-       picture list still asks for it at its old address. */
+    /* Where a picture converted since the app started, or a copy removed,
+       is now. An open picture list still asks for it at its old address. */
     private val moved = ConcurrentHashMap<Uri, Uri>()
 
-    fun current(uri: Uri): Uri = moved[uri] ?: uri
+    tailrec fun current(uri: Uri): Uri {
+        val now = moved[uri] ?: return uri
+        return current(now)
+    }
+
+    /* A new picture was saved at an address an earlier one had. */
+    fun savedAt(uri: Uri) { moved.remove(uri) }
 
     /* The whole screen's, not a window's: half a split screen must not
        decide how sharp a picture stays for good. */
@@ -104,9 +111,10 @@ object SmallPictures {
         return if (bmp.compress(format, QUALITY, out)) out.toByteArray() else null
     }
 
-    /* Converts the pictures saved before, until one pass has settled every
-       one of them. Closing the app in the middle loses nothing: each picture
-       is done by itself, and the next start goes on with the rest. */
+    /* Converts the pictures saved before, removes their copies and hides them
+       from the gallery, until one pass has settled every one of them. Closing
+       the app in the middle loses nothing: each picture is done by itself, and
+       the next start goes on with the rest. */
     fun start(ctx: Context) {
         val app = ctx.applicationContext
         if (!running.compareAndSet(false, true)) return
@@ -123,47 +131,67 @@ object SmallPictures {
 
     private fun convertAll(ctx: Context) {
         val folder = ctx.appPrefs.libraryFolder.orEmpty()
-        if (folder.isEmpty() || ctx.appPrefs.getString(DONE_KEY, null) == folder) return
+        /* raise the number when the pass learns something new to do */
+        val done = "$folder 2"
+        if (folder.isEmpty() || ctx.appPrefs.getString(DONE_KEY, null) == done) return
         val store = DownloadStore.of(ctx)
         var settled = true
         var before = 0L
         var after = 0L
         var count = 0
+        var copies = 0
         val root = Uri.parse(folder)
         val dirs = Saf.childrenOrNull(ctx.contentResolver, root, Saf.rootId(root), includeSize = false)
             ?.mapTo(HashSet()) { it.name }
         /* no answer, or the storage is out of reach: try another time */
         if (dirs.isNullOrEmpty()) return
+        /* also where only pictures no longer on record are left */
+        for (novel in store.novels(folder)) {
+            val dirName = store.dirNameFor(folder, novel.slug)?.takeIf { it in dirs } ?: continue
+            val picturesId = ChapterImages.imageDocId(Saf.rootId(root), dirName, "")
+            if (Saf.exists(ctx.contentResolver, root, picturesId) &&
+                !Saf.hideFromGallery(ctx.contentResolver, root, picturesId, emptySet())
+            ) settled = false
+        }
         for ((novel, images) in picturesByFolder(store, folder)) {
             val (slug, dirName) = novel
             if (dirName !in dirs) continue
+            val picturesId = ChapterImages.imageDocId(Saf.rootId(root), dirName, "")
             /* the other novel's own records may name these files in a way
                that this one's do not show */
             if (dirName != store.dirNameFor(folder, slug) &&
-                ReadPictures.isAnothers(store, folder, slug, ChapterImages.imageDocId(Saf.rootId(root), dirName, ""))
+                ReadPictures.isAnothers(store, folder, slug, picturesId)
             ) continue
             try {
                 val shelf = ChapterImages.PictureFolder.open(ctx, folder, dirName, slug, make = false)
-                if (shelf == null) { settled = false; continue }
-                for (image in images) {
-                    /* a download may be moving its chapters to new names */
-                    if (DownloadService.isBusy(Ownership.normKey(slug))) { settled = false; break }
-                    val made = try {
-                        ReadPictures.withPictures(slug) { shelf.convert(image) }
-                    } catch (e: Exception) {
-                        settled = false
-                        log("could not make a picture of $slug smaller (${e.message})")
-                        null
-                    } catch (e: OutOfMemoryError) {
-                        settled = false
-                        log("could not make a picture of $slug smaller, the phone is short of memory")
-                        null
-                    } ?: continue
-                    moved[made.from] = made.to
-                    before += made.before
-                    after += made.after
-                    count++
+                if (shelf == null) {
+                    if (Saf.exists(ctx.contentResolver, root, picturesId)) settled = false
+                    continue
                 }
+                if (!shelf.hidden) settled = false
+                val convert = images.filterNot { it.endsWith(EXT, ignoreCase = true) }.map<String, () -> Unit> { image ->
+                    {
+                        val made = shelf.convert(image)
+                        if (made != null) {
+                            moved[made.from] = made.to
+                            before += made.before
+                            after += made.after
+                            count++
+                        }
+                    }
+                }
+                if (!inTurns(slug, convert)) settled = false
+                /* after the conversion: one cut short leaves the same small
+                   picture twice */
+                val dropCopies = shelf.sharingAName().map { names ->
+                    {
+                        shelf.dropCopies(names) { from, to ->
+                            moved[from] = to
+                            copies++
+                        }
+                    }
+                }
+                if (!inTurns(slug, dropCopies)) settled = false
                 store.forgetDiskBytes(folder, slug)
             } catch (e: Exception) {
                 settled = false
@@ -171,7 +199,28 @@ object SmallPictures {
             }
         }
         if (count > 0) log("made $count saved picture(s) smaller, ${Storage.format(before)} is now ${Storage.format(after)}")
-        if (settled) ctx.appPrefs.edit().putString(DONE_KEY, folder).apply()
+        if (copies > 0) log("removed $copies extra cop${if (copies == 1) "y" else "ies"} of saved pictures")
+        if (settled) ctx.appPrefs.edit().putString(DONE_KEY, done).apply()
+    }
+
+    /* Runs each step on the novel's pictures by itself, so others get their
+       turn in between. False when some have to be tried another time. */
+    private fun inTurns(slug: String, steps: List<() -> Unit>): Boolean {
+        var all = true
+        for (step in steps) {
+            /* a download may be moving its chapters to new names */
+            if (DownloadService.isBusy(Ownership.normKey(slug))) return false
+            try {
+                ReadPictures.withPictures(slug, step)
+            } catch (e: Exception) {
+                all = false
+                log("could not tidy a picture of $slug (${e.message})")
+            } catch (e: OutOfMemoryError) {
+                all = false
+                log("could not tidy a picture of $slug, the phone is short of memory")
+            }
+        }
+        return all
     }
 
     /* The pictures to look at, by novel and the name of the folder they are
@@ -179,7 +228,7 @@ object SmallPictures {
        old row without one goes by the folder on record, and is left alone
        when there is none: a guess can be another novel's folder. */
     private fun picturesByFolder(store: DownloadStore, folder: String): Map<Pair<String, String>, List<String>> =
-        store.picturesNotEnding(folder, EXT).mapNotNull { (slug, image) ->
+        store.picturesOnRecord(folder).mapNotNull { (slug, image) ->
             (ChapterImages.novelFolderNameOf(image) ?: store.dirNameFor(folder, slug))?.let { (slug to it) to image }
         }.groupBy({ it.first }, { it.second })
 

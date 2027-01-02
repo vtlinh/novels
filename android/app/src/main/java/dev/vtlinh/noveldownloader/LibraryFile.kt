@@ -277,6 +277,7 @@ object LibraryFile {
                 return
             }
             shelf.sweep()
+            shelf.hideCovers()
             val now = current(ctx)
             /* settings first: they say whose the records beside them are */
             if (now != there) shelf.replace(Kept.SETTINGS) { it.write(now.toJson().toByteArray()) }
@@ -449,6 +450,10 @@ object LibraryFile {
             if (old != null && !delete(old.docId)) throw IOException("could not replace ${kept.file}")
             Saf.rename(cr, tree, fresh.docId, kept.file) ?: throw IOException("could not name ${kept.file}")
             files = Saf.children(cr, tree, dirId)
+        }
+
+        fun hideCovers() {
+            Saf.hideFromGallery(cr, tree, dirId, files.map { it.name })
         }
 
         fun setAside() {
